@@ -41,7 +41,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Northern Reign">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Northern Reign: Rochdale · v13.0</title>
+<title>Northern Reign: Rochdale · v13.1 Stability</title>
 <meta name="nr-build" content="12.1">
 <!-- NR v7.6: stability, checkpoint recovery and indexed race routes; single-file edition. -->
 <!-- NR v5.0: collision and pedestrian broad-phase optimization; single-file edition. -->
@@ -2451,14 +2451,26 @@ window.__NR89Shops=function(){return {styles:Object.assign({},NR89.counts),mater
 }
 
 /* ================= THREE SETUP (3D-ready: real X/Y/Z world) ================= */
-var renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
-renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
+/* NR13.1: conservative renderer at boot, with explicit session-only high graphics. */
+var NRHot={mobile:!!(/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)),high:false,lost:false,losses:0,last:0,overlay:null,frames:0};
+function nrHotRatio(cap,w,h,dpr){return Math.min(dpr||1,cap,Math.sqrt(750000/Math.max(1,w*h)));}
+function nrHotPixel(cap){return nrHotRatio(cap,viewW(),viewH(),window.devicePixelRatio||1);}
+var renderer=new THREE.WebGLRenderer({antialias:false,powerPreference:'default',preserveDrawingBuffer:false,alpha:false});
+renderer.setPixelRatio(nrHotPixel(.85));
 renderer.setSize(viewW(),viewH()); /* DISPLAY UPDATE: presented (landscape) size in both modes */
 renderer.shadowMap.enabled=false;
 renderer.outputEncoding=THREE.sRGBEncoding;
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure=1.12;
 $('game').appendChild(renderer.domElement);
+function nrHotNotice(show){
+ if(!NRHot.overlay){var d=document.createElement('div');d.id='nrHotRecovery';d.style.cssText='position:fixed;inset:0;z-index:2147483647;background:#111c25;color:#fff;display:none;align-items:center;justify-content:center;text-align:center;padding:24px;font:16px/1.5 system-ui';var inner=document.createElement('div');inner.style.maxWidth='330px';inner.innerHTML='<strong>Graphics interrupted</strong><p>The game is waiting for the graphics system to recover. Your save has not been deleted.</p>';var b=document.createElement('button');b.type='button';b.textContent='Reload if recovery fails';b.style.cssText='padding:12px;border-radius:8px;background:#e3bc70;color:#171c20;border:0';b.onclick=function(){location.reload();};inner.appendChild(b);d.appendChild(inner);document.body.appendChild(d);NRHot.overlay=d;}
+ NRHot.overlay.style.display=show?'flex':'none';
+}
+function nrHotDisposePost(){try{if(typeof NR85!=='undefined'&&NR85){NR85.active=false;if(NR85.rt){NR85.rt.dispose();if(NR85.rt.depthTexture)NR85.rt.depthTexture.dispose();NR85.rt=null;}if(NR85.pass){NR85.pass.traverse(function(o){if(o.isMesh&&o.geometry)o.geometry.dispose();});NR85.pass=null;}if(NR85.mat){NR85.mat.dispose();NR85.mat=null;}}if(typeof sun!=='undefined'&&sun&&sun.shadow&&sun.shadow.map){sun.shadow.map.dispose();sun.shadow.map=null;}}catch(e){}}
+renderer.domElement.addEventListener('webglcontextlost',function(e){e.preventDefault();NRHot.lost=true;NRHot.losses++;NRHot.high=false;try{if(typeof daleNeutralInputs==='function')daleNeutralInputs();if(typeof nr62Quiet==='function')nr62Quiet();if(typeof nr60Stop==='function')nr60Stop();}catch(_){}nrHotNotice(true);});
+renderer.domElement.addEventListener('webglcontextrestored',function(){NRHot.high=false;try{nrHotDisposePost();if(typeof nr91Off==='function')nr91Off();if(typeof window.__GFX16!=='undefined')window.__GFX16.apply();else renderer.setPixelRatio(nrHotPixel(.85));if(typeof lastMs!=='undefined')lastMs=0;NRHot.last=0;NRHot.lost=false;nrHotNotice(false);}catch(e){NRHot.lost=true;nrHotNotice(true);}});
+window.__NR131Hotfix={state:function(){return {mobile:NRHot.mobile,high:NRHot.high,lost:NRHot.lost,losses:NRHot.losses,pixelRatio:renderer.getPixelRatio(),frames:NRHot.frames};}};
 var scene=new THREE.Scene();
 scene.background=new THREE.Color(0x39434e); /* v30.16: boots at the overcast midday grade (P5 eases it from here) */
 scene.fog=new THREE.FogExp2(0x3d454e,0.00016) /* R1: thinned so 3,000-unit landmarks read through it — density unchanged by v30.16 */;
@@ -2570,7 +2582,7 @@ var sun=new THREE.DirectionalLight(0xfff1d8,1.25); /* §5 */ sun.position.set(30
    a shadow pass would re-render the whole ~4k-mesh scene a second time —
    the frame-cost proxy in the v30.16 changelog entry shows why contact
    grounding is the shipped solution. */
-var GFX16={shadowMats:[],tier:1};
+var GFX16={shadowMats:[],tier:0};
 /* NR86: visual-only foliage LOD and adaptive High resolution. Keep all original instance transforms, colours and parent visibility. */
 var NR86={sets:[],seen:new WeakSet(),nextScan:0,last:-1e9,x:NaN,z:NaN,y:NaN,tier:-1,error:null,near:0,far:0,trianglesSaved:0,highCap:1.5};
 function nr86Near(distance,radius,scale,was){var pixels=radius*scale/Math.max(1,distance);return pixels>=(was?0.82:1.18);}
@@ -2598,7 +2610,7 @@ function nr86Tick(now){if(NR86.error)return;try{var v=camera.position;if(!Number
  var scale=Math.max(1,viewH())/(2*Math.tan(camera.fov*Math.PI/360))/(tier===0?13:9);var near=0,far=0,saved=0;
  NR86.sets.forEach(function(q){nr86Partition(q,v.x,v.y,v.z,scale);near+=q.near;far+=q.n-q.near;var hi=q.mesh.geometry,lo=q.far.geometry;var nt=function(g){return (g.index?g.index.count:g.attributes.position.count)/3;};saved+=(q.n-q.near)*(nt(hi)-nt(lo));});NR86.near=near;NR86.far=far;NR86.trianglesSaved=saved;
  }catch(e){NR86.error=String(e&&e.message||e);NR86.sets.forEach(function(q){try{nr86Restore(q);}catch(_){} });NR86.sets=[];NR86.near=NR86.far=NR86.trianglesSaved=0;}}
-function nr86Cap(tier,cap,avg,slow,fast){var min=tier===0?.85:1,max=tier===0?1.15:1.5;return slow>=2?Math.max(min,cap-.10):fast>=3?Math.min(max,cap+.05):cap;}
+function nr86Cap(tier,cap,avg,slow,fast){var min=tier===0?.60:.85,max=tier===0?.85:(NRHot.mobile?1:1.25);return slow>=2?Math.max(min,cap-.10):fast>=3?Math.min(max,cap+.05):cap;}
 window.__NR86={state:function(){return {batches:NR86.sets.length,near:NR86.near,far:NR86.far,trianglesSaved:NR86.trianglesSaved,highCap:NR86.highCap,balancedCap:nr15Perf.cap,error:NR86.error};}};
 
 /* NR85 — optional HDR/depth post-processing. One world render, one fullscreen pass.
@@ -2633,7 +2645,7 @@ function nr91Off(){if(NR91.batch)NR91.batch.visible=false;if(NR91.receiver)NR91.
 function nr91Init(){if(NR91.batch)return;var m=new THREE.MeshBasicMaterial({colorWrite:false,depthWrite:false});var batch=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),m,256);batch.name='NR91 shadow proxy';batch.count=0;batch.frustumCulled=false;batch.castShadow=true;batch.visible=false;scene.add(batch);var receiver=new THREE.Mesh(new THREE.PlaneGeometry(650,650),new THREE.ShadowMaterial({opacity:.2,depthWrite:false,transparent:true}));receiver.name='NR91 local ground shadows';receiver.rotation.x=-Math.PI/2;receiver.receiveShadow=true;receiver.visible=false;scene.add(receiver);NR91.batch=batch;NR91.receiver=receiver;NR91.dummy=new THREE.Object3D();sun.shadow.mapSize.set(1024,1024);sun.shadow.camera.left=-385;sun.shadow.camera.right=385;sun.shadow.camera.top=385;sun.shadow.camera.bottom=-385;sun.shadow.camera.near=1;sun.shadow.camera.far=1900;sun.shadow.camera.updateProjectionMatrix();sun.shadow.bias=-.00035;sun.shadow.normalBias=.55;sun.shadow.radius=2;renderer.shadowMap.type=THREE.PCFSoftShadowMap;}
 function nr91Put(x,y,z,w,h,d,rot){var q=NR91;if(q.count>=256||![x,y,z,w,h,d,rot].every(Number.isFinite)||Math.min(w,h,d)<=0)return;var o=q.dummy;o.position.set(x,y,z);o.rotation.set(0,rot,0);o.scale.set(w,h,d);o.updateMatrix();q.batch.setMatrixAt(q.count++,o.matrix);}
 function nr91Visible(m){if(!m||!m.parent)return false;for(var p=m;p;p=p.parent)if(p.visible===false)return false;return true;}
-function nr91Tick(now,play,r){var q=NR91;if(q.error||!play||GFX16.tier===0||NR85.disabled||now<NR85.cool||renderer.getRenderTarget()!==null||!renderer.capabilities.isWebGL2){nr91Off();return;}try{var weather=window.__daleP5&&window.__daleP5.info?window.__daleP5.info():null,dx=sun.position.x-sun.target.position.x,dy=sun.position.y-sun.target.position.y,dz=sun.position.z-sun.target.position.z,sy=dy/Math.max(1,Math.hypot(dx,dy,dz));var alpha=nr91ShadowLevel(weather?weather.night:0,weather?weather.weather:'overcast',sy);if(alpha<.035){nr91Off();return;}var f=r?r.driver:footMode||player;if(!f||!Number.isFinite(f.x+f.z)){nr91Off();return;}nr91Init();q.count=0;q.receiver.position.set(f.x,.66,f.z);q.receiver.material.opacity=alpha;
+function nr91Tick(now,play,r){var q=NR91;if(q.error||!play||NRHot.mobile||GFX16.tier===0||NR85.disabled||now<NR85.cool||renderer.getRenderTarget()!==null||!renderer.capabilities.isWebGL2){nr91Off();return;}try{var weather=window.__daleP5&&window.__daleP5.info?window.__daleP5.info():null,dx=sun.position.x-sun.target.position.x,dy=sun.position.y-sun.target.position.y,dz=sun.position.z-sun.target.position.z,sy=dy/Math.max(1,Math.hypot(dx,dy,dz));var alpha=nr91ShadowLevel(weather?weather.night:0,weather?weather.weather:'overcast',sy);if(alpha<.035){nr91Off();return;}var f=r?r.driver:footMode||player;if(!f||!Number.isFinite(f.x+f.z)){nr91Off();return;}nr91Init();q.count=0;q.receiver.position.set(f.x,.66,f.z);q.receiver.material.opacity=alpha;
  // Only true registered building parts contribute a nearby proxy; use their actual bounding box, not the oversized fade bounds.
  if(now>=q.nextScan||Math.hypot(f.x-q.fx,f.z-q.fz)>80||!Number.isFinite(q.fx)){q.nextScan=now+650;q.fx=f.x;q.fz=f.z;q.staticNear=bMeshes.filter(function(b){return b.parts&&b.parts.length&&Math.hypot(b.x-f.x,b.z-f.z)<240;}).sort(function(a,b){return Math.hypot(a.x-f.x,a.z-f.z)-Math.hypot(b.x-f.x,b.z-f.z);}).slice(0,42).map(function(b){var bb=new THREE.Box3(),part=new THREE.Box3();b.parts.forEach(function(m){if(nr91Visible(m)){part.setFromObject(m);if(!part.isEmpty())bb.union(part);}});return {b:b,box:bb};});}
  q.staticNear.forEach(function(e){var b=e.b,a=e.box;if(a.isEmpty()||b.fade>.35||!b.parts.some(nr91Visible))return;var w=a.max.x-a.min.x,d=a.max.z-a.min.z,h=a.max.y-Math.max(0,a.min.y);if(w>125||d>125||h>220)return;nr91Put((a.min.x+a.max.x)/2,Math.max(0,a.min.y)+h*.5,(a.min.z+a.max.z)/2,w,h,d,0);});
@@ -2686,7 +2698,7 @@ function nr95Init(){if(NR95.mesh)return;var g=new THREE.BufferGeometry(),n=64*12
 function nr95Clear(){NR95.rings.forEach(function(p){p.age=p.life;});NR95.active=0;NR95.emit=0;if(NR95.mesh)NR95.mesh.visible=false;}
 function nr95Spawn(x,z,high){var q=NR95,limit=high?64:24;for(var i=0;i<3;i++){var a=nr95Rand()*Math.PI*2,d=20+Math.sqrt(nr95Rand())*145,xx=x+Math.cos(a)*d,zz=z+Math.sin(a)*d;if(!onRoad(xx,zz)||footBlocked(xx,zz))continue;var p=q.rings[q.cursor++%limit];p.x=xx;p.z=zz;p.age=0;p.life=.28+nr95Rand()*.28;p.size=1.5+nr95Rand()*2.7;return true;}return false;}
 function nr95Draw(dt,rain,high){var q=NR95,g=q.mesh.geometry,a=g.attributes.position.array,c=g.attributes.color.array,j=0,count=0;for(var i=0;i<q.rings.length;i++){var p=q.rings[i];p.age+=dt;if(p.age>=p.life||i>=(high?64:24))continue;var k=p.age/p.life,r=p.size*(.16+k),alpha=(1-k)*(.35+rain*.5);count++;for(var e=0;e<12;e++){for(var end=0;end<2;end++){var ang=(e+end)*Math.PI/6;a[j]=p.x+Math.cos(ang)*r;a[j+1]=.55;a[j+2]=p.z+Math.sin(ang)*r;c[j]=alpha*.65;c[j+1]=alpha*.83;c[j+2]=alpha;j+=3;}}}g.setDrawRange(0,j/3);g.attributes.position.needsUpdate=true;g.attributes.color.needsUpdate=true;q.active=count;q.mesh.visible=count>0;}
-function nr95Tick(now,play,r){var q=NR95,dt=q.last?clamp((now-q.last)/1000,0,.05):0;q.last=now;var mode=play?(r?'race':'world'):null;var changed=mode!==q.mode;if(changed){nr95Clear();q.mode=mode;}if(q.error)return;try{if(!mode||document.hidden){if(changed||q.wind!==0){nr95Clear();q.crowns.forEach(function(c){nr95Sway(c,0,0);});q.wind=0;nr95Signs(0,0);}return;}if(r&&r.paused)return;if(!dt)return;var w=window.__daleP5&&window.__daleP5.info?window.__daleP5.info():{},rain=clamp(Number(w.rain)||0,0,1),night=clamp(Number(w.night)||0,0,1),high=GFX16.tier!==0&&!NR85.disabled&&now>=NR85.cool;q.clock+=dt;q.step-=dt;q.signStep-=dt;if(q.step<=0){q.step=high?.05:.12;q.wind=nr95Wind(rain,w.weather==='overcast'?1:rain*.6);q.crowns.forEach(function(c){nr95Sway(c,q.clock,q.wind);});}if(q.signStep<=0){q.signStep=.3;nr95Signs(night,q.clock);}if(rain<.08){nr95Clear();return;}var ref=r?r.driver:footMode||player;if(!ref||!Number.isFinite(ref.x+ref.z)){nr95Clear();return;}nr95Init();q.emit+=dt*rain*(high?48:22);var n=Math.min(3,Math.floor(q.emit));q.emit-=n;while(n-->0)nr95Spawn(ref.x,ref.z,high);nr95Draw(dt,rain,high);}catch(e){q.error=String(e&&e.message||e);nr95Clear();try{q.crowns.forEach(function(c){nr95Sway(c,0,0);});nr95Signs(0,0);}catch(_){} }}
+function nr95Tick(now,play,r){var q=NR95,dt=q.last?clamp((now-q.last)/1000,0,.05):0;q.last=now;var mode=play?(r?'race':'world'):null;var changed=mode!==q.mode;if(changed){nr95Clear();q.mode=mode;}if(q.error)return;try{if(!mode||document.hidden){if(changed||q.wind!==0){nr95Clear();q.crowns.forEach(function(c){nr95Sway(c,0,0);});q.wind=0;nr95Signs(0,0);}return;}if(r&&r.paused)return;if(!dt)return;var w=window.__daleP5&&window.__daleP5.info?window.__daleP5.info():{},rain=clamp(Number(w.rain)||0,0,1),night=clamp(Number(w.night)||0,0,1),high=GFX16.tier!==0&&!NR85.disabled&&now>=NR85.cool;q.clock+=dt;q.step-=dt;q.signStep-=dt;if(q.step<=0){q.step=high?.05:.50;q.wind=nr95Wind(rain,w.weather==='overcast'?1:rain*.6);if(NRHot.high&&!NRHot.mobile){q.crowns.forEach(function(c){nr95Sway(c,q.clock,q.wind);});}}if(q.signStep<=0){q.signStep=.3;nr95Signs(night,q.clock);}if(rain<.08){nr95Clear();return;}var ref=r?r.driver:footMode||player;if(!ref||!Number.isFinite(ref.x+ref.z)){nr95Clear();return;}nr95Init();q.emit+=dt*rain*(high?48:22);var n=Math.min(3,Math.floor(q.emit));q.emit-=n;while(n-->0)nr95Spawn(ref.x,ref.z,high);nr95Draw(dt,rain,high);}catch(e){q.error=String(e&&e.message||e);nr95Clear();try{q.crowns.forEach(function(c){nr95Sway(c,0,0);});nr95Signs(0,0);}catch(_){} }}
 window.__NR95={state:function(){return {version:'9.5',foliageGeometries:NR95.crowns.length,wind:NR95.wind,splashes:NR95.active,error:NR95.error};}};
 
 /* NR98 — isolated, walkable safe-house interior. Same renderer; no world teleport,
@@ -2781,13 +2793,13 @@ function nr85Render(raceState){
  nr95Tick(now,play,raceState);
  nr92Tick(now,play,raceState);
  nr91Tick(now,play,raceState);
- if(q.disabled||GFX16.tier===0||!play||now<q.cool||renderer.getRenderTarget()!==null){q.active=false;q.direct++;renderer.render(scene,camera);return;}
+ if(q.disabled||NRHot.mobile||GFX16.tier===0||!play||now<q.cool||renderer.getRenderTarget()!==null){q.active=false;q.direct++;renderer.render(scene,camera);return;}
  var oldAuto=renderer.autoClear,dbg=renderer.debug,oldShader=dbg&&dbg.onShaderError,shaderFailed=false;
  try{nr85Init();renderer.getDrawingBufferSize(q.size);var sz=nr85Size(q.size.x,q.size.y);if(q.rt.width!==sz[0]||q.rt.height!==sz[1])q.rt.setSize(sz[0],sz[1]);
  var w=window.__daleP5&&window.__daleP5.info?window.__daleP5.info():null,n=w?w.night:0; /* weather audit exposes 0..1 fractions */
  var grade=nr85Grade(n,w?w.wet:0,w?w.fog:0),u=q.mat.uniforms;u.texel.value.set(1/sz[0],1/sz[1]);u.invProj.value.copy(camera.projectionMatrixInverse);u.projectionScale.value=sz[1]*camera.projectionMatrix.elements[5]*.5;u.aoStrength.value=grade.ao;u.bloomStrength.value=grade.bloom;u.saturation.value=grade.sat;u.contrast.value=grade.contrast;u.coolTint.value=grade.cool;
  renderer.autoClear=true;if((!q.frames||NR91.active&&!NR91.validated)&&dbg){dbg.onShaderError=function(){shaderFailed=true;if(typeof oldShader==='function')oldShader.apply(this,arguments);};}renderer.setRenderTarget(q.rt);renderer.render(scene,camera);if(shaderFailed)throw Error("world/shadow shader failed");if(NR91.active)NR91.validated=true;renderer.setRenderTarget(null);renderer.render(q.pass,q.cam);if(shaderFailed)throw Error('post-process shader failed');q.frames++;q.active=true;
- }catch(e){q.error=String(e&&e.message||e);q.disabled=true;q.active=false;nr91Off();renderer.setRenderTarget(null);renderer.render(scene,camera);}finally{renderer.autoClear=oldAuto;if(dbg)dbg.onShaderError=oldShader;}
+ }catch(e){q.error=String(e&&e.message||e);q.disabled=true;q.active=false;nr91Off();renderer.setRenderTarget(null);nrHotDisposePost();if(!renderer.getContext().isContextLost())renderer.render(scene,camera);}finally{renderer.autoClear=oldAuto;if(dbg)dbg.onShaderError=oldShader;}
 }
 window.__NR100={version:"10.0",state:function(){return {version:"10.0",interior:window.__NR98.state(),atmosphere:window.__NR97?window.__NR97.state():null,graphics:window.__NR85.state(),vehicle:window.__NR96.state()};}};
 window.__NR85={state:function(){return {active:NR85.active,frames:NR85.frames,direct:NR85.direct,error:NR85.error,adaptiveFallback:performance.now()<NR85.cool,resolution:NR85.rt?[NR85.rt.width,NR85.rt.height]:null};},disable:function(){NR85.disabled=true;}};
@@ -10315,7 +10327,7 @@ function footBlocked(x,z){if(pf89On())return pf89Foot(x,z);for(var i=0;i<buildin
 function speedNow(){return Math.sqrt(player.vx*player.vx+player.vz*player.vz);}
 function mph(){return speedNow()*.28;}
 /* NR 1.5 — adaptive resolution in Balanced, with hysteresis; High stays fixed. */
-var nr15Perf={last:0,total:0,n:0,slow:0,fast:0,cap:1.15};
+var nr15Perf={last:0,total:0,n:0,slow:0,fast:0,cap:.85};
 function nr15PerfReset(){nr15Perf.last=0;nr15Perf.total=0;nr15Perf.n=0;nr15Perf.slow=0;nr15Perf.fast=0;}
 function nr15PerfTick(ms,active){
  var p=nr15Perf,balanced=GFX16.tier===0;
@@ -10325,7 +10337,7 @@ function nr15PerfTick(ms,active){
  var avg=p.total/p.n;p.total=0;p.n=0;
  if(avg>27){p.slow++;p.fast=0;}else if(avg<19){p.fast++;p.slow=0;}else{p.fast=0;p.slow=0;}
  var cap=balanced?p.cap:NR86.highCap,next=nr86Cap(GFX16.tier,cap,avg,p.slow,p.fast);if(p.slow>=2)p.slow=0;if(p.fast>=3)p.fast=0;
- if(next!==cap){if(balanced)p.cap=next;else NR86.highCap=next;var ratio=Math.min(window.devicePixelRatio||1,next);if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio);}
+ if(next!==cap){if(balanced)p.cap=next;else NR86.highCap=next;var ratio=nrHotPixel(next);if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio);}
 }
 /* NR43: shared vehicle contacts. All shapes use the actual car footprint. */
 var NR43={state:new WeakMap(),parkMap:new WeakMap(),climb:null,contacts:0,impacts:0};
@@ -10491,6 +10503,9 @@ window.__NR43={climb:nr43StartClimb,canClimb:function(){return !!nr43ClimbPlan()
 
 function loop(ms){
  requestAnimationFrame(loop);
+ if(NRHot.lost||renderer.getContext().isContextLost()){lastMs=0;return;}
+ if(!NRHot.high&&NRHot.last&&ms-NRHot.last<30)return;
+ NRHot.last=ms;NRHot.frames++;
  try{
   var dt=lastMs?Math.max(0,Math.min(.05,(ms-lastMs)/1000)):0;lastMs=ms;
   if(document.hidden){nr62Quiet();nr15PerfReset();nr60Tick(0,null);nr61Tick(0,null);nr60Stop();return;}
@@ -12975,17 +12990,17 @@ var P5={night:0,hour:12,wet:0,tier:'full',errs:0};
    The tier persists in the append-only S.ui.gfx pref (1 = High, 0 =
    Balanced), sanitised in ensureGoods like every other S.ui field. */
 (function(){
- function gfxTier(){if(typeof S==='undefined'||!S||!S.ui)return 1;return S.ui.gfx===0?0:1;}
+ function gfxTier(){return NRHot.high?1:0;}
  function gfxApply(){
-   var t=gfxTier();if(GFX16.tier!==t){nr15Perf.cap=1.15;NR86.highCap=1.5;nr15PerfReset();}GFX16.tier=t;
-   try{renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,t===1?NR86.highCap:nr15Perf.cap));renderer.setSize(viewW(),viewH());}catch(e){}
+   var t=gfxTier();if(GFX16.tier!==t){nr15Perf.cap=.85;NR86.highCap=NRHot.mobile?1:1.25;nr15PerfReset();}GFX16.tier=t;
+   try{renderer.setPixelRatio(nrHotPixel(t===1?NR86.highCap:nr15Perf.cap));renderer.setSize(viewW(),viewH());if(t===0||NRHot.mobile){nr91Off();nrHotDisposePost();if(typeof NR95!=='undefined'&&NR95)NR95.crowns.forEach(function(c){nr95Sway(c,0,0);});}}catch(e){}
    GFX16.shadowMats.forEach(function(m){m.opacity=m.userData.baseOpacity*(t===1?1:0.62);});
    var st=$('setGfxState'),btn=$('setGfxBtn');
-   if(st)st.textContent=t===1?'High (adaptive)':'Balanced (adaptive)';
-   if(btn)btn.textContent=t===1?'Switch to Balanced':'Switch to High';
+   if(st)st.textContent=t===1?(NRHot.mobile?'High (mobile safe)':'High (adaptive)'):'Stability (recommended)';
+   if(btn)btn.textContent=t===1?'Switch to Stability':'Try High for this session';
  }
  var btn0=$('setGfxBtn');
- if(btn0)btn0.addEventListener('click',function(){if(typeof S==='undefined'||!S)return;if(!S.ui||typeof S.ui!=='object')S.ui={hud:1,ctl:1,mm:1,mmShow:true,feed:1,pos:{}};S.ui.gfx=gfxTier()===1?0:1;gfxApply();}); /* persists exactly like every other S.ui choice: in the run state itself */
+ if(btn0)btn0.addEventListener('click',function(){if(typeof S==='undefined'||!S)return;if(!S.ui||typeof S.ui!=='object')S.ui={hud:1,ctl:1,mm:1,mmShow:true,feed:1,pos:{}};NRHot.high=!NRHot.high;gfxApply();}); /* persists exactly like every other S.ui choice: in the run state itself */
  window.__GFX16={tier:gfxTier,apply:gfxApply,shadowMats:function(){return GFX16.shadowMats.length;},pixelCap:function(){return gfxTier()===1?NR86.highCap:nr15Perf.cap;},version:'v30.16'};
 })();
 
@@ -14866,7 +14881,7 @@ $('startBtn').onclick=function(){
  startDay(true);
  toast('Day '+S.day+' — the Line is live. Watch the Nokia.');
 };
-window.addEventListener('resize',function(){fitCamera();renderer.setSize(viewW(),viewH());});
+window.addEventListener('resize',function(){if(NRHot.lost)return;fitCamera();renderer.setPixelRatio(nrHotPixel(GFX16.tier===0?nr15Perf.cap:NR86.highCap));renderer.setSize(viewW(),viewH());});
 
 /* ================= S3 — ROB ANYONE'S CAR (steal parked / carjack traffic) ====
    A thin layer over the shipped machinery — no system below is edited:
@@ -38180,6 +38195,6 @@ else{var bt=0,biv=setInterval(function(){if(typeof THREE!=='undefined'){clearInt
 })();
 
 </script>
-<script>window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"13.0",stage:"World systems and property integration"});</script>
+<script>window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"13.1",stage:"Stability and graphics recovery"});</script>
 </body>
 </html>
