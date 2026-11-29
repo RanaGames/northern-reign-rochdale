@@ -41,8 +41,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Northern Reign">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Northern Reign: Rochdale · v13.1 Stability</title>
-<meta name="nr-build" content="12.1">
+<title>Northern Reign: Rochdale · v13.2 Sharp Graphics</title>
+<meta name="nr-build" content="13.2">
 <!-- NR v7.6: stability, checkpoint recovery and indexed race routes; single-file edition. -->
 <!-- NR v5.0: collision and pedestrian broad-phase optimization; single-file edition. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -71,7 +71,7 @@
   html.dale-rot #root{left:100%;top:0;right:auto;bottom:auto;width:100vh;height:100vw;transform:rotate(90deg);transform-origin:0 0;}
   #game{position:fixed;inset:0;touch-action:none;}
   #hud{touch-action:none;}
-  #game canvas{display:block;touch-action:none;}
+  #game canvas{display:block;touch-action:none;image-rendering:auto;}
   .noselect{user-select:none;-webkit-user-select:none;}
   /* ---------- HUD (compact) ---------- */
   #hud{position:fixed;inset:0;pointer-events:none;display:none;z-index:10;}
@@ -966,9 +966,9 @@ body.nr98-inside #root #hud,body.nr98-inside #root #phone,body.nr98-inside #root
   <button class="btn ghost" id="setFsBtn">Turn Fullscreen On</button>
   <div class="rowline" style="margin-top:14px;"><span>Police AI debug (dev only)</span><b id="setPolDbgState">Off</b></div>
   <button class="btn ghost" id="setPolDbgBtn">Toggle Police Debug</button>
-  <div class="rowline" style="margin-top:14px;"><span>Graphics quality</span><b id="setGfxState">High</b></div>
-  <button class="btn ghost" id="setGfxBtn">Switch to Balanced</button>
-  <p class="small">High retains the advanced rendering effects with adaptive resolution. Balanced uses a lighter renderer, lower resolution and earlier distant foliage simplification. Both retain the same map and gameplay. Kept with your run.</p>
+  <div class="rowline" style="margin-top:14px;"><span>Graphics quality</span><b id="setGfxState">Sharp</b></div>
+  <button class="btn ghost" id="setGfxBtn">Try Sharp+ for this session</button>
+  <p class="small">Sharp is the recommended mode. Sharp+ increases world resolution for this session. Mobile keeps expensive HDR and dynamic shadows off in both modes; resolution adapts only when frame rate is genuinely low. After graphics loss, recovery uses a lower pixel budget.</p>
   <p class="small">Developer overlay: live police AI states, last-known position, arrest lock. Off by default; session only.</p>
   <p class="small" id="fsIosNote" style="display:none;">On iPhone, Safari can't fullscreen a web page in the browser — add Northern Reign to your Home Screen for true fullscreen.</p>
   <div class="rowline" style="margin-top:14px;"><span>HUD size</span><b id="setHudState">Standard</b></div>
@@ -2453,10 +2453,16 @@ window.__NR89Shops=function(){return {styles:Object.assign({},NR89.counts),mater
 /* ================= THREE SETUP (3D-ready: real X/Y/Z world) ================= */
 /* NR13.1: conservative renderer at boot, with explicit session-only high graphics. */
 var NRHot={mobile:!!(/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)),high:false,lost:false,losses:0,last:0,overlay:null,frames:0};
-function nrHotRatio(cap,w,h,dpr){return Math.min(dpr||1,cap,Math.sqrt(750000/Math.max(1,w*h)));}
+/* NR13.2: separate resolution from costly effects, and measure actual target cadence. */
+function nrHotBudget(){return NRHot.losses?750000:NRHot.mobile?(NRHot.high?1250000:1050000):(NRHot.high?1600000:1250000);}
+function nrHotRatio(cap,w,h,dpr){return Math.min(dpr||1,cap,Math.sqrt(nrHotBudget()/Math.max(1,w*h)));}
+function nrHotMax(tier){return NRHot.losses?1.05:(tier===0?1.35:(NRHot.mobile?1.65:1.75));}
+function nrHotStart(tier){return NRHot.losses?.90:(tier===0?1.25:(NRHot.mobile?1.50:1.60));}
+function nrHotLimited(){return NRHot.mobile||!NRHot.high;}
+function nrHotPerfBand(avg){return nrHotLimited()?(avg>43?1:avg<36.5?-1:0):(avg>25?1:avg<19?-1:0);}
 function nrHotPixel(cap){return nrHotRatio(cap,viewW(),viewH(),window.devicePixelRatio||1);}
 var renderer=new THREE.WebGLRenderer({antialias:false,powerPreference:'default',preserveDrawingBuffer:false,alpha:false});
-renderer.setPixelRatio(nrHotPixel(.85));
+renderer.setPixelRatio(nrHotPixel(nrHotStart(0)));
 renderer.setSize(viewW(),viewH()); /* DISPLAY UPDATE: presented (landscape) size in both modes */
 renderer.shadowMap.enabled=false;
 renderer.outputEncoding=THREE.sRGBEncoding;
@@ -2469,7 +2475,7 @@ function nrHotNotice(show){
 }
 function nrHotDisposePost(){try{if(typeof NR85!=='undefined'&&NR85){NR85.active=false;if(NR85.rt){NR85.rt.dispose();if(NR85.rt.depthTexture)NR85.rt.depthTexture.dispose();NR85.rt=null;}if(NR85.pass){NR85.pass.traverse(function(o){if(o.isMesh&&o.geometry)o.geometry.dispose();});NR85.pass=null;}if(NR85.mat){NR85.mat.dispose();NR85.mat=null;}}if(typeof sun!=='undefined'&&sun&&sun.shadow&&sun.shadow.map){sun.shadow.map.dispose();sun.shadow.map=null;}}catch(e){}}
 renderer.domElement.addEventListener('webglcontextlost',function(e){e.preventDefault();NRHot.lost=true;NRHot.losses++;NRHot.high=false;try{if(typeof daleNeutralInputs==='function')daleNeutralInputs();if(typeof nr62Quiet==='function')nr62Quiet();if(typeof nr60Stop==='function')nr60Stop();}catch(_){}nrHotNotice(true);});
-renderer.domElement.addEventListener('webglcontextrestored',function(){NRHot.high=false;try{nrHotDisposePost();if(typeof nr91Off==='function')nr91Off();if(typeof window.__GFX16!=='undefined')window.__GFX16.apply();else renderer.setPixelRatio(nrHotPixel(.85));if(typeof lastMs!=='undefined')lastMs=0;NRHot.last=0;NRHot.lost=false;nrHotNotice(false);}catch(e){NRHot.lost=true;nrHotNotice(true);}});
+renderer.domElement.addEventListener('webglcontextrestored',function(){NRHot.high=false;try{nrHotDisposePost();if(typeof nr91Off==='function')nr91Off();if(typeof nr15Perf!=='undefined'){nr15Perf.cap=nrHotStart(0);nr15PerfReset();}if(typeof window.__GFX16!=='undefined')window.__GFX16.apply();else renderer.setPixelRatio(nrHotPixel(nrHotStart(0)));if(typeof lastMs!=='undefined')lastMs=0;NRHot.last=0;NRHot.lost=false;nrHotNotice(false);}catch(e){NRHot.lost=true;nrHotNotice(true);}});
 window.__NR131Hotfix={state:function(){return {mobile:NRHot.mobile,high:NRHot.high,lost:NRHot.lost,losses:NRHot.losses,pixelRatio:renderer.getPixelRatio(),frames:NRHot.frames};}};
 var scene=new THREE.Scene();
 scene.background=new THREE.Color(0x39434e); /* v30.16: boots at the overcast midday grade (P5 eases it from here) */
@@ -2610,7 +2616,7 @@ function nr86Tick(now){if(NR86.error)return;try{var v=camera.position;if(!Number
  var scale=Math.max(1,viewH())/(2*Math.tan(camera.fov*Math.PI/360))/(tier===0?13:9);var near=0,far=0,saved=0;
  NR86.sets.forEach(function(q){nr86Partition(q,v.x,v.y,v.z,scale);near+=q.near;far+=q.n-q.near;var hi=q.mesh.geometry,lo=q.far.geometry;var nt=function(g){return (g.index?g.index.count:g.attributes.position.count)/3;};saved+=(q.n-q.near)*(nt(hi)-nt(lo));});NR86.near=near;NR86.far=far;NR86.trianglesSaved=saved;
  }catch(e){NR86.error=String(e&&e.message||e);NR86.sets.forEach(function(q){try{nr86Restore(q);}catch(_){} });NR86.sets=[];NR86.near=NR86.far=NR86.trianglesSaved=0;}}
-function nr86Cap(tier,cap,avg,slow,fast){var min=tier===0?.60:.85,max=tier===0?.85:(NRHot.mobile?1:1.25);return slow>=2?Math.max(min,cap-.10):fast>=3?Math.min(max,cap+.05):cap;}
+function nr86Cap(tier,cap,avg,slow,fast){var min=NRHot.losses?.75:.90,max=nrHotMax(tier);return slow>=2?Math.max(min,cap-.10):fast>=3?Math.min(max,cap+.05):Math.min(max,cap);}
 window.__NR86={state:function(){return {batches:NR86.sets.length,near:NR86.near,far:NR86.far,trianglesSaved:NR86.trianglesSaved,highCap:NR86.highCap,balancedCap:nr15Perf.cap,error:NR86.error};}};
 
 /* NR85 — optional HDR/depth post-processing. One world render, one fullscreen pass.
@@ -10327,7 +10333,7 @@ function footBlocked(x,z){if(pf89On())return pf89Foot(x,z);for(var i=0;i<buildin
 function speedNow(){return Math.sqrt(player.vx*player.vx+player.vz*player.vz);}
 function mph(){return speedNow()*.28;}
 /* NR 1.5 — adaptive resolution in Balanced, with hysteresis; High stays fixed. */
-var nr15Perf={last:0,total:0,n:0,slow:0,fast:0,cap:.85};
+var nr15Perf={last:0,total:0,n:0,slow:0,fast:0,cap:nrHotStart(0)};
 function nr15PerfReset(){nr15Perf.last=0;nr15Perf.total=0;nr15Perf.n=0;nr15Perf.slow=0;nr15Perf.fast=0;}
 function nr15PerfTick(ms,active){
  var p=nr15Perf,balanced=GFX16.tier===0;
@@ -10335,7 +10341,7 @@ function nr15PerfTick(ms,active){
  var delta=p.last?ms-p.last:0;p.last=ms;if(delta<=0||delta>250)return;
  p.total+=delta;p.n++;if(p.total<2000)return;
  var avg=p.total/p.n;p.total=0;p.n=0;
- if(avg>27){p.slow++;p.fast=0;}else if(avg<19){p.fast++;p.slow=0;}else{p.fast=0;p.slow=0;}
+ var band=nrHotPerfBand(avg);if(band>0){p.slow++;p.fast=0;}else if(band<0){p.fast++;p.slow=0;}else{p.fast=0;p.slow=0;}
  var cap=balanced?p.cap:NR86.highCap,next=nr86Cap(GFX16.tier,cap,avg,p.slow,p.fast);if(p.slow>=2)p.slow=0;if(p.fast>=3)p.fast=0;
  if(next!==cap){if(balanced)p.cap=next;else NR86.highCap=next;var ratio=nrHotPixel(next);if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio);}
 }
@@ -10504,7 +10510,7 @@ window.__NR43={climb:nr43StartClimb,canClimb:function(){return !!nr43ClimbPlan()
 function loop(ms){
  requestAnimationFrame(loop);
  if(NRHot.lost||renderer.getContext().isContextLost()){lastMs=0;return;}
- if(!NRHot.high&&NRHot.last&&ms-NRHot.last<30)return;
+ if(nrHotLimited()&&NRHot.last&&ms-NRHot.last<30)return;
  NRHot.last=ms;NRHot.frames++;
  try{
   var dt=lastMs?Math.max(0,Math.min(.05,(ms-lastMs)/1000)):0;lastMs=ms;
@@ -12992,12 +12998,12 @@ var P5={night:0,hour:12,wet:0,tier:'full',errs:0};
 (function(){
  function gfxTier(){return NRHot.high?1:0;}
  function gfxApply(){
-   var t=gfxTier();if(GFX16.tier!==t){nr15Perf.cap=.85;NR86.highCap=NRHot.mobile?1:1.25;nr15PerfReset();}GFX16.tier=t;
+   var t=gfxTier();if(GFX16.tier!==t){nr15Perf.cap=nrHotStart(0);NR86.highCap=nrHotStart(1);nr15PerfReset();}GFX16.tier=t;
    try{renderer.setPixelRatio(nrHotPixel(t===1?NR86.highCap:nr15Perf.cap));renderer.setSize(viewW(),viewH());if(t===0||NRHot.mobile){nr91Off();nrHotDisposePost();if(typeof NR95!=='undefined'&&NR95)NR95.crowns.forEach(function(c){nr95Sway(c,0,0);});}}catch(e){}
    GFX16.shadowMats.forEach(function(m){m.opacity=m.userData.baseOpacity*(t===1?1:0.62);});
    var st=$('setGfxState'),btn=$('setGfxBtn');
-   if(st)st.textContent=t===1?(NRHot.mobile?'High (mobile safe)':'High (adaptive)'):'Stability (recommended)';
-   if(btn)btn.textContent=t===1?'Switch to Stability':'Try High for this session';
+   if(st)st.textContent=t===1?(NRHot.mobile?'Sharp+ (mobile)':'High (adaptive)'):'Sharp (recommended)';
+   if(btn)btn.textContent=t===1?'Switch to Sharp':'Try Sharp+ for this session';
  }
  var btn0=$('setGfxBtn');
  if(btn0)btn0.addEventListener('click',function(){if(typeof S==='undefined'||!S)return;if(!S.ui||typeof S.ui!=='object')S.ui={hud:1,ctl:1,mm:1,mmShow:true,feed:1,pos:{}};NRHot.high=!NRHot.high;gfxApply();}); /* persists exactly like every other S.ui choice: in the run state itself */
@@ -38195,6 +38201,6 @@ else{var bt=0,biv=setInterval(function(){if(typeof THREE!=='undefined'){clearInt
 })();
 
 </script>
-<script>window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"13.1",stage:"Stability and graphics recovery"});</script>
+<script>window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"13.2",stage:"Sharp graphics and corrected adaptive resolution"});</script>
 </body>
 </html>
