@@ -1220,7 +1220,7 @@ body:not(.drawer-open) #mmWrap{display:block !important;}
   <div id="h24TL">
     <div id="h24MmRow">
       <div id="h24MmWrap" title="Map"><canvas id="h24mm" width="224" height="224"></canvas><div id="h24MmN">N</div></div>
-      <div id="h24Loc"><div id="h24LocName">Rochdale</div><div id="h24LocSub">—</div></div>
+      <div id="h24Loc"><div id="h24LocName">Rochdale</div><div id="h24LocSub">—</div><div id="nr20Nav" hidden aria-label="Objective direction"><i>▲</i><div><span></span><small></small></div></div></div>
     </div>
     <div id="h24Heat"><div class="hh-top"><span class="hh-k">🔥 HEAT</span><span class="hh-s" id="h24HeatState">QUIET</span></div><div id="h24HeatBarO"><div id="h24HeatBar"></div></div></div>
   </div>
@@ -1270,7 +1270,7 @@ body:not(.drawer-open) #mmWrap{display:block !important;}
     <span class="k">Health</span><div class="miniBarOuter"><div class="miniBar" id="hpBar" style="width:100%"></div></div>
     <span class="k">Car</span><div class="miniBarOuter"><div class="miniBar" id="carBar" style="width:100%"></div></div>
   </div>
-  <div id="mmWrap"><canvas id="minimap" width="172" height="132"></canvas><div id="mmN">N</div></div>
+  <div id="mmWrap"><canvas id="minimap" width="344" height="264"></canvas><div id="mmN">N</div></div>
   </div>
   <div id="hpDock">
     <div class="hpRow"><span class="hpLbl">HP</span><div id="hpOuter"><div id="hpFill"></div></div></div>
@@ -1416,7 +1416,7 @@ body:not(.drawer-open) #mmWrap{display:block !important;}
     <canvas id="fullMap" width="1000" height="620"></canvas>
     <div style="display:flex;gap:6px;margin-top:6px;"><button class="btn ghost" id="mapZoomBtn" style="flex:1;">Zoom: Fit all</button></div>
     <div id="mapLegend"><span id="mapLegendHead">LEGEND ▸</span><div id="mapLegendBody">
-      📍 Objective / race pin &nbsp;·&nbsp; ➤ You &nbsp;·&nbsp; 🏠 Safe house &nbsp;·&nbsp; 🚗 Used-car lot &nbsp;·&nbsp; 👕 Clothes shop &nbsp;·&nbsp; 🔒 Fareed's &nbsp;·&nbsp; 🚓 Police station (custody release next door) &nbsp;·&nbsp; 📸 Speed camera (always shown) &nbsp;·&nbsp; 👁 ANPR (shown once discovered)
+       <span style="color:#ffe16d">● ! Active objective</span> &nbsp;·&nbsp; <span style="color:#c6a0ff">● S Story destination</span> &nbsp;·&nbsp; <span style="color:#52e4bf">● M Mission contact</span> &nbsp;·&nbsp; <span style="color:#6cbdff">● C Available mate</span> &nbsp;·&nbsp; <span style="color:#ff9b58">● R Race starting point</span><br>Phone jobs are accepted through Jobs. &nbsp;·&nbsp; ➤ You &nbsp;·&nbsp; 🏠 Safe house &nbsp;·&nbsp; 🚗 Used-car lot &nbsp;·&nbsp; 👕 Clothes shop &nbsp;·&nbsp; 🔒 Fareed's &nbsp;·&nbsp; 🚓 Police station (custody release next door) &nbsp;·&nbsp; 📸 Speed camera (always shown) &nbsp;·&nbsp; 👁 ANPR (shown once discovered)
     </div></div>
     <button class="btn gold" id="mapCloseBtn" style="width:100%;margin-top:8px;">Close Map</button>
   </div>
@@ -9145,8 +9145,10 @@ function renderPhone(){
    var rt='RINGTONE: '+S.ringtone.toUpperCase()+(S.snakeHi>=50?' (chirpy unlocked)':'')+(S.snakeHi>=100?' (royal unlocked)':'');
    m.innerHTML='<span class="mi sel" data-g="snake">&gt; SNAKE — hi '+S.snakeHi+'</span><span class="mi" data-g="ring">RINGTONES: '+S.ringtone.toUpperCase()+'</span><span style="font-size:11px;">Snake: lay-low only.\nHeat cools while u play.\n50 pts = chirpy tone\n100 pts = royal tone</span>';
    m.querySelectorAll('[data-g]').forEach(function(el){el.onclick=function(){if(el.getAttribute('data-g')==='snake')startSnake();else cycleRingtone();};});
- } else if(phoneView==='settings'){
-   $('softL').textContent='POWER';$('softR').textContent='Back';
+  } else if(phoneView==='mates'||phoneView==='record'){
+    nr20PhoneRefresh();
+  } else if(phoneView==='settings'){
+    $('softL').textContent='POWER';$('softR').textContent='Back';
    m.innerHTML='<span class="mi sel" data-p="power">&gt; PHONE: '+(phoneIsOn()?'ON':'OFF')+' — tap to turn '+(phoneIsOn()?'OFF':'ON')+'</span><span style="font-size:11px;">Off = no tab on screen,\nno rings. Callers count as\nmissed (Rep −1), same as\nletting it ring out.\nTurning off closes the\nfone — turn back on in\nthe pause menu (⚙).</span>';
    var pel=m.querySelector('[data-p="power"]');if(pel)pel.onclick=function(){setPhonePower(!phoneIsOn());if(phoneIsOn())renderPhone();};
  } else {
@@ -9464,25 +9466,29 @@ var crewModeBtn=null;
 })();
 /* Nokia contacts view for mates + record */
 MENU.push('MATES');MENU.push('RECORD');
-setInterval(function(){
+function nr20PhoneRefresh(){
  if(!phoneOpen||!S)return;
  if(phoneView==='mates'){
    $('bigMain').style.display='block';$('snakeCv').style.display='none';$('softL').textContent='Invite';$('softR').textContent='Back';
    var html='<span style="font-size:12px;">MATES (seats free: '+(SEATS[S.car]-crewCount())+')</span>\n';
    MATES.forEach(function(m,i){var st=mateState[m.id];var withC=crew.some(function(c){return c.def.id===m.id&&c.withYou;});
      html+='<span class="mi" data-mate="'+m.id+'">'+m.name+' · '+m.role+' · '+areaById(m.area).short+'\n loyalty '+Math.round(st.loyalty)+'%'+(st.injured?' INJURED '+st.injured+'d':(S.rep<m.repReq?' 🔒Rep'+m.repReq:(withC?' · WITH U':' · tap: come with me')))+'</span>';});
-   $('bigMain').innerHTML=html;
-   $('bigMain').querySelectorAll('[data-mate]').forEach(function(el){el.onclick=function(){
+    var bm=$('bigMain'),section=bm.querySelector('[data-nr20-mates]');
+    if(!section){bm.replaceChildren();section=document.createElement('div');section.dataset.nr20Mates='1';bm.appendChild(section);bm.scrollTop=0;}
+    if(section.dataset.content===html)return;section.dataset.content=html;section.innerHTML=html;
+    section.querySelectorAll('[data-mate]').forEach(function(el){el.onclick=function(){
      var id=el.getAttribute('data-mate');var c=crew.filter(function(x){return x.def.id===id;})[0];
-     if(c&&c.withYou){dropMate(c);renderPhone();}else inviteMate(id);
+      if(c&&c.withYou){dropMate(c);nr20PhoneRefresh();}else inviteMate(id);
    };});
  }
  if(phoneView==='record'){
    $('bigMain').style.display='block';$('snakeCv').style.display='none';$('softL').textContent='—';$('softR').textContent='Back';
    var r=S.record||{arrests:0,offences:[],pending:[]};
-   $('bigMain').textContent='MY RECORD (summary)\nArrests: '+r.arrests+'\nOffences: '+(r.offences.length?r.offences.join(', '):'none')+'\nPending: '+(r.pending.length?r.pending.map(function(p){return p.text+' (£'+p.fine+', day '+p.due+')';}).join(' | '):'none')+'\n\nBig record = worse custody\noutcomes, but gangs\nrespect it (+Rep per arrest).';
- }
-},600);
+    var recordText='MY RECORD (summary)\nArrests: '+r.arrests+'\nOffences: '+(r.offences.length?r.offences.join(', '):'none')+'\nPending: '+(r.pending.length?r.pending.map(function(p){return p.text+' (£'+p.fine+', day '+p.due+')';}).join(' | '):'none')+'\n\nBig record = worse custody\noutcomes, but gangs\nrespect it (+Rep per arrest).';
+    var rm=$('bigMain');if(rm.textContent!==recordText)rm.textContent=recordText;
+  }
+}
+setInterval(nr20PhoneRefresh,600);
 
 /* ================= HUNTING PATROLS (your ends) ================= */
 var ENDS='deeplish';
@@ -9967,7 +9973,7 @@ setInterval(function(){
  if(bm&&!bm.querySelector('[data-race]')&&phoneView==='mates'){
    var html='\n<span style="font-size:12px;">RACES (tap a route):</span>';
    ROUTES.forEach(function(r,i){html+='<span class="mi" data-race="'+i+'">'+r.name+' · stake £'+r.stake+'</span>';});
-   bm.innerHTML+=html;
+   bm.insertAdjacentHTML('beforeend',html);
    bm.querySelectorAll('[data-race]').forEach(function(el){el.onclick=function(){
      var withC=crew.filter(function(c){return c.withYou;})[0];
      var mate=withC?withC.def:(MATES.filter(function(m){return S.rep>=m.repReq&&mateState[m.id].injured===0;})[0]);
@@ -12124,8 +12130,34 @@ var nr16MiniRoadCache=null;
  function nr16MiniRoads(){var c=nr16MiniRoadCache;if(!c||c.main!==ROADS||c.local!==nrLocalRoads||c.n!==ROADS.length||c.m!==nrLocalRoads.length){c=nr16MiniRoadCache={main:ROADS,local:nrLocalRoads,n:ROADS.length,m:nrLocalRoads.length,items:nr16RoadBounds(ROADS,nrLocalRoads)};}return c.items;}
  function nr16MapAngle(carH,footH){return Number.isFinite(footH)?-footH-Math.PI/2:carH-Math.PI/2;}
  function nr27MapNeeded(cv){var ring=$('h24mm');return !!(cv&&(cv.offsetParent!==null||(ring&&ring.offsetParent!==null)));}
+ /* NR20 — map layers use real game coordinates, no added 3D assets. */
+ var NR20C={story:'#c6a0ff',contact:'#52e4bf',race:'#ff9b58',active:'#ffe16d',mate:'#6cbdff'};
+ var NR20B={n:-1,arr:null,grid:new Map()};
+ function nr20Buildings(x0,z0,x1,z1){
+  var q=NR20B;if(q.n!==buildings.length||q.arr!==buildings){q.n=buildings.length;q.arr=buildings;q.grid.clear();buildings.forEach(function(b){var k=Math.floor(b.x/300)+','+Math.floor(b.z/300),a=q.grid.get(k);if(!a){a=[];q.grid.set(k,a);}a.push(b);});}
+  var out=[];for(var x=Math.floor((x0-150)/300);x<=Math.floor((x1+150)/300);x++)for(var z=Math.floor((z0-150)/300);z<=Math.floor((z1+150)/300);z++){var a=q.grid.get(x+','+z);if(a)for(var i=0;i<a.length;i++)out.push(a[i]);}return out;
+ }
+ function nr20StoryTarget(ch,ref){if(!ch)return null;if(ch.kind==='home')return {x:SAFE.x,z:SAFE.z};if(ch.kind==='district'){var a=AREAS.find(function(a){return a.id===ch.key;});return a?{x:a.x,z:a.z}:null;}
+  if(ch.kind==='venue'){var best=null,d=Infinity;Object.keys(NR22.places).forEach(function(k){var p=NR22.places[k];if(!p.fascia||!['shop','food','market'].includes(p.fascia.kind)||/school|fireground|police|church/i.test(p.name))return;var door=nr11Door(p);if(!door)return;var dd=Math.hypot(ref.x-door.x,ref.z-door.z);if(dd<d){d=dd;best=door;}});return best;}return null;
+ }
+ function nr20Objective(ref){if(!S||!S.playing)return null;
+  if(job&&job.spot)return {x:job.spot.x,z:job.spot.z,label:'Active delivery'};
+  if(sideJob&&pinGroup.visible)return {x:pinGroup.position.x,z:pinGroup.position.z,label:'Active job'};
+  if(pinGroup.visible&&(race||(window.__CR64&&window.__CR64.active&&window.__CR64.active())))return {x:pinGroup.position.x,z:pinGroup.position.z,label:'Race checkpoint'};
+  if(typeof nr19StoryState==='function'){var st=nr19StoryState(),ch=NR19_CHAPTERS[st.history.length];if(st.active&&!st.ready){var t=nr20StoryTarget(ch,ref);if(t)return {x:t.x,z:t.z,label:ch.title};}}
+  if(pinGroup.visible)return {x:pinGroup.position.x,z:pinGroup.position.z,label:'Active waypoint'};return null;
+ }
+ function nr20MissionMarkers(ref){var out=[];function add(p,col,letter){if(p&&Number.isFinite(p.x)&&Number.isFinite(p.z))out.push({x:p.x,z:p.z,col:col,letter:letter});}
+  if(typeof nr19StoryState==='function'){var st=nr19StoryState(),ch=NR19_CHAPTERS[st.history.length];if(ch&&!st.ready)add(nr20StoryTarget(ch,ref),NR20C.story,'S');}
+  if(typeof leaders!=='undefined'){var k=leaders.find(function(l){return l.def.id==='kuzzo'&&l.state==='active';});if(k&&(!window.__MI94||(__MI94.on()&&!__MI94.state().done)))add(k,NR20C.contact,'M');}
+  if(typeof MATES!=='undefined')MATES.forEach(function(m){if(S.rep>=m.repReq&&mateState[m.id]&&!mateState[m.id].injured&&!crew.some(function(c){return c.def.id===m.id;}))add(m.home,NR20C.mate,'C');});
+  if(typeof ROUTES!=='undefined')ROUTES.forEach(function(r){if(r.pts&&r.pts[0])add({x:r.pts[0][0],z:r.pts[0][1]},NR20C.race,'R');});return out;
+ }
+ function nr20Dot(g,x,y,c,letter,r){g.save();g.fillStyle=c;g.strokeStyle='#101820';g.lineWidth=1.2;g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill();g.stroke();g.font='bold '+(r<5?6:9)+'px sans-serif';g.fillStyle='#111820';g.textAlign='center';g.textBaseline='middle';g.fillText(letter,x,y+.5);g.restore();}
+ function nr20Bearing(dx,dz,heading){return Math.atan2(dz,dx)-heading;}
+ function nr20HudArrow(ref,o){var el=$('nr20Nav');if(!el)return;if(!o||!S.playing||S.paused||phoneOpen||custody||arrestSeq){el.hidden=true;return;}var dx=o.x-ref.x,dz=o.z-ref.z,d=Math.hypot(dx,dz);el.hidden=false;el.querySelector('i').style.transform='rotate('+ (nr20Bearing(dx,dz,nr16MapAngle(player.h,footMode?footMode.h:undefined))+Math.PI/2)+'rad)';var txt=el.querySelector('span'),label=d<18?'Objective nearby':o.label;if(txt.textContent!==label)txt.textContent=label;el.querySelector('small').textContent=d<18?'NEARBY':(d>=1000?(d/1000).toFixed(1)+'k':Math.round(d)+'')+' units';}
  function drawMinimap(){
- var cv=$('minimap');if(!nr27MapNeeded(cv))return;var g=cv.getContext('2d');if(!g)return;
+ var cv=$('minimap');if(!cv)return;var g=cv.getContext('2d');if(!g)return;g.setTransform(cv.width/172,0,0,cv.height/132,0,0);if(!nr27MapNeeded(cv)){var f=footMode||player;nr20HudArrow(f,nr20Objective(f));return;}
  /* X-3 (v31): FOLLOW WINDOW (design §7.2) — the fit-all transform is
     replaced by a 1150x880-unit window centred on the player and clamped
     at the world rect (x -1300..1300, z -1000..4800): scale ~0.15 px/unit,
@@ -12137,18 +12169,16 @@ var nr16MiniRoadCache=null;
  var focus=footMode||player;var mcx=clamp(focus.x,-9800+WW/2,8800-WW/2),mcz=clamp(focus.z,-6800+WH/2,15800-WH/2); /* R1: follow window clamps at R1_BOUNDS */
  var mx0=mcx-WW/2,mz0=mcz-WH/2;
  function X(x){return (x-mx0)/WW*172;}function Y(z){return (z-mz0)/WH*132;}
- g.fillStyle='#0a0e13';g.fillRect(0,0,172,132);
- AREAS.forEach(function(a){g.fillStyle=a.color;g.beginPath();g.arc(X(a.x),Y(a.z),4,0,7);g.fill();});
- g.strokeStyle='rgba(255,255,255,.25)';nr16MiniRoads().forEach(function(b){if(b.x1<mx0-12||b.x0>mx0+WW+12||b.z1<mz0-12||b.z0>mz0+WH+12)return;g.beginPath();b.r.pts.forEach(function(p,i){i?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1]));});g.stroke();});
- if(pinGroup.visible){
-   var px=X(pinGroup.position.x),py=Y(pinGroup.position.z);
-   if(px>=0&&px<=172&&py>=0&&py<=119){g.fillStyle='#e8b33a';g.beginPath();g.arc(px,py,4.5,0,7);g.fill();}
-   else{ /* off-window pin: clamped to the window edge as a directional arrow */
-     var ex=clamp(px,9,163),ey=clamp(py,9,110),ea=Math.atan2(ey-66,ex-86);
-     g.save();g.translate(ex,ey);g.rotate(ea);g.fillStyle='#e8b33a';
-     g.beginPath();g.moveTo(7,0);g.lineTo(-5,4.5);g.lineTo(-5,-4.5);g.closePath();g.fill();g.restore();
-   }
- }
+  g.fillStyle='#18252a';g.fillRect(0,0,172,132);
+  if(typeof AREA_POLY!=='undefined')AREA_POLY.forEach(function(a){g.beginPath();a.pts.forEach(function(p,i){i?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1]));});g.closePath();g.save();g.globalAlpha=.13;g.fillStyle=areaById(a.id).color;g.fill();g.restore();});
+  [typeof RIVER!=='undefined'?RIVER:[],typeof R1_CANAL!=='undefined'?R1_CANAL:[]].forEach(function(p){if(!p.length)return;g.strokeStyle='#426b82';g.lineWidth=4;g.beginPath();p.forEach(function(a,i){i?g.lineTo(X(a[0]),Y(a[1])):g.moveTo(X(a[0]),Y(a[1]));});g.stroke();});
+  g.fillStyle='#626b68';nr20Buildings(mx0,mz0,mx0+WW,mz0+WH).forEach(function(b){var w=Math.max(.9,b.hw*2*172/WW),h=Math.max(.9,b.hd*2*132/WH);g.fillRect(X(b.x)-w/2,Y(b.z)-h/2,w,h);});
+  AREAS.forEach(function(a){g.fillStyle=a.color;g.beginPath();g.arc(X(a.x),Y(a.z),4,0,7);g.fill();});
+  var roads20=nr16MiniRoads().filter(function(b){return !(b.x1<mx0-45||b.x0>mx0+WW+45||b.z1<mz0-45||b.z0>mz0+WH+45);});g.lineJoin='round';g.lineCap='round';
+  [0,1].forEach(function(pass){roads20.forEach(function(b){var r=b.r,w=Number.isFinite(r.w)?r.w:rh(r);if(!Number.isFinite(w))w=5;g.lineWidth=Math.max(pass?1:2,w*2*172/WW+(pass?0:1.5));g.strokeStyle=pass?(r.cls==='A'?'#c5c8bd':r.cls==='B'?'#a2aaa6':'#778684'):'#29373a';g.beginPath();r.pts.forEach(function(p,i){i?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1]));});g.stroke();});});
+  nr20MissionMarkers(focus).forEach(function(m){var x=X(m.x),y=Y(m.z);if(x>=0&&x<=172&&y>=0&&y<119)nr20Dot(g,x,y,m.col,m.letter,4.5);});
+  var obj20=nr20Objective(focus);nr20HudArrow(focus,obj20);
+  if(obj20){var px=X(obj20.x),py=Y(obj20.z),dx=px-X(focus.x),dy=py-Y(focus.z),angle=Math.atan2(dy,dx);if(Math.hypot(px-86,py-66)<=51){nr20Dot(g,px,py,NR20C.active,'!',5);}else{var a=Math.atan2(py-66,px-86);g.save();g.translate(86+Math.cos(a)*48,66+Math.sin(a)*48);g.rotate(angle);g.globalAlpha=.65+.35*Math.abs(Math.sin(performance.now()/430));g.fillStyle=NR20C.active;g.strokeStyle='#111820';g.lineWidth=1;g.beginPath();g.moveTo(7,0);g.lineTo(-5,4.5);g.lineTo(-5,-4.5);g.closePath();g.fill();g.stroke();g.restore();}}
  g.fillStyle='#3fb97f';g.fillRect(X(SAFE.x)-3,Y(SAFE.z)-3,6,6);
  g.fillStyle='#4ea8de';g.beginPath();g.arc(X(police.x),Y(police.z),3.5,0,7);g.fill();
   if(typeof police2!=='undefined'){g.beginPath();g.arc(X(police2.x),Y(police2.z),3.5,0,7);g.fill();}
@@ -12199,7 +12229,7 @@ var mapTimer=null,mapFromPause=false;
 function drawFullMap(){
  var cv=$('fullMap');if(!cv)return;var g=cv.getContext('2d');
  var W=1000,H=620,s=Math.min(W/18600,H/22600),ox=(W-18600*s)/2,oy=0; /* R1 (plan §5.3): fit-all overview over R1_BOUNDS… */
- if(window.__mapZoom&&window.__mapZoom>1){s*=window.__mapZoom;ox=W/2-(player.x+9800)*s;oy=H/2-(player.z+6800)*s;} /* …plus zoom levels centred on the player */
+ if(window.__mapZoom&&window.__mapZoom>1){var ref20=footMode||player;s*=window.__mapZoom;ox=W/2-(ref20.x+9800)*s;oy=H/2-(ref20.z+6800)*s;} /* …plus zoom levels centred on the player */
  function X(x){return ox+(x+9800)*s;}function Y(z){return oy+(z+6800)*s;}
  g.fillStyle='#20262b';g.fillRect(0,0,W,H);
  g.fillStyle='#39402f';g.fillRect(X(-9800),Y(-6800),18600*s,22600*s); /* v30.19: world ground base — muted green-grey (was near-black #171c20, the blank-map void) */
@@ -12285,7 +12315,7 @@ function drawFullMap(){
    window.__V3020_MAP=rec;
  })();
  /* v30.19: buildings — footprints/density dots from the REAL buildings[] (shipped + v30.17 + v30.18 + v30.19 sets), so FIT ALL reads as a town plan */
- if(typeof buildings!=='undefined'&&buildings){g.fillStyle=zm19>=2?'rgba(228,222,206,.88)':'rgba(228,222,206,.6)';for(var bi=0;bi<buildings.length;bi++){var bb=buildings[bi];var bw=Math.max(1.3,(bb.hw*2)*s),bh=Math.max(1.3,(bb.hd*2)*s);g.fillRect(X(bb.x)-bw/2,Y(bb.z)-bh/2,bw,bh);}}
+ if(typeof buildings!=='undefined'&&buildings){g.fillStyle=zm19>=2?'rgba(228,222,206,.88)':'rgba(228,222,206,.6)';for(var bi=0;bi<buildings.length;bi++){var bb=buildings[bi];var bw=Math.max(1,(bb.hw*2)*s),bh=Math.max(1,(bb.hd*2)*s),bx=X(bb.x)-bw/2,by=Y(bb.z)-bh/2;if(bx>W||by>H||bx+bw<0||by+bh<0)continue;g.fillRect(bx,by,bw,bh);if(zm19>=4&&bw>=3&&bh>=3){g.strokeStyle='#424b4c';g.lineWidth=.55;g.strokeRect(bx,by,bw,bh);}}}
  /* v30.19: road RIBBONS first (wide dark strokes at true width), incl. generated side streets + orphan lanes */
  function ribbon19(pts,halfW,style){g.strokeStyle=style;g.lineWidth=Math.max(1.1,halfW*2*s);g.setLineDash([]);g.beginPath();pts.forEach(function(p,i){i?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1]));});g.stroke();}
  ROADS.forEach(function(r){if(r.cls==='R')return;ribbon19(r.pts,rh(r)+7,'#2e3237');});
@@ -12303,10 +12333,10 @@ function drawFullMap(){
    g.beginPath();r.pts.forEach(function(p,i){i?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1]));});g.stroke();g.setLineDash([]);
  });
  g.font='8px Barlow, sans-serif';g.fillStyle='rgba(238,241,244,.9)';g.textAlign='center';
- ROADS.forEach(function(r){ /* road names on A/B roads + the district mains */
+  var nr20StreetLabels=[];ROADS.forEach(function(r){ /* road names on A/B roads + the district mains */
    if(zm19<2)return; /* v30.20: FIT ALL shows district labels only — road names (A/B + the named streets) return at x2 zoom and above, as the shipped zoom behaviour intends */
-   if(r.cls!=='A'&&r.cls!=='B'&&r.name!=='Cross Street'&&r.name!=='College Bank'&&!(zm19>=4&&(['Maclure Road','Toad Lane','Hare Street','Smith Street','Dane Street','Tweedale Street','Boundary Street'].indexOf(r.name)>=0||r.nr24||r.nr25||r.nr26)))return;
-   var mp=pathPoint(r.pts,.5);if(mp)g.fillText(r.name,X(mp.x),Y(mp.z)-3);
+   if(!(zm19>=8&&r.cls!=='R'&&r.name)&&r.cls!=='A'&&r.cls!=='B'&&r.name!=='Cross Street'&&r.name!=='College Bank'&&!(zm19>=4&&(['Maclure Road','Toad Lane','Hare Street','Smith Street','Dane Street','Tweedale Street','Boundary Street'].indexOf(r.name)>=0||r.nr24||r.nr25||r.nr26)))return;
+   var mp=pathPoint(r.pts,.5);if(mp){var xx=X(mp.x),yy=Y(mp.z)-3,w=g.measureText(r.name).width+6;if(xx-w/2<0||xx+w/2>W||yy<9||yy>H)return;var rect={x:xx-w/2,y:yy-9,w:w,h:11};if(zm19>=4&&nr20StreetLabels.some(function(a){return a.x<rect.x+rect.w&&rect.x<a.x+a.w&&a.y<rect.y+rect.h&&rect.y<a.y+a.h;}))return;nr20StreetLabels.push(rect);g.save();g.strokeStyle='#20282b';g.lineWidth=2;g.strokeText(r.name,xx,yy);g.fillText(r.name,xx,yy);g.restore();}
  });
  /* drop spots as faint dots (the map reads the same SPOTS data) */
  g.fillStyle='rgba(255,255,255,.35)';
@@ -12336,9 +12366,9 @@ function drawFullMap(){
  var seen=(S&&S.seenCams)||[];
  ANPR_CAMS.forEach(function(c){if(seen.indexOf(c.name)>=0)g.fillText('👁',X(c.x),Y(c.z)+3);});
  /* objective / race pin (the same pinGroup the world + minimap read) */
- if(pinGroup.visible){g.font='15px sans-serif';g.fillText('📍',X(pinGroup.position.x),Y(pinGroup.position.z)+5);}
+ var ref20=footMode||player;nr20MissionMarkers(ref20).forEach(function(m){var x=X(m.x),y=Y(m.z);if(x>=7&&x<W-7&&y>=7&&y<H-7)nr20Dot(g,x,y,m.col,m.letter,6.5);});var target20=nr20Objective(ref20);if(target20){var xx=X(target20.x),yy=Y(target20.z);if(xx>=7&&xx<W-7&&yy>=7&&yy<H-7)nr20Dot(g,xx,yy,NR20C.active,'!',8);else{var ex=clamp(xx,12,W-12),ey=clamp(yy,12,H-12);g.save();g.translate(ex,ey);g.rotate(Math.atan2(yy-Y(ref20.z),xx-X(ref20.x)));g.fillStyle=NR20C.active;g.beginPath();g.moveTo(8,0);g.lineTo(-5,5);g.lineTo(-5,-5);g.closePath();g.fill();g.restore();}}
  /* player: gold arrow rotated by heading (the map never rotates) */
- g.save();g.translate(X(player.x),Y(player.z));g.rotate(nr16MapAngle(player.h,footMode?footMode.h:undefined));
+ g.save();g.translate(X(ref20.x),Y(ref20.z));g.rotate(nr16MapAngle(player.h,footMode?footMode.h:undefined));
  g.fillStyle='#e8b33a';g.strokeStyle='#0a0e13';g.lineWidth=1;
  g.beginPath();g.moveTo(8,0);g.lineTo(-6,5);g.lineTo(-6,-5);g.closePath();g.fill();g.stroke();g.restore();
  /* north indicator */
@@ -12361,7 +12391,7 @@ function closeMap(){
 }
 $('mapBtn').onclick=function(){openMap(true);};
 $('mapCloseBtn').onclick=function(){closeMap();};
-$('mapZoomBtn').onclick=function(){var z=window.__mapZoom||1;z=z>=4?1:z*2;window.__mapZoom=z;$('mapZoomBtn').textContent='Zoom: '+(z===1?'Fit all':'×'+z+' — centred on you');drawFullMap();}; /* R1 (plan §5.3): fit-all plus zoom levels on the full map */
+$('mapZoomBtn').onclick=function(){var z=window.__mapZoom||1;z=z>=8?1:z*2;window.__mapZoom=z;$('mapZoomBtn').textContent='Zoom: '+(z===1?'Fit all':'×'+z+' — centred on you');drawFullMap();}; /* R1 (plan §5.3): fit-all plus zoom levels on the full map */
 $('mmWrap').addEventListener('click',function(){openMap(false);}); /* tapping the minimap opens the full map — and nothing else opens it */
 $('mapLegendHead').addEventListener('click',function(){
  var b=$('mapLegendBody'),open=b.style.display==='block';
@@ -22025,7 +22055,7 @@ function mpAddPeer(id,name,state,hpMsg){
  var fig=makeFigure(col,0x141519,MP_SKINS[Math.abs(id.length+id.charCodeAt(2)||0)%MP_SKINS.length]);
  fig.visible=false;scene.add(fig);
  var label=makeLabel(name||'Player','rgba(140,200,255,1)','\uD83D\uDC64');
- label.scale.set(72,18,1);label.visible=false;scene.add(label);
+ label.scale.set(34,8.5,1);label.visible=false;scene.add(label);
  var p={peerId:id,mpRemote:true,name:name||'Player',
   hasState:!!state,announced:false,
   x:state?state.x:0,z:state?state.z:0,tx:state?state.x:0,tz:state?state.z:0,
@@ -27016,7 +27046,7 @@ var charRacesEnabled=true; /* v30.64 master character-races flag (default ON) */
    var bm=$('bigMain');if(!bm||bm.querySelector('[data-cr64]'))return;
    var html='\n<span style="font-size:12px;">CHARACTER RACES — money upfront, winner takes the pot:</span>';
    ['jam','kat','sunny'].forEach(function(id){var o=OPPS[id];var r=CR.rec[id]||{w:0,l:0};html+='<span class="mi" data-cr64="'+id+'">\uD83C\uDFC1 '+o.name+' — '+o.blurb+' ('+r.w+'W/'+r.l+'L)</span>';});
-   bm.innerHTML+=html;
+   bm.insertAdjacentHTML('beforeend',html);
    bm.querySelectorAll('[data-cr64]').forEach(function(el){el.onclick=function(){var id=el.getAttribute('data-cr64');try{closePhone();}catch(e){}openPanel(id,false);};});
   }catch(e){}
  },900);
@@ -29698,13 +29728,14 @@ if(!window.__ML70){ (function(){
   renderPhone=function(){
    var v=(typeof phoneView!=='undefined')?phoneView:null;
    mlOrigRenderPhone();
-   if(v==='mates'&&mlOn()&&phoneView==='home')phoneView='mates';
+    // NR20: Mates is rendered directly by the base phone; no view-reset workaround.
   };
  }catch(e){}
  function mlPhoneTick(){
-  if(typeof phoneOpen==='undefined'||!phoneOpen||typeof phoneView==='undefined'||phoneView!=='mates')return;
-  var bm=document.getElementById('bigMain');if(!bm)return;
-  if(bm.querySelector('[data-ml70]'))return;
+if(typeof phoneOpen==='undefined'||!phoneOpen||typeof phoneView==='undefined'||phoneView!=='mates')return;
+   var bm=document.getElementById('bigMain');if(!bm)return;
+   var sec=bm.querySelector('[data-nr20-mandem]');if(!mlOn()){if(sec)sec.remove();return;}
+   if(sec)return;
   var html='\n<span style="font-size:12px;">THE MANDEM — your group (tap: in / out)</span>';
   ML.order.forEach(function(id){
    var m=ML.members[id];if(!m)return;
@@ -29712,12 +29743,12 @@ if(!window.__ML70){ (function(){
    html+='<span class="mi" data-ml70="'+id+'">'+m.name+(inG?' · IN YOUR GROUP ✓':' · tap: ride with me')+'</span>';
   });
   html+='<span class="mi" data-ml70ring="1">📞 Ring the mandem</span>';
-  bm.innerHTML+=html;
-  bm.querySelectorAll('[data-ml70]').forEach(function(el){
+   sec=document.createElement('div');sec.dataset.nr20Mandem='1';sec.innerHTML=html;bm.appendChild(sec);
+   sec.querySelectorAll('[data-ml70]').forEach(function(el){
    el.onclick=function(){
     var id=el.getAttribute('data-ml70');
-    mlToggleGroup(id);
-    try{renderPhone();}catch(e){}
+     mlToggleGroup(id);
+     var member=ML.members[id];if(member)el.textContent=member.name+(ML.group.indexOf(id)>=0?' · IN YOUR GROUP ✓':' · tap: ride with me');
    };
   });
   var rg=bm.querySelector('[data-ml70ring]');
@@ -36725,7 +36756,7 @@ setInterval(function(){
  }catch(e){P49.err='watchdog:'+String(e&&e.message||e);}
 },250);
 /* smaller name labels — sprite scale only, canvas untouched */
-var P49_NAME_F=.65;
+var P49_NAME_F=.42;
 var p49OrigNameSprite=makeNameSprite;
 makeNameSprite=function(name,colorCss){
  var s=p49OrigNameSprite(name,colorCss);
@@ -37285,11 +37316,11 @@ function drawRing(){
     follow-window centred on the player marker, minus its street strip. */
  var cv=$('h24mm');if(!cv||cv.offsetParent===null)return;
  var src=$('minimap');if(!src||!src.width)return;
- try{var sp=src.getContext('2d').getImageData(86,66,1,1).data;if(sp[3]===0)return;}catch(e){return;}
+  // NR20: avoid synchronous pixel readback on each HUD refresh.
  var g=cv.getContext('2d');var C=224,R=112;
  g.save();g.beginPath();g.arc(R,R,R-1,0,7);g.clip();
  g.fillStyle='#0d1218';g.fillRect(0,0,C,C);
- g.drawImage(src,26.5,6.5,119,119,0,0,C,C);
+ g.drawImage(src,26.5*src.width/172,6.5*src.height/132,119*src.width/172,119*src.height/132,0,0,C,C);
  g.restore();
 }
 /* ---- STAGE 5: notification manager over the shipped side feed ---- */
@@ -38356,5 +38387,65 @@ else{var bt=0,biv=setInterval(function(){if(typeof THREE!=='undefined'){clearInt
 
 </script>
 <script>window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"19.0",stage:"Combat targeting, coordinated police, original chapter campaign and exterior detail"});</script>
+<style id="nr20-navigation-hud">
+#nr20Nav[hidden]{display:none!important}#nr20Nav{display:flex;align-items:center;gap:6px;margin-top:4px;border-top:1px solid #ffffff20;padding-top:4px;max-width:170px;color:#ffe16d;line-height:1.1}#nr20Nav i{display:block;flex:none;font-style:normal;font-size:23px;line-height:1;width:24px;text-align:center;animation:nr20Pulse 1.05s ease-in-out infinite}#nr20Nav span{display:block;font-size:11px;font-weight:700;max-width:145px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#nr20Nav small{display:block;color:#d7e0e8;font-size:10px;margin-top:2px}@keyframes nr20Pulse{0%,100%{opacity:1}50%{opacity:.42}}
+#root #phoneScreen{box-sizing:border-box;padding:calc(8px + var(--sat,0px)) calc(8px + var(--sar,0px)) calc(8px + var(--sab,0px)) calc(8px + var(--sal,0px));overflow:hidden;animation:none!important}
+#root #nokiaBig{box-sizing:border-box;display:flex;flex-direction:column;width:min(310px,96%);height:min(500px,100%);max-height:100%;padding:10px 12px 12px;min-height:0;overflow:hidden;animation:none!important}
+#root #nokiaBig .nk-speaker,#root #nokiaBig .nk-brand,#root #nokiaBig .nk-callrow,#root #nokiaBig .nk-pad,#root #nokiaBig .nk-top,#root #nokiaBig .nk-soft{flex:none}
+#root #bigLcd{flex:1;min-height:0;overflow:hidden;padding:5px 6px}
+#root #bigMain{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;touch-action:pan-y;white-space:pre-wrap;font-size:13px;line-height:1.35;-webkit-overflow-scrolling:touch}
+#root #bigMain .mi{padding:6px 4px;border-bottom:1px solid #233c2022;min-height:25px;box-sizing:border-box}
+#root #bigLcd #snakeCv{flex:1;min-height:0;object-fit:contain;width:100%;height:100%;}
+#root .nk-pad button{height:29px}#root .nk-callrow{margin:6px 2px}#root .nk-soft{padding:5px 2px;cursor:pointer}
+@media(orientation:landscape) and (max-height:560px){#root #nokiaBig{display:grid;grid-template-columns:minmax(0,1fr) 140px;grid-template-rows:24px minmax(0,1fr) 38px;gap:6px 12px;width:min(530px,96%);height:min(330px,100%)}#root #nokiaBig .nk-speaker{display:none}#root #nokiaBig .nk-brand{grid-area:1/1/2/3;margin:0;align-self:center}#root #bigLcd{grid-area:2/1/4/2;min-height:0}#root #nokiaBig .nk-pad{grid-area:2/2;grid-template-rows:repeat(4,minmax(0,1fr));gap:4px;min-height:0}#root #nokiaBig .nk-pad button{height:100%;min-height:0}#root #nokiaBig .nk-callrow{grid-area:3/2;margin:0;gap:4px;align-items:center}#root #nokiaBig .nk-callbtn{width:auto;flex:1;height:30px}}
+@media(max-width:560px){html.dale-rot #root #nokiaBig{display:grid;grid-template-columns:minmax(0,1fr) 140px;grid-template-rows:24px minmax(0,1fr) 38px;gap:6px 12px;width:min(530px,96%);height:min(330px,100%)}html.dale-rot #root #nokiaBig .nk-speaker{display:none}html.dale-rot #root #nokiaBig .nk-brand{grid-area:1/1/2/3;margin:0;align-self:center}html.dale-rot #root #bigLcd{grid-area:2/1/4/2;min-height:0}html.dale-rot #root #nokiaBig .nk-pad{grid-area:2/2;grid-template-rows:repeat(4,minmax(0,1fr));gap:4px;min-height:0}html.dale-rot #root #nokiaBig .nk-pad button{height:100%;min-height:0}html.dale-rot #root #nokiaBig .nk-callrow{grid-area:3/2;margin:0;gap:4px;align-items:center}html.dale-rot #root #nokiaBig .nk-callbtn{width:auto;flex:1;height:30px}}
+#root #interactBar{left:auto!important;right:calc(10px + var(--sar,0px))!important;top:calc(72px + var(--sat,0px))!important;bottom:auto!important;transform:none!important;width:142px!important;max-width:25%!important;max-height:calc(100% - 175px);overflow-y:auto;overscroll-behavior:contain;flex-direction:column!important;flex-wrap:nowrap!important;justify-content:flex-start!important;gap:3px!important;z-index:19}
+#root #interactBar .btn{width:100%!important;flex:none!important;text-align:left!important;font-size:11px!important;line-height:1.15!important;min-height:26px!important;padding:5px 8px!important;border-radius:7px!important}
+body.h24-lefty #root #interactBar,body.h24-joyr #root #interactBar{right:auto!important;left:calc(10px + var(--sal,0px))!important}
+#root:has(#phoneScreen.on) #interactBar,#root:has(#phoneScreen.on) #nr20Nav{visibility:hidden}
+#root:has(#interactBar[style*="display: flex"]) #tasksPanel,#root:has(#interactBar[style*="display:flex"]) #tasksPanel{visibility:hidden}
+#root #interactBar{touch-action:pan-y}
+html:has(#phoneScreen.on),body:has(#phoneScreen.on){touch-action:auto}
+@media(orientation:landscape) and (max-height:560px){#root #interactBar{width:184px!important;max-width:28%!important;max-height:calc(100% - 215px);flex-direction:row!important;flex-wrap:wrap!important;align-content:flex-start}#root #interactBar .btn{width:calc(50% - 2px)!important}#root #interactBar #chip_ctx{width:100%!important}}
+@media(max-width:560px){html.dale-rot #root #interactBar{width:184px!important;max-width:28%!important;max-height:calc(100% - 215px);flex-direction:row!important;flex-wrap:wrap!important;align-content:flex-start}html.dale-rot #root #interactBar .btn{width:calc(50% - 2px)!important}html.dale-rot #root #interactBar #chip_ctx{width:100%!important}}
+@media(prefers-reduced-motion:reduce){#nr20Nav i{animation:none}}
+</style>
+<script>window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"20.0",stage:"Map, objective navigation, phone and interaction HUD"});</script>
+<style id="nr21-creator-css">
+#nr21Creator[hidden]{display:none!important}#nr21Creator{position:fixed;inset:0;z-index:100010;display:grid;place-items:center;padding:calc(10px + env(safe-area-inset-top,0px)) calc(12px + env(safe-area-inset-right,0px)) calc(10px + env(safe-area-inset-bottom,0px)) calc(12px + env(safe-area-inset-left,0px));box-sizing:border-box;background:#090d14f7;color:#f3eee5;font-family:system-ui,sans-serif;touch-action:pan-y;overflow:auto}
+#nr21Creator *{box-sizing:border-box}#nr21Creator .nr21Shell{width:min(850px,100%);max-height:100%;overflow:auto;background:linear-gradient(145deg,#1d2934,#101820 75%);border:1px solid #4e5863;border-radius:16px;padding:clamp(12px,2.8vw,24px);box-shadow:0 16px 50px #0007;overscroll-behavior:contain}#nr21Creator .nr21Header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}#nr21Creator .nr21Kicker{color:#d5b16a;font-size:10px;letter-spacing:.19em;font-weight:800}#nr21Creator h2{font-size:clamp(21px,4vw,32px);line-height:1.15;margin:4px 0 0;color:#fff;letter-spacing:.01em}#nr21Creator .nr21Columns{display:grid;grid-template-columns:minmax(155px,.82fr) minmax(0,1.18fr);gap:16px;align-items:stretch}#nr21Creator .nr21Stage{position:relative;min-height:245px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:1px solid #53606b;border-radius:10px;background:radial-gradient(ellipse at 50% 42%,#53606a,#202c38 48%,#101720 80%);overflow:hidden;padding:8px}#nr21Creator .nr21Stage svg{display:block;width:min(100%,185px);height:clamp(150px,40vh,255px);flex:none}#nr21Creator .nr21PreviewName{font-size:15px;font-weight:800;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#nr21Creator .nr21PreviewBody{font-size:11px;color:#e0bd76;margin-top:3px}#nr21Creator .nr21Fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px;align-content:start}#nr21Creator label{display:block;min-width:0;color:#c9d3dd;font-weight:650;font-size:12px}#nr21Creator .nr21Wide{grid-column:1/-1}#nr21Creator input,#nr21Creator select{display:block;margin-top:4px;width:100%;min-height:39px;border:1px solid #526371;border-radius:7px;background:#0c141d;color:#fff;font:16px system-ui;padding:6px 9px}#nr21Creator button{color:#e9edf0;background:#293947;border:1px solid #586b7b;border-radius:8px;padding:9px 12px;font:700 13px system-ui;min-height:39px;cursor:pointer;touch-action:manipulation}#nr21Creator button:focus-visible,#nr21Creator input:focus-visible,#nr21Creator select:focus-visible{outline:2px solid #efc575;outline-offset:2px}#nr21Creator #nr21Begin{background:linear-gradient(135deg,#f5d38a,#b98a3e);color:#20190d;border-color:#ffe2a0;flex:1}#nr21Creator button:disabled{opacity:.55;cursor:default}#nr21Creator .nr21Actions{display:flex;gap:8px;margin-top:9px}#nr21Creator .nr21Note{margin:6px 0 0;font-size:11px;color:#bac7d1;line-height:1.4}#nr21Creator #nr21Error{min-height:15px;color:#ffb2a3;font-size:12px;margin:0;line-height:1.25}#nr21Creator .nr21Swatch{display:inline-block;width:11px;height:11px;border-radius:3px;background:var(--swatch,#888);border:1px solid #ffffff50;margin-left:4px;vertical-align:middle}
+@media(max-width:490px) and (orientation:portrait){#nr21Creator .nr21Columns{grid-template-columns:1fr;gap:9px}#nr21Creator .nr21Stage{min-height:0}#nr21Creator .nr21Stage svg{height:155px}#nr21Creator .nr21Header{margin-bottom:8px}}
+@media(orientation:landscape) and (max-height:480px){#nr21Creator .nr21Shell{padding:10px 14px}#nr21Creator .nr21Header{margin-bottom:7px}#nr21Creator .nr21Stage{min-height:0}#nr21Creator .nr21Stage svg{height:clamp(120px,46vh,210px)}#nr21Creator .nr21Fields{gap:5px 8px}#nr21Creator input,#nr21Creator select{min-height:33px;margin-top:2px;padding:3px 6px}#nr21Creator button{min-height:33px;padding:5px 9px}#nr21Creator .nr21Actions{margin-top:5px}}
+</style>
+<script id="nr21-creator-js">
+(function(){'use strict';
+ const A=window.NR65,$=id=>document.getElementById(id);if(!A||!$('mbPlay')||!$('confirmFresh'))return;
+ const options={body:[['male','Classic'],['maleB','Lean'],['female','Female'],['bulky','Stocky']],skin:[[0xf0c8a8,'Light'],[0xc9a189,'Warm'],[0xa87553,'Medium'],[0x754a35,'Deep'],[0x4b3027,'Dark']],hair:[[0x151312,'Black'],[0x4a3220,'Brown'],[0x966b38,'Blond'],[0x8a8d90,'Grey']],top:[[0x8b9096,'Grey'],[0x22262d,'Black'],[0x33485c,'Navy'],[0x784043,'Burgundy']],bottom:[[0x6d7278,'Grey'],[0x252c37,'Charcoal'],[0x38473f,'Olive']]};
+ const defaults={name:'',body:'male',skin:0xc9a189,hair:0x151312,top:0x8b9096,bottom:0x6d7278};
+ const key=k=>'nr21'+k[0].toUpperCase()+k.slice(1),hex=n=>'#'+n.toString(16).padStart(6,'0');
+ function normalize(c){let out=Object.assign({},defaults);if(c&&typeof c.name==='string')out.name=c.name.slice(0,24);Object.keys(options).forEach(k=>{if(c&&options[k].some(v=>v[0]===c[k]))out[k]=c[k];});return out;}
+ function valid(c){return !!c.name&&c.name.length<=24&&!/[\x00-\x1f\x7f<>]/.test(c.name)&&Object.keys(options).every(k=>options[k].some(v=>v[0]===c[k]));}
+ const panel=document.createElement('div');panel.id='nr21Creator';panel.hidden=true;panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');panel.setAttribute('aria-labelledby','nr21Title');panel.innerHTML=`<div class="nr21Shell"><div class="nr21Header"><div><div class="nr21Kicker">NORTHERN REIGN / ROCHDALE</div><h2 id="nr21Title">Create your character</h2></div><button id="nr21Back" type="button">Back</button></div><div class="nr21Columns"><div class="nr21Stage"><svg id="nr21Preview" viewBox="0 0 180 260" role="img" aria-label="Illustrated outfit and body preview"><defs><linearGradient id="nr21Shade" x1="0" x2="1"><stop offset="0" stop-color="#000" stop-opacity=".27"/><stop offset=".52" stop-color="#fff" stop-opacity=".11"/><stop offset="1" stop-color="#000" stop-opacity=".18"/></linearGradient></defs><ellipse cx="90" cy="247" rx="58" ry="8" fill="#05090d" opacity=".65"/><g id="nr21Figure"><path d="M65 135 L115 135 111 226 94 226 90 165 86 226 69 226Z" fill="var(--nr21bottom)" stroke="#10151b" stroke-width="1.4"/><path d="M65 135 L115 135 111 226 94 226 90 165 86 226 69 226Z" fill="url(#nr21Shade)"/><path d="M68 223h18l1 17H58q-3-5 4-8zM94 223h18l7 9q7 5 3 8H94z" fill="#c2c5c7" stroke="#2b333c" stroke-width="2"/><path d="M63 75q-12 2-17 16l-11 51 13 5 15-41M117 75q12 2 17 16l11 51-13 5-15-41" fill="var(--nr21top)" stroke="#131a20" stroke-width="1.5" stroke-linejoin="round"/><path d="M35 140l13 3-2 14q-7 6-13-1zM145 140l-13 3 2 14q7 6 13-1z" fill="var(--nr21skin)"/><path d="M65 75l15-7h20l15 7 5 65H60z" fill="var(--nr21top)" stroke="#131a20" stroke-width="1.5"/><path d="M65 75l15-7h20l15 7 5 65H60z" fill="url(#nr21Shade)"/><path d="M78 69l12 14 12-14M90 84v55M66 120l15-7M114 120l-15-7" fill="none" stroke="#111" opacity=".5" stroke-width="1.4"/><path d="M81 56h18v15l-9 7-9-7z" fill="var(--nr21skin)"/><rect x="68" y="22" width="44" height="46" rx="19" fill="var(--nr21skin)" stroke="#211d1a" stroke-width="1.3"/><path d="M68 43V29q2-14 22-14t22 14v14l-6-13q-17 3-32-2z" fill="var(--nr21hair)"/><path d="M78 43h5m14 0h5M88 55h5" stroke="#352820" stroke-width="1.7" stroke-linecap="round"/></g></svg><div class="nr21PreviewName" id="nr21PreviewName">Your character</div><div class="nr21PreviewBody" id="nr21PreviewBody">Classic build</div><p class="nr21Note">Illustrated appearance preview</p></div><form id="nr21Form" class="nr21Fields"><label class="nr21Wide">Character name<input id="nr21Name" maxlength="24" placeholder="Enter your street name" autocomplete="off" required></label><label class="nr21Wide">Body type<select id="nr21Body"></select></label><label>Skin tone <i class="nr21Swatch" id="nr21SkinSwatch"></i><select id="nr21Skin"></select></label><label>Hair colour <i class="nr21Swatch" id="nr21HairSwatch"></i><select id="nr21Hair"></select></label><label>Starter top <i class="nr21Swatch" id="nr21TopSwatch"></i><select id="nr21Top"></select></label><label>Starter trousers <i class="nr21Swatch" id="nr21BottomSwatch"></i><select id="nr21Bottom"></select></label><p class="nr21Note nr21Wide">Your appearance follows you into the story and races. Clothes can be changed in the wardrobe later. No account is required.</p><div id="nr21Error" role="status" aria-live="polite" class="nr21Wide"></div><div class="nr21Actions nr21Wide"><button type="button" id="nr21Random">Randomize</button><button type="submit" id="nr21Begin">Start story</button></div></form></div></div>`;document.body.appendChild(panel);
+ Object.keys(options).forEach(k=>options[k].forEach(([v,n])=>{let o=document.createElement('option');o.value=String(v);o.textContent=n;$(key(k)).appendChild(o);}));
+ function read(){const c={name:$('nr21Name').value.trim(),body:$('nr21Body').value};['skin','hair','top','bottom'].forEach(k=>c[k]=Number($(key(k)).value));return c;}
+ function preview(){let c=read(),scale={male:1,maleB:.87,female:.89,bulky:1.16}[c.body]||1;['skin','hair','top','bottom'].forEach(k=>{panel.style.setProperty('--nr21'+k,hex(c[k]));$(key(k)+'Swatch').style.setProperty('--swatch',hex(c[k]));});$('nr21Figure').setAttribute('transform','translate(90 0) scale('+scale+' 1) translate(-90 0)');$('nr21PreviewName').textContent=c.name||'Your character';$('nr21PreviewBody').textContent=(options.body.find(v=>v[0]===c.body)||options.body[0])[1]+' build';}
+ let busy=false,returnFocus=null;
+ function hasRun(){try{if(window.__daleMenu&&window.__daleMenu.isPlaying())return true;let s=window.__SAVE35&&window.__SAVE35.status();if(s&&(s.hasSave||s.restored))return true;return !!(localStorage.getItem('dale.save.v1')||localStorage.getItem('dale.save.v1.backup'));}catch(e){return true;}}
+ function open(){if(!panel.hidden)return;returnFocus=document.activeElement;let c=normalize(A.character());Object.keys(c).forEach(k=>$(key(k)).value=String(c[k]));$('nr21Error').textContent='';$('nr21Begin').disabled=false;busy=false;panel.hidden=false;preview();$('nr21Back').focus({preventScroll:true});}
+ function close(){if(busy)return;panel.hidden=true;if(returnFocus&&returnFocus.isConnected)returnFocus.focus({preventScroll:true});}
+ function confirmNew(){document.querySelectorAll('.menuPanel').forEach(p=>p.classList.remove('on'));$('confirmPanel').classList.add('on');}
+ function route(action,run,character){if(action==='play')return run?'continue':'creator';if(action==='new')return run?'confirm':'creator';if(action==='confirmed')return 'creator';if(action==='intro')return !run&&!character?'creator':'pass';return 'pass';}
+ function intercept(id,action){$(id).addEventListener('click',e=>{if(!panel.hidden){e.preventDefault();e.stopImmediatePropagation();return;}let r=route(action,hasRun(),!!A.character());if(r==='pass')return;e.preventDefault();e.stopImmediatePropagation();if(r==='continue')$('mbContinue').click();else if(r==='confirm')confirmNew();else open();},true);}
+ intercept('mbPlay','play');intercept('mbNew','new');intercept('confirmFresh','confirmed');intercept('startBtn','intro');
+ $('nr21Back').onclick=close;panel.addEventListener('input',preview);panel.addEventListener('change',preview);$('nr21Random').onclick=()=>{Object.keys(options).forEach(k=>{let a=options[k];$(key(k)).value=String(a[Math.floor(Math.random()*a.length)][0]);});preview();};
+ panel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();close();}if(e.key==='Tab'){let a=Array.from(panel.querySelectorAll('button,input,select')).filter(x=>!x.disabled);if(e.shiftKey&&document.activeElement===a[0]){e.preventDefault();a[a.length-1].focus();}else if(!e.shiftKey&&document.activeElement===a[a.length-1]){e.preventDefault();a[0].focus();}}});
+ $('nr21Form').addEventListener('submit',e=>{e.preventDefault();if(busy)return;let c=read();if(!valid(c)){$('nr21Error').textContent='Enter a valid name (1–24 characters, no angle brackets).';return;}busy=true;$('nr21Begin').disabled=true;try{A.saveCharacter(c);/* existing fresh-start boot owns save wiping and game initialization; never wipe before confirmation */try{history.replaceState(null,'',location.pathname+location.search+'#fresh');}catch(_){location.hash='fresh';}location.reload();}catch(err){busy=false;$('nr21Begin').disabled=false;$('nr21Error').textContent='Could not save your character. Check device storage and try again.';}});
+ // Keep the shipped confirmation visible behind the creator until submission; cancelling is non-destructive.
+ let note=$('confirmPanel').querySelector('p');if(note)note.textContent='Starting a new game replaces your current story progress. You will create a character first. Nothing is reset until you choose Start story.';
+ window.__NR21Creator={version:'21.0',route,normalize,valid,hasRun};
+})();
+window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:'21.0',stage:'New game character creation and identity preview'});
+</script>
+
 </body>
 </html>
