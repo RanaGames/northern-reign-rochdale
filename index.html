@@ -2514,8 +2514,8 @@ var NRHot={mobile:!!(/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)||(nav
 /* NR13.2: separate resolution from costly effects, and measure actual target cadence. */
 function nrHotBudget(){return NRHot.losses?750000:NRHot.mobile?(NRHot.high?1250000:1050000):(NRHot.high?1600000:1250000);}
 function nrHotRatio(cap,w,h,dpr){return Math.min(dpr||1,cap,Math.sqrt(nrHotBudget()/Math.max(1,w*h)));}
-function nrHotMax(tier){return NRHot.losses?1.05:(tier===0?1.35:(NRHot.mobile?1.65:1.75));}
-function nrHotStart(tier){return NRHot.losses?.90:(tier===0?1.25:(NRHot.mobile?1.50:1.60));}
+function nrHotMax(tier){return NRHot.losses?1.05:(tier===0?1.35:(NRHot.mobile?1.40:1.75));}
+function nrHotStart(tier){return NRHot.losses?.90:(tier===0?1.25:(NRHot.mobile?1.25:1.60));}
 function nrHotLimited(){return NRHot.mobile||!NRHot.high;}
 /* NR14: phase-based cadence, no catch-up frames following a stall. */
 function nr14FrameGate(now,next,limited){
