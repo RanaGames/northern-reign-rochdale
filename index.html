@@ -12331,7 +12331,7 @@ function openMap(fromPause){
  if(mapFromPause)$('pauseScreen').classList.remove('on');else S.paused=true;
  $('mapScreen').classList.add('on');drawFullMap();
  if(mapTimer)clearInterval(mapTimer);
- mapTimer=setInterval(drawFullMap,250); /* 4 Hz refresh while open (design §7.1) */
+ mapTimer=setInterval(drawFullMap,1000); /* 1 Hz refresh while open (was 4 Hz — slowed 2026-11-29: 4 Hz full redraw was getting the iOS tab killed, white screen + reset on map open) */
 }
 function closeMap(){
  if(mapTimer){clearInterval(mapTimer);mapTimer=null;}
