@@ -41,7 +41,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Northern Reign">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Northern Reign: Rochdale · v14.0 Quality Overhaul</title>
+<title>Northern Reign: Rochdale · v21.6 Story Introduction</title>
 <meta name="nr-build" content="13.2">
 <!-- NR v7.6: stability, checkpoint recovery and indexed race routes; single-file edition. -->
 <!-- NR v5.0: collision and pedestrian broad-phase optimization; single-file edition. -->
@@ -908,13 +908,26 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
 </style>
 <style id="nr19-css">#nr19Campaign{margin:8px 0;padding:10px;background:#151d25;border:1px solid #aa93605e;border-radius:8px;text-align:left;color:#e6e4de;font:12px/1.4 system-ui}#nr19Campaign summary{color:#e7c58a;font-weight:750;cursor:pointer}#nr19Campaign article{margin-top:10px;padding:12px;border-radius:5px;border-left:3px solid #c6a16b;background:linear-gradient(135deg,#24313b,#151d25)}#nr19Campaign h3{margin:4px 0;font-size:19px;letter-spacing:.01em}#nr19Campaign small{color:#b9a47c;letter-spacing:.06em}#nr19Campaign p{margin:8px 0}#nr19Campaign [data-goal]{color:#f0d5a5;font-weight:650}#nr19Campaign button{display:block;width:100%;margin:6px 0}#nr19Campaign [hidden]{display:none!important}</style>
 <style id="nr18-css">#nr18Journal{margin:8px 0;padding:10px;border:1px solid #7a85935c;border-radius:8px;background:#131e29;text-align:left;font:12px/1.4 system-ui;color:#e0e6e9}#nr18Journal summary{cursor:pointer;color:#e4c38b;font-size:13px;font-weight:700}#nr18Journal pre{white-space:pre-wrap;font:inherit;margin:8px 0}#nr18Journal button{margin:3px 0;width:100%}#nr18Venue{position:absolute;top:74px;right:14px;width:min(205px,40%);padding:7px;border:1px solid #9d947955;border-radius:8px;background:#111c24ed;color:#f2ead9;text-align:left;line-height:1.3}#nr18Venue p{margin:0 0 5px;font-size:11px}#nr18Venue button{width:100%;font-size:12px;min-height:36px}#nr18Venue[hidden]{display:none!important}</style>
+<style id="nr216-intro-css">
+#nr216Call[hidden]{display:none!important}#nr216Call{position:absolute;inset:0;z-index:100006;display:grid;place-items:center;background:rgba(9,13,18,.86);color:#f5f3ed;font:14px/1.5 system-ui,sans-serif;padding:14px;box-sizing:border-box;touch-action:manipulation}
+#nr216Call .nr216Card{box-sizing:border-box;width:min(440px,94%);max-height:94%;overflow:auto;background:#151d26;border:1px solid #b99a59;border-radius:18px;padding:clamp(12px,3vh,24px);box-shadow:0 14px 50px #0008}#nr216Call small{color:#e4bd73;letter-spacing:.14em;font-weight:700}#nr216Call h2{font-size:clamp(20px,5vh,30px);margin:6px 0}#nr216Call p{margin:8px 0 14px}#nr216Call .nr216Actions{display:flex;gap:9px;flex-wrap:wrap}#nr216Call button{flex:1;min-height:40px;padding:8px 12px;font:inherit;font-weight:700;border-radius:9px;border:1px solid #97855b;background:#dbc18a;color:#16191e;cursor:pointer}#nr216Call button+button{background:#222c38;color:#eee}#nr216Call button:focus-visible{outline:2px solid white;outline-offset:2px}#nr216Call [hidden]{display:none!important}
+#nr216SkipGuide{font-size:11px;min-height:30px;margin-top:6px}#nr216SkipGuide[hidden]{display:none!important}
+</style>
+<style id="nr215-cinematic-css">
+#nr215Intro[hidden]{display:none!important}#nr215Intro{position:absolute;inset:0;z-index:100005;overflow:hidden;color:#f7f3e9;background:transparent;pointer-events:auto;touch-action:none;font-family:system-ui,sans-serif;isolation:isolate}
+#nr215Intro .nr215Bar{position:absolute;left:0;right:0;height:12%;background:#08090c;pointer-events:none}#nr215Intro .nr215Top{top:0}#nr215Intro .nr215Bottom{bottom:0}#nr215Fade{position:absolute;inset:0;background:#08090c;opacity:1;pointer-events:none}#nr215Title{position:absolute;top:20%;left:8%;right:8%;text-align:center;pointer-events:none;text-shadow:0 2px 12px #000}#nr215Title small{font-size:clamp(10px,1.7vw,17px);letter-spacing:.38em;color:#e9ba69;text-transform:uppercase;font-weight:700}#nr215Title strong{display:block;font-size:clamp(30px,6vw,78px);line-height:1.05;letter-spacing:.06em;font-weight:900;text-transform:uppercase}#nr215Title span{display:block;margin-top:8px;font-size:clamp(12px,2vw,22px);letter-spacing:.12em}#nr215Caption{position:absolute;bottom:15%;left:12%;right:12%;text-align:center;font-size:clamp(13px,2vw,23px);font-weight:600;text-shadow:0 2px 8px #000,0 0 16px #000;pointer-events:none}#nr215Skip{position:absolute;right:max(16px,env(safe-area-inset-right));top:max(6px,env(safe-area-inset-top));z-index:2;min-height:36px;padding:6px 16px;border:1px solid #ae925d;border-radius:20px;background:#161b22;color:#fff;font:600 13px system-ui;touch-action:manipulation;cursor:pointer}#nr215Progress{position:absolute;bottom:5%;left:8%;width:84%;height:2px;background:#ffffff22;transform-origin:left;pointer-events:none}#nr215Progress i{display:block;height:100%;width:100%;background:#d8b16a;transform-origin:left;transform:scaleX(0)}
+#root.nr215-opening #hud,#root.nr215-opening #bubble,#root.nr215-opening #rivalHp{visibility:hidden!important;pointer-events:none!important}
+@media(max-height:380px){#nr215Title{top:18%}#nr215Skip{min-height:30px;padding:4px 12px}#nr215Caption{bottom:14%}}
+</style>
 </head>
 <body class="noselect tasks-collapsed">
 <!-- GAME ROOT: everything visual lives inside #root so the rotated
      presentation (html.dale-rot) turns the whole game at once. -->
 <div id="root">
 <div id="game"></div>
+<div id="nr215Intro" hidden role="dialog" aria-modal="true" aria-label="Opening cinematic"><div class="nr215Bar nr215Top"></div><div class="nr215Bar nr215Bottom"></div><div id="nr215Fade"></div><div id="nr215Title"><small>Rana Games presents</small><strong>Northern Reign</strong><span id="nr215Location"></span></div><div id="nr215Caption" aria-live="polite"></div><div id="nr215Progress"><i></i></div><button id="nr215Skip" type="button">Skip intro ›</button></div>
 
+<div id="nr216Call" hidden role="dialog" aria-modal="true" aria-labelledby="nr216CallTitle"><div class="nr216Card"><small id="nr216CallTag">NOKIA · INCOMING STORY CALL</small><h2 id="nr216CallTitle">Daz is calling</h2><p id="nr216CallText">An old mate from Deeplish wants to welcome you back.</p><div class="nr216Actions"><button type="button" id="nr216Answer">Answer</button><button type="button" id="nr216Skip">Skip tutorial</button></div></div></div>
 <!-- CINEMATIC BACKGROUND (shared separated art layer for startup + main menu) -->
 <div id="cineBg" aria-hidden="true">
   <div class="shade"></div>
@@ -6838,7 +6851,7 @@ window.addEventListener('blur',daleNeutralInputs);
 window.addEventListener('pagehide',daleNeutralInputs);
 document.addEventListener('visibilitychange',function(){if(document.hidden)daleNeutralInputs();});
 function daleCarAvailable(){return !!(S&&(S.ride||!(S.impounded&&S.impounded[S.car]))&&!carDead);}
-function daleInputAllowed(){return !!(S&&S.playing&&!S.paused&&!custody&&!arrestSeq&&!phoneOpen&&!nrVehicleAnim);}
+function daleInputAllowed(){return !!(!(typeof NR215!=='undefined'&&NR215.active)&&S&&S.playing&&!S.paused&&!custody&&!arrestSeq&&!phoneOpen&&!nrVehicleAnim);}
 
 (function(){
  var stick=$('stick'),knob=$('stickKnob'),pid=null;
@@ -6915,7 +6928,7 @@ function daleInputAllowed(){return !!(S&&S.playing&&!S.paused&&!custody&&!arrest
     (full multitouch). Block is a held input into combat.blockHeld;
     blocking itself is derived by the combat state machine. */
  (function(){var bb=$('blockBtn'),bbPid=null;
-  bb.addEventListener('pointerdown',function(e){e.preventDefault();if(!daleInputAllowed()||!footMode||bbPid!==null)return;bbPid=e.pointerId;try{bb.setPointerCapture(bbPid);}catch(err){} bb.classList.add('held');if(typeof combat!=='undefined')combat.blockHeld=true;});
+  bb.addEventListener('pointerdown',function(e){e.preventDefault();if(!daleInputAllowed()||!footMode||bbPid!==null)return;bbPid=e.pointerId;try{bb.setPointerCapture(bbPid);}catch(err){} bb.classList.add('held');if(typeof combat!=='undefined'){combat.blockHeld=true;var g=combatAcquire(false);if(g&&combatValid(g,80)&&combat.phase==='idle'&&pReact.staggerT<=0&&pReact.kdT<=0){combat.target=g;combatFaceTarget(g);}}});
   function bbEnd(e){if(bbPid===null||(e.pointerId!==undefined&&e.pointerId!==bbPid))return;bbPid=null;bb.classList.remove('held');if(typeof combat!=='undefined')combat.blockHeld=false;}
   daleInputResetters.push(function(){var old=bbPid;bbPid=null;bb.classList.remove('held');if(old!==null)try{bb.releasePointerCapture(old);}catch(e){}});
   bb.addEventListener('pointerup',bbEnd);bb.addEventListener('pointercancel',bbEnd);bb.addEventListener('lostpointercapture',bbEnd);
@@ -7003,7 +7016,7 @@ function cycleWeapon(){
    exactly where they did in v27. */
 var COMBAT={
  acquireRange:150,   /* soft-target acquisition range (world units) */
- acquireArc:2.4,     /* acquisition facing arc, radians total (~137°) */
+ acquireArc:3.1,     /* acquisition facing arc, radians total (~137°) */
  lockRange:175,      /* an existing lock is dropped beyond this range */
  hitRange:62,        /* punch reach: contact-arc radius from player centre */
  hitArc:1.9,         /* attack arc, radians total (~109°), centred on facing */
@@ -7018,12 +7031,12 @@ var COMBAT={
     carries each weapon's character. Hits 1-2 quick; the finisher winds up
     slower, hits hardest, knocks furthest and leaves the longest recovery
     (the commitment that F3 defence will punish on a miss). ---- */
- chainWindow:1.1,    /* s after a swing ends with no follow-up press: chain resets to hit 1 */
+ chainWindow:1.45,    /* s after a swing ends with no follow-up press: chain resets to hit 1 */
  chain:{
   fists:[ /* cd .45 → swings .45/.45/.70 s; dmg 12/13.5/22.5; knock 3.5/4.2/14 */
-   {ph:[.26,.22,.52],dmg:.80,knock:.50,stag:.26},
-   {ph:[.26,.22,.52],dmg:.90,knock:.60,stag:.26},
-   {ph:[.42,.28,.85],dmg:1.50,knock:2.00,stag:.45}],
+   {ph:[.20,.22,.45],dmg:.85,knock:.50,stag:.28},
+   {ph:[.20,.22,.45],dmg:.95,knock:.60,stag:.28},
+   {ph:[.32,.26,.72],dmg:1.45,knock:1.70,stag:.48}],
   bat:[ /* cd .8 → swings .96/.96/1.44 s; dmg 20.25/22.95/39.15; knock 9/10.8/32.4 — slow, huge shove */
    {ph:[.34,.24,.62],dmg:.75,knock:.50,stag:.30},
    {ph:[.34,.24,.62],dmg:.85,knock:.60,stag:.30},
@@ -7058,9 +7071,9 @@ var COMBAT={
     Dodge cancels a swing out of RECOVERY only (never startup/contact,
     never hitstun/knockdown); Space is dodge ONLY on foot — in a car the
     key still reaches the untouched driving block as handbrake. ---- */
- blockArc:2.09,        /* frontal block arc, radians total (~120°) centred on facing; the rear arc is fully unprotected */
- blockChip:.20,        /* fraction of a frontal LIGHT hit's damage that lands through a block (chip) — no stagger, small pushback */
- blockChipHeavy:.40,   /* fraction of a frontal HEAVY hit (enemy heavy swing / a FINISHER against a blocking enemy) that lands */
+ blockArc:2.70,        /* frontal block arc, radians total (~120°) centred on facing; the rear arc is fully unprotected */
+ blockChip:.12,        /* fraction of a frontal LIGHT hit's damage that lands through a block (chip) — no stagger, small pushback */
+ blockChipHeavy:.32,   /* fraction of a frontal HEAVY hit (enemy heavy swing / a FINISHER against a blocking enemy) that lands */
  blockStunHeavy:.35,   /* s of blockstun after blocking a heavy hit: the blocker cannot start a swing (dodge still allowed) */
  blockKnock:{light:3,heavy:12}, /* pushback ON THE BLOCKER when a frontal hit is blocked, world units */
  blockMoveFrac:.45,    /* movement input scale while blocking (<= walking speed; sprint-block stays under plain walk) */
@@ -7070,11 +7083,11 @@ var COMBAT={
  dodgeIFrames:.30,     /* s of invulnerability from the dodge press (covers the step + a beat) */
  dodgeCd:.65,          /* s cooldown before the next dodge */
  stamMax:100,          /* one pool per combatant: the player (combat.stam) and every enemy (o.stam) */
- stamSwing:[6,7,10],   /* stamina cost per swing, by chain index (enemies pay [0], or [2] on a heavy swing) */
- stamBlock:6,          /* stamina the BLOCKER pays per blocked impact */
+ stamSwing:[4,5,8],   /* stamina cost per swing, by chain index (enemies pay [0], or [2] on a heavy swing) */
+ stamBlock:4,          /* stamina the BLOCKER pays per blocked impact */
  stamDodge:18,         /* stamina cost of one dodge; below this a dodge fails (bar flashes — no partial step) */
- stamRegenDelay:1.0,   /* s after the last spend before regen starts */
- stamRegen:26,         /* stamina per second once regen is running */
+ stamRegenDelay:.65,   /* s after the last spend before regen starts */
+ stamRegen:34,         /* stamina per second once regen is running */
  lowStamFrac:.25,      /* below 25% of the pool the combatant is LOW on stamina */
  lowStamSlow:1.35,     /* attack phase durations x1.35 while low (player swing phases; enemy swing cadence alike) */
  lowStamChipAdd:.20,   /* chip fractions rise by +.20 while the BLOCKER is low (block weakens) */
@@ -7085,15 +7098,15 @@ var COMBAT={
     AI-only damage path.) Archetypes: 'crew' = the rival interceptor
     (drawn from a named gang — tougher, meaner), 'thug' = crash-fight
     fighters (random lads piling out of a motor). ---- */
- aiTokens:2,           /* max enemies holding an engagement token vs the player at once */
+ aiTokens:1,           /* max enemies holding an engagement token vs the player at once */
  aiStrikeGap:.45,      /* min seconds between any two enemy strike RESOLUTIONS on the player */
  aiTokenBeat:.5,       /* s a freed token rests before it can be re-granted */
  aiRange:40,           /* a token holder starts its wind-up at/below this range */
  aiCircleR:82,         /* circling spacing for non-token / cooling-down enemies */
- aiTelegraph:{crew:.38,thug:.52,boss:.26}, /* PREPARE (wind-up) duration band, s — the readable tell. GANG LEADERS: 'boss' = the leader tier (Chico / Sunny / Immy) — the framework's short end; Kuzzo fights on the plain 'crew' row */
- aiRecoverT:.40,       /* post-swing RECOVER vulnerability, s */
+ aiTelegraph:{crew:.55,thug:.64,boss:.40}, /* PREPARE (wind-up) duration band, s — the readable tell. GANG LEADERS: 'boss' = the leader tier (Chico / Sunny / Immy) — the framework's short end; Kuzzo fights on the plain 'crew' row */
+ aiRecoverT:.58,       /* post-swing RECOVER vulnerability, s */
  aiCd:{crew:.55,thug:.85,boss:.38},        /* post-recover cooldown before the next wind-up (aggression) */
- aiDefend:{crew:.45,thug:.25,boss:.68},    /* chance a cued enemy reacts to your swing: block (70%) or dodge step (30%) */
+ aiDefend:{crew:.30,thug:.18,boss:.50},    /* chance a cued enemy reacts to your swing: block (70%) or dodge step (30%) */
  aiReact:{crew:.16,thug:.26,boss:.09},     /* s after your swing starts before that defend roll resolves */
  aiBlockHold:.70,      /* s an AI block stays raised in the defend state */
  aiDodgeStep:52,       /* distance of an AI dodge step (collision-checked slide) */
@@ -7541,7 +7554,7 @@ function combatAcquire(s2ok){
   if(!combatValid(h,COMBAT.acquireRange))return;
   var d=dist2(player.x,player.z,h.o.x,h.o.z);
   var ad=Math.abs(combatAngDiff(Math.atan2(h.o.x-player.x,h.o.z-player.z),face));
-  if(d>40&&ad>COMBAT.acquireArc/2)return;
+  if(d>58&&ad>COMBAT.acquireArc/2)return;
   var score=nr19AimScore(d,ad,combat.target&&combat.target.o===h.o);
    if(score<bd){bd=score;best=h;}
  });
@@ -8008,17 +8021,13 @@ function combatPressAttack(){
     the lock persists. Desktop gets the same re-aim free; Q is its
     deliberate switch. */
  var acq=combatAcquire(true); /* S2: a press toward a non-hostile makes them the target */
- if(combat.phase==='idle'&&acq&&(!combat.target||acq.o!==combat.target.o))combat.target=acq;
  if(combat.phase==='idle'){
-  /* F5 CHARGE: a press from idle with a live target in step-in range
-     starts the CHARGE, not the swing — the release fires it (a tap is a
-     normal chain hit exactly as shipped; a >=0.45s hold is the HEAVY).
-     With no valid target the press falls through to the shipped swing
-     attempt untouched (too-far toast and all). Buffered follow-up presses
-     mid-swing never charge — they buffer exactly as shipped, below. */
-  var ch=combat.target;
-  if(ch&&combatValid(ch,COMBAT.lockRange)&&dist2(player.x,player.z,ch.o.x,ch.o.z)<=COMBAT.stepInMax){combat.f5Charge={t:0,started:performance.now()};combatFaceTarget(ch);if(player.fig)player.fig.userData.atkT=0;}
-  else combatStartSwing();
+  var held= combat.chainT>0&&combatValid(combat.target,COMBAT.stepInMax)&&!combat.target.s2;
+  if(!held)combat.target=acq;
+ }
+ if(combat.phase==='idle'){
+  // NR22: immediate strike on press; holding the button does not delay the swing.
+  combatStartSwing();
  }
  else if(!combat.buffered){combat.buffered=true;combat.bufferT=COMBAT.bufferWindow;}
 }
@@ -8410,12 +8419,12 @@ var F5={
  heavyBlockStam:14,      /* stamina a blocked heavy costs the blocker (shipped blocked impact: 6) */
  heavyKdChance:.75,      /* the heavy's own knockdown roll under the unchanged F2 <=35% HP gate */
  guardBreakStagger:.55,  /* s: stagger when a blocked hit empties the blocker's stamina */
- grappleRange:26,        /* u: soft-lock target must be inside this */
- grappleStam:20,         /* stamina cost of a grapple attempt (paid even on whiff/resist) */
+ grappleRange:38,        /* u: soft-lock target must be inside this */
+ grappleStam:12,         /* stamina cost of a grapple attempt (paid even on whiff/resist) */
  grabStartup:.10,        /* s before the grab connects */
  grappleWhiffRecover:.35,/* s of recovery on a whiffed grab */
  grappleCd:.6,           /* s before another grapple attempt after any resolution */
- slideDist:90,           /* u: throw slide distance */
+ slideDist:48,           /* u: throw slide distance */
  slideTime:.35,          /* s: throw slide duration */
  slideDown:1.2,          /* s down after a clean throw */
  slideImpactFrac:.70,    /* collision stop before this fraction travelled = impact */
@@ -8460,7 +8469,7 @@ function f5GrappleQualifies(o){
  if(!o||o.down||o.hp<=0)return false;
  if((o.kdT||0)>0||(o.f5Slide))return false;
  if((o.grappleImmuneT||0)>0)return false;
- return (o.staggerT||0)>0||(o.blockStunT||0)>0||(o.f5ParryStagT||0)>0;
+ return (o.staggerT||0)>0||(o.blockStunT||0)>0||(o.f5ParryStagT||0)>0||(!o.blocking&&['approach','circle','recover','regroup'].indexOf(o.aiState)>=0);
 }
 function f5IsBoss(o){return !!o&&(o.aiArch==='boss'||(o.leaderId&&(o.leaderId==='chico'||o.leaderId==='sunny'||o.leaderId==='immy')));}
 /* ---- shared reaction helpers ---- */
@@ -8554,19 +8563,20 @@ function f5BatExtraTarget(face){
 }
 /* ---- grapple / throw ---- */
 function f5GrappleTarget(){
- var t=combat.target;if(!t)return null;
- var ok=false;combatHostiles().forEach(function(h){if(h.o===t.o)ok=true;});
- if(!ok)return null; /* soft-locked S2 handles (ped / aunty / mate / police / unpromoted leader) can never be grappled */
- if(dist2(player.x,player.z,t.o.x,t.o.z)>F5.grappleRange)return null;
- if(!f5GrappleQualifies(t.o))return null;
- return t;
+ // Hostiles only; choose closest valid grab, never reach through scenery.
+ if(!footMode)return null;
+ var best=null,bd=F5.grappleRange+1;
+ combatHostiles().forEach(function(h){if(!combatValid(h,F5.grappleRange)||!f5GrappleQualifies(h.o))return;
+  var d=dist2(player.x,player.z,h.o.x,h.o.z);if(d<bd){best=h;bd=d;}});
+ return best;
 }
 function f5TryGrapple(){
  if(!S||!S.playing||S.paused||!footMode)return false;
  if(pReact.staggerT>0||pReact.kdT>0)return false;
  if(combat.blockStunT>0||combat.dodgeT>0)return false;
  if(combat.phase!=='idle'||combat.f5Charge||combat.f5Grab||combat.f5GrabRecoverT>0||combat.f5GrappleCdT>0)return false;
- var h=f5GrappleTarget();if(!h)return false; /* conditions not met: the input falls through to exactly what it does today */
+ var h=f5GrappleTarget();if(!h)return false; /* no reachable opponent */
+ combat.target=h;
  if(combat.stam<F5.grappleStam){
   var so=$('stamOuter');if(so){so.classList.remove('deny');void so.offsetWidth;so.classList.add('deny');}
   return false;
@@ -9315,7 +9325,7 @@ function updateObjective(){
  if(job)o.innerHTML='📍 <b>DROP:</b> '+PROD[job.product].label+' ×'+job.qty+' → '+job.spot.street+', '+job.area.short+' · <b>'+Math.ceil(job.timeLeft)+'s</b> · £'+job.payout;
  else if(sideJob)o.innerHTML='🛠 <b>JOB:</b> '+JOB_NAMES[sideJob.type]+' — follow the teal pin'+(sideJob.timeLeft?' · <b>'+Math.ceil(sideJob.timeLeft)+'s</b>':'');
  else if(ringing)o.innerHTML='📞 <b>THE LINE IS RINGING</b> — tap the Nokia ('+Math.ceil(ringT)+'s)';
- else o.innerHTML='Wait for the Line to ring… drive, explore, keep Heat down.';
+ else {var intro=nr216Goal(nr216Stage(),!!footMode);if(intro)o.textContent='PROLOGUE · '+intro;else o.innerHTML='Wait for the Line to ring… drive, explore, keep Heat down.';}
 }
 /* Phase 3: current street from the road network (street names moved out of the
    3D world into this drawer + the minimap strip — see buildGroundTexture). */
@@ -9377,9 +9387,11 @@ function updateFixAHud(nearSafe){
   items.push({t:'Drop: '+PROD[job.product].label+' ×'+job.qty+' → '+job.spot.street+', '+job.area.short+' · '+Math.ceil(job.timeLeft)+'s · £'+job.payout,st:'now'});}
  else if(ringing){items.push({t:'Answer the Line — it\u2019s ringing',st:'now'});items.push({t:'Make a sale',st:'todo'});}
  else{items.push({t:'Wait for the Line',st:'now'});items.push({t:'Make a sale',st:S.drops>0?'done':'todo'});}
+ var intro216=nr216Goal(nr216Stage(),!!footMode);if(intro216)items.unshift({t:'Prologue: '+intro216,st:'now'});
  if(sideJob)items.push({t:'Side job: '+JOB_NAMES[sideJob.type]+' — follow the teal pin',st:'now'});
  items.push({t:'Keep Heat low ('+Math.round(S.heat)+'%)',st:S.heat<45?'done':(S.heat>=75?'warn':'todo')});
  if(nearSafe)items.push({t:'At the safe house — lay low or end the day',st:'done'});
+ var skip216=$('nr216SkipGuide');if(!skip216){skip216=document.createElement('button');skip216.id='nr216SkipGuide';skip216.className='btn ghost';skip216.type='button';skip216.textContent='Skip prologue';skip216.onclick=nr216Skip;$('tasksActions').appendChild(skip216);}skip216.hidden=!intro216;
  var key=items.map(function(i){return i.st+':'+i.t;}).join('|');
  if(key!==tasksCache){tasksCache=key;
   $('taskList').innerHTML=items.map(function(i){return '<li class="'+i.st+'"><span class="box">'+(i.st==='done'?'✓':(i.st==='warn'?'!':''))+'</span><span>'+i.t+'</span></li>';}).join('');}
@@ -10594,6 +10606,7 @@ function loop(ms){
  try{
   var dt=lastMs?Math.max(0,Math.min(.05,(ms-lastMs)/1000)):0;lastMs=ms;
   if(document.hidden){nr62Quiet();nr15PerfReset();nr60Tick(0,null);nr61Tick(0,null);nr60Stop();return;}
+  if(NR215.active){nr215Frame(dt,ms);return;}
   nr18Tick(ms);if(NR98.active){nr15PerfReset();nr98Frame(dt);return;}nr11Tick(ms);nr12Tick(ms);nr13Tick(ms);
   nr15PerfTick(ms,!!((S&&S.playing&&!S.paused)||(window.__DALE_RACE&&window.__DALE_RACE.active())));
   if(window.__DALE_RACE&&window.__DALE_RACE.active()){nr33FxTick(0,true);nr60Tick(dt,"race");nr61Tick(dt,"race");window.__DALE_RACE.frame(dt);return;}
@@ -12164,7 +12177,8 @@ var nr16MiniRoadCache=null;
   if(job&&job.spot)return {x:job.spot.x,z:job.spot.z,label:'Active delivery'};
   if(sideJob&&pinGroup.visible)return {x:pinGroup.position.x,z:pinGroup.position.z,label:'Active job'};
   if(pinGroup.visible&&(race||(window.__CR64&&window.__CR64.active&&window.__CR64.active())))return {x:pinGroup.position.x,z:pinGroup.position.z,label:'Race checkpoint'};
-  if(typeof nr19StoryState==='function'){var st=nr19StoryState(),ch=NR19_CHAPTERS[st.history.length];if(st.active&&!st.ready){var t=nr20StoryTarget(ch,ref);if(t)return {x:t.x,z:t.z,label:ch.title};}}
+  if(nr216Stage()==='home')return {x:SAFE.x,z:SAFE.z,label:'Prologue · Safe house'};
+   if(typeof nr19StoryState==='function'){var st=nr19StoryState(),ch=NR19_CHAPTERS[st.history.length];if(st.active&&!st.ready){var t=nr20StoryTarget(ch,ref);if(t)return {x:t.x,z:t.z,label:ch.title};}}
   if(pinGroup.visible)return {x:pinGroup.position.x,z:pinGroup.position.z,label:'Active waypoint'};return null;
  }
  function nr20MissionMarkers(ref){var out=[];function add(p,col,letter){if(p&&Number.isFinite(p.x)&&Number.isFinite(p.z))out.push({x:p.x,z:p.z,col:col,letter:letter});}
@@ -14982,14 +14996,96 @@ camPlace(player.x,player.z,camViewCur.foot,camViewCur.tilt,camViewCur.hMin,camVi
  +'<div>👥 <b>Mates:</b> Nokia &gt; MATES — crew for fights, races, cuts &amp; loyalty</div>'
  +'<div>🐍 <b>Snake:</b> Nokia &gt; GAMES when parked up / laying low</div>';
 })();
+/* NR21.5 — new-game opening, using the existing world and camera only. */
+var NR215={active:false,used:false,t:0,duration:10.8,shot:-1,hidden:[],error:null,frames:0};
+/* NR21.6 — optional new-player introduction. Uses the shipped phone, home, map and chapter state. */
+var NR216={modal:false,answered:false,oldPaused:false,stage:null,error:null};
+function nr216Stage(){var v=S&&S.ui&&S.ui.nr216Intro;return ['home','phone','done','skip'].includes(v)?v:null;}
+function nr216Goal(stage,walking){return stage==='home'?(walking?'Follow the arrow to your safe house. Open Tasks → Safe House → Enter house.':'Use the steering stick and pedals to reach your safe house. Open Tasks → Safe House → Enter house.') : stage==='phone'?'Leave the house, then open the Nokia using PHONE or the phone icon.':null;}
+function nr216Write(stage){S.ui=S.ui||{};S.ui.nr216Intro=stage;NR216.stage=stage;try{nr18Save();}catch(e){NR216.error=String(e);}}
+function nr216Close(){var q=NR216;if(!q.modal)return;q.modal=false;$('nr216Call').hidden=true;S.paused=q.oldPaused;daleNeutralInputs();lastMs=0;NRHot.nextFrame=0;}
+function nr216Begin(){if(!S||!S.playing||S.day!==1||nr216Stage())return false;nr216Write('home');nextCallT=Math.max(nextCallT,90);nextJobT=Math.max(nextJobT,90);if(document.hidden||NRHot.lost||S.paused)return true;var q=NR216;q.oldPaused=S.paused;q.modal=true;q.answered=false;S.paused=true;daleNeutralInputs();$('nr216Call').hidden=false;$('nr216Answer').focus({preventScroll:true});return true;}
+function nr216Answer(){if(!NR216.modal)return;if(!NR216.answered){NR216.answered=true;var who=window.NR65&&NR65.character&&NR65.character();var name=who&&who.name?who.name:'mate';$('nr216CallTag').textContent='DAZ · ON THE LINE';$('nr216CallTitle').textContent='Welcome home, '+name;$('nr216CallText').textContent='Good to have you back. Get settled at your safe house first. Check your Nokia when you come back outside. I’ll catch you around.';$('nr216Answer').textContent='Let’s go';return;}nr216Close();toast('PROLOGUE · First stop: your safe house.');updateObjective();}
+function nr216Skip(){if(!S||!S.playing||!['home','phone'].includes(nr216Stage()))return;nr216Close();nr216Write('skip');if(!job&&!ringing)nextCallT=Math.min(nextCallT,4);if(!sideJob&&!sideOffer)nextJobT=Math.min(nextJobT,22);updateObjective();}
+function nr216Tick(){if(!S||!S.playing||NR216.modal||custody||arrestSeq||race||(window.__DALE_RACE&&window.__DALE_RACE.active()))return;var st=nr216Stage();if(st==='home'&&NR98.active&&!NR11.venue){nr216Write('phone');toast('PROLOGUE · Home found. Check your Nokia outside.');}else if(st==='phone'&&!NR98.active&&phoneOpen){nr216Write('done');var ch=nr19StoryStart(nr19StoryState());if(ch)nr19StoryWrite(ch);if(!job&&!ringing)nextCallT=Math.min(nextCallT,4);if(!sideJob&&!sideOffer)nextJobT=Math.min(nextJobT,22);toast('PROLOGUE COMPLETE · The Long Road Home');updateObjective();}}
+$('nr216Answer').onclick=nr216Answer;$('nr216Skip').onclick=nr216Skip;
+window.addEventListener('keydown',function(e){if(!NR216.modal)return;if(e.key==='Tab'){e.preventDefault();(document.activeElement===$('nr216Answer')?$('nr216Skip'):$('nr216Answer')).focus();return;}if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();nr216Skip();}else if(e.key==='Enter'||e.key===' '){e.stopImmediatePropagation();if(e.target!==$('nr216Answer')&&e.target!==$('nr216Skip'))e.preventDefault();}else{e.preventDefault();e.stopImmediatePropagation();}},true);
+window.addEventListener('keyup',function(e){if(NR216.modal)e.stopImmediatePropagation();},true);
+window.__NR216={state:function(){return {stage:nr216Stage(),modal:NR216.modal,error:NR216.error};},goal:nr216Goal,skip:nr216Skip};
+function nr215Fresh(playing,day,status){return !playing&&day===1&&!(status&&(status.hasSave||status.restored));}
+function nr215Ease(t){t=Math.max(0,Math.min(1,t));return t*t*(3-2*t);}
+function nr215Shot(t,reduced){if(reduced)return 0;return t<3.4?0:t<6.9?1:2;}
+function nr215Pose(x,z,h,t){var fx=Math.sin(h),fz=-Math.cos(h),rx=Math.cos(h),rz=Math.sin(h),shot=nr215Shot(t,false),u=nr215Ease(shot===0?t/3.4:shot===1?(t-3.4)/3.5:(t-6.9)/3.9);if(shot===0)return {x:x-150+100*u,y:430-85*u,z:z+160-35*u,lx:x,lz:z,ly:18,fov:49};if(shot===1)return {x:x-fx*(120-26*u)+rx*(70-20*u),y:155-20*u,z:z-fz*(120-26*u)+rz*(70-20*u),lx:x+fx*12,lz:z+fz*12,ly:9,fov:43};return {x:x-fx*92+rx*48,y:135,z:z-fz*92+rz*48,lx:x,lz:z,ly:10,fov:43,u:u};}
+function nr215Hide(o){if(o&&typeof o.visible==='boolean'){NR215.hidden.push([o,o.visible]);o.visible=false;}}
+function nr215Start(){var q=NR215;if(q.used||q.active||!S||!S.playing||NRHot.lost)return false;q.used=true;try{
+ var f=footMode||player;q.x=f.x;q.z=f.z;q.h=Number.isFinite(player.h)?player.h:0;if(!Number.isFinite(q.x+q.z))return false;
+ q.oldPaused=S.paused;q.oldFov=camera.fov;q.oldPos=camera.position.clone();q.oldQuat=camera.quaternion.clone();q.hidden=[];q.t=0;q.startMs=null;q.shot=-1;q.frames=0;q.reduced=!!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches);q.duration=q.reduced?3.4:10.8;
+ // Capture the actual gameplay camera after the chosen spawn has been applied.
+ camPos.x=q.x;camPos.z=q.z;var footScale=footMode?.82:1;nr26FootZoom=footScale;nr14CameraZoom=(footMode?camViewCur.foot:camViewCur.driveBase)*footScale;
+ camPlace(q.x,q.z,nr14CameraZoom,camTiltCur,camViewCur.hMin*footScale,camViewCur.hMax*footScale);q.endPos=camera.position.clone();q.endQuat=camera.quaternion.clone();q.endFov=camera.fov;q.fromPos=new THREE.Vector3();q.fromQuat=new THREE.Quaternion();
+ q.active=true;S.paused=true;daleNeutralInputs();nr62Quiet();nr60Stop();if(engGain)engGain.gain.value=0;
+ placeLabels.forEach(nr215Hide);markerPins.forEach(function(m){nr215Hide(m.mesh);nr215Hide(m.ring);});[pinGroup,guideGroup,pMark,carChev].forEach(nr215Hide);
+ var site=window.__HOME47&&window.__HOME47.siteById?window.__HOME47.siteById(SAFE.area):null;var street=site&&site.street?site.street:SAFE.area==='deeplish'?'Ann Street':'';var district=areaById(SAFE.area).short||areaById(SAFE.area).name;
+ $('nr215Location').textContent=(street?street+' · ':'')+district+' · Greater Manchester';$('nr215Caption').textContent='Chapter One — A New Beginning';$('nr215Title').style.opacity='1';$('nr215Fade').style.opacity='1';$('nr215Progress').firstElementChild.style.transform='scaleX(0)';$('root').classList.add('nr215-opening');$('nr215Intro').hidden=false;$('nr215Skip').focus({preventScroll:true});return true;
+ }catch(e){q.error=String(e&&e.message||e);if(!q.active&&q.oldPos&&q.oldQuat){camera.position.copy(q.oldPos);camera.quaternion.copy(q.oldQuat);camera.fov=q.oldFov;camera.updateProjectionMatrix();}nr215End();return false;}}
+function nr215End(){var q=NR215;var was=q.active;q.active=false;try{if(was){q.hidden.forEach(function(a){a[0].visible=a[1];});q.hidden=[];S.paused=q.oldPaused;camera.position.copy(q.endPos);camera.quaternion.copy(q.endQuat);camera.fov=q.endFov;camera.updateProjectionMatrix();camPos.x=q.x;camPos.z=q.z;daleLastFocus={x:q.x,z:q.z};shake=0;daleNeutralInputs();nr15PerfReset();lastMs=0;NRHot.nextFrame=0;}}finally{$('root').classList.remove('nr215-opening');$('nr215Intro').hidden=true;if(was){try{updateHUD();updateObjective();if(!nr216Begin())toast('Day '+S.day+' — the Line is live. Watch the Nokia.');}catch(_){}}}}
+function nr215Frame(dt,ms){var q=NR215;try{if(Number.isFinite(ms)){if(q.startMs===null)q.startMs=ms;q.t=Math.max(q.t,(ms-q.startMs)/1000);}else q.t+=Math.max(0,Math.min(.05,dt));var t=q.t;if(t>=q.duration){nr215End();return;}
+ var shot=nr215Shot(t,q.reduced),p=nr215Pose(q.x,q.z,q.h,q.reduced?1.2:t);if(shot!==q.shot){q.shot=shot;$('nr215Caption').textContent=['Chapter One — A New Beginning','Every street has a story. This one is yours.','Day 1 · Your story starts now.'][shot];$('nr215Title').style.opacity=shot===0?'1':'0';}
+ camera.position.set(p.x,p.y,p.z);camera.lookAt(p.lx,p.ly,p.lz);camera.fov=p.fov;
+ if(q.reduced){camera.position.copy(q.endPos);camera.quaternion.copy(q.endQuat);camera.fov=q.endFov;}else if(shot===2){q.fromPos.copy(camera.position);q.fromQuat.copy(camera.quaternion);camera.position.copy(q.fromPos).lerp(q.endPos,p.u);camera.quaternion.copy(q.fromQuat).slerp(q.endQuat,p.u);camera.fov=p.fov+(q.endFov-p.fov)*p.u;}
+ camera.updateProjectionMatrix();var fade=Math.max(0,1-t/.65);if(!q.reduced){fade=Math.max(fade,1-Math.abs(t-3.4)/.24,1-Math.abs(t-6.9)/.24);} $('nr215Fade').style.opacity=String(Math.max(0,Math.min(1,fade)));$('nr215Progress').firstElementChild.style.transform='scaleX('+Math.min(1,t/q.duration)+')';
+ // Single direct render, no post-processing targets, no simulation, no extra animation loop.
+ renderer.render(scene,camera);q.frames++;
+ }catch(e){q.error=String(e&&e.message||e);nr215End();}}
+$('nr215Skip').addEventListener('click',function(e){e.preventDefault();e.stopPropagation();nr215End();});
+window.addEventListener('keydown',function(e){if(!NR215.active)return;e.stopImmediatePropagation();e.preventDefault();if(e.key==='Escape'||e.key==='Enter'||e.key===' ')nr215End();},true);
+window.addEventListener('keyup',function(e){if(NR215.active){e.stopImmediatePropagation();e.preventDefault();}},true);
+renderer.domElement.addEventListener('webglcontextlost',function(){if(NR215.active)nr215End();});
+document.addEventListener('visibilitychange',function(){if(document.hidden&&NR215.active)nr215End();});
+window.__NR215={state:function(){return {active:NR215.active,used:NR215.used,shot:NR215.shot,frames:NR215.frames,error:NR215.error};},skip:nr215End};
+
+/* NR21.4: first-day Deeplish spawn, aligned to the actual Ann Street map. */
+function nr214DeeplishPose(road,home,spec,others,blocked){
+ if(!road||!road.pts||road.pts.length<2||!spec)return null;
+ var proj=nr46RoadProjection(road,home.x,home.z),len=nr36RoadLen(road);if(!proj||!len)return null;
+ var half=rh(road),hw=spec.w/2+1,hl=spec.l/2+1;
+ if(!Number.isFinite(hw+hl+half)||half<=hw+1)return null;
+ var lane=Math.min(half-hw-1,Math.max(2,half*.45));
+ for(var shift of [12,0,24,-12,36,-24,48,-36,60,-48,72]){
+  var t=clamp(proj.t+shift/len,0,1);if(t*len<hl+2||(1-t)*len<hl+2)continue;
+  var p=pathPoint(road.pts,t),h=Math.atan2(p.dx,-p.dz);
+  for(var offset of [lane,lane*.6,0]){
+   var x=p.x+p.dz*offset,z=p.z-p.dx*offset,a=nr43Shape(x,z,h,hw,hl);
+   var clear=[[0,0],[-1,-1],[-1,1],[1,-1],[1,1],[-1,0],[1,0],[0,-1],[0,1]].every(function(q){
+    var xx=x+a.rx*hw*q[0]+a.fx*hl*q[1],zz=z+a.rz*hw*q[0]+a.fz*hl*q[1];
+    if(blocked(xx,zz))return false;
+    return road.pts.slice(1).some(function(b,i){var c=road.pts[i];return segDist(xx,zz,c[0],c[1],b[0],b[1])<=half;});
+   });
+   if(clear&&!others.some(function(b){return !!nr43SAT(a,b);}))return {x:x,z:z,h:h};
+  }
+ }
+ return null;
+}
+function nr214StartDeeplish(){
+ if(SAFE.area!=='deeplish'||footMode||!player.mesh||!daleCarAvailable())return false;
+ var road=ROADS.find(function(r){return r.name==='Ann Street';});
+ var others=nr43List(null).filter(function(a){return a.obj!==player&&a.mesh!==player.mesh;});
+ var p=nr214DeeplishPose(road,SAFE,carSpec(),others,footBlocked);if(!p)return false;
+ player.x=p.x;player.z=p.z;player.h=p.h;player.vx=player.vz=player.steer=player.yawVel=player.driftAmt=player.slip=player.rollV=player.pitchV=player.prevVf=0;
+ player.mesh.position.set(p.x,0,p.z);player.mesh.rotation.set(0,carMeshRotY(p.h),0);
+ updateObjective();updateHUD();return true;
+}
 $('startBtn').onclick=function(){
+ var nr214Fresh=!S.playing&&S.day===1;
+ var nr215Status=window.__SAVE35&&window.__SAVE35.status?window.__SAVE35.status():null;var nr215New=nr215Fresh(S.playing,S.day,nr215Status);
  try{if(!AC)AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}
  if(AC&&AC.state==='suspended')AC.resume();
  tryLandscapeLock(); /* S4: first gesture into the game — fullscreen + landscape lock where the platform allows it */
  startEngine();
  S.playing=true;$('startScreen').classList.remove('on');$('hud').classList.add('on');
  startDay(true);
- toast('Day '+S.day+' — the Line is live. Watch the Nokia.');
+ if(nr214Fresh&&nr215New){try{nr214StartDeeplish();}catch(e){console.warn('[NR21.4] Deeplish spawn fallback',e);}}
+ if(nr215New){if(!nr215Start())nr216Begin();}else toast('Day '+S.day+' — the Line is live. Watch the Nokia.');
 };
 window.addEventListener('resize',function(){if(NRHot.lost)return;fitCamera();renderer.setPixelRatio(nrHotPixel(GFX16.tier===0?nr15Perf.cap:NR86.highCap));renderer.setSize(viewW(),viewH());});
 
@@ -37009,7 +37105,7 @@ function nr18Buy(){if(!nr18CanBuy(NR98))return false;var tx=nr17Refreshment(S.ca
 function nr18VenueUI(q){if(!q.ui)return;var ui=NR18.venueUI;if(!ui){ui=document.createElement('aside');ui.id='nr18Venue';ui.hidden=true;ui.innerHTML='<p></p><button type="button">Refreshment · £12</button>';ui.querySelector('button').onclick=nr18Buy;q.ui.appendChild(ui);NR18.venueUI=ui;}var v=NR11.venue;ui.hidden=!q.active||!v;if(ui.hidden)return;var hours=nr15VenueHours(v.kind),open=nr15VenueOpen(v.kind,nr15WorldHour(S.clock)),text=(open?'Usual hours · open':'Outside usual hours · explore freely')+'\n'+String(hours[0]).padStart(2,'0')+':00–'+String(hours[1]).padStart(2,'0')+':00';var p=ui.querySelector('p');if(p.textContent!==text)p.textContent=text;var b=ui.querySelector('button'),can=['market','shop','food','pub'].includes(v.kind);b.hidden=!can;b.disabled=!nr18CanBuy(q)||!nr17Refreshment(S.cash,S.hp);var label=S.hp>=100?'Health full':S.cash<12?'Need £12':'Refreshment · £12 (+8 HP)';if(b.textContent!==label)b.textContent=label;}
 function nr18Paint(){if(!NR18.panel||!S||!S.playing)return;var st=nr17State(),p=NR18.panel,all=Array.from(new Set(AREAS.map(function(a){return a.id;}))),hour=nr15WorldHour(S.clock),mins=Math.floor(hour*60);var text='Day '+S.day+' · '+String(Math.floor(mins/60)).padStart(2,'0')+':'+String(mins%60).padStart(2,'0')+'\nNeighbourhoods '+st.districts.length+'/'+all.length+' · Venues '+st.venues.length+'\n'+AREAS.filter(function(a,i){return st.districts.includes(a.id)&&AREAS.findIndex(function(b){return b.id===a.id;})===i;}).map(function(a){return a.name;}).join(' · ');
  var pre=p.querySelector('pre');if(pre.textContent!==text)pre.textContent=text;NR17_TASKS.forEach(function(t){var b=p.querySelector('[data-task="'+t.id+'"]'),done=st.claimed.includes(t.id),n=Math.min(st[t.field].length,t.count),msg=t.title+' · '+n+'/'+t.count+' · '+(done?'Claimed':n===t.count?'Claim £'+t.reward:'£'+t.reward);if(b.textContent!==msg)b.textContent=msg;b.disabled=done||n<t.count;});var motion=p.querySelector('[data-motion]'),m=S.ui&&S.ui.nr16Calm===1?'Reduced':'Standard';if(motion.textContent!=='Camera shake: '+m)motion.textContent='Camera shake: '+m;var d=p.querySelector('[data-diagnostic]'),c=renderer.domElement,info=c.width+' × '+c.height+' · '+(NRHot.avgFrame>0?Math.round(1000/NRHot.avgFrame)+' FPS':'sampling')+' · WebGL recoveries '+NRHot.losses+(NR18.error?' · add-on error: '+NR18.error:'');if(d.textContent!==info)d.textContent=info;}
-function nr18Tick(ms){if(ms<NR18.next)return;NR18.next=ms+500;try{if(!S||!S.playing)return;nr19StoryTick();if(NR18.session!==S){NR18.session=S;NR18.lastArea=null;}if(!S.paused&&!NR98.active&&!custody&&!arrestSeq&&!(window.__DALE_RACE&&__DALE_RACE.active())){var ref=footMode||player;var area=areaOf(ref.x,ref.z);if(area&&area.id!==NR18.lastArea){NR18.lastArea=area.id;nr17Remember('districts',area.id);}}if(NR18.panel&&NR18.panel.open&&$('pauseScreen').classList.contains('on'))nr18Paint();}catch(e){NR18.error=String(e&&e.message||e);NR18.errors++;}}
+function nr18Tick(ms){if(ms<NR18.next)return;NR18.next=ms+500;try{if(!S||!S.playing)return;nr216Tick();nr19StoryTick();if(NR18.session!==S){NR18.session=S;NR18.lastArea=null;}if(!S.paused&&!NR98.active&&!custody&&!arrestSeq&&!(window.__DALE_RACE&&__DALE_RACE.active())){var ref=footMode||player;var area=areaOf(ref.x,ref.z);if(area&&area.id!==NR18.lastArea){NR18.lastArea=area.id;nr17Remember('districts',area.id);}}if(NR18.panel&&NR18.panel.open&&$('pauseScreen').classList.contains('on'))nr18Paint();}catch(e){NR18.error=String(e&&e.message||e);NR18.errors++;}}
 function nr18Init(){try{var p=$('pauseScreen').querySelector('.panel'),d=document.createElement('details');d.id='nr18Journal';d.innerHTML='<summary>Neighbourhood stories &amp; stability</summary><pre></pre><div data-tasks></div><button class="btn ghost" type="button" data-motion>Camera shake: Standard</button><p data-diagnostic></p>';var g=d.querySelector('[data-tasks]');NR17_TASKS.forEach(function(t){var b=document.createElement('button');b.className='btn ghost';b.type='button';b.dataset.task=t.id;b.title=t.text;b.onclick=function(){nr17ClaimLive(t.id);};g.appendChild(b);});d.querySelector('[data-motion]').onclick=function(){if(!S||!S.playing)return;S.ui=S.ui||{};S.ui.nr16Calm=S.ui.nr16Calm===1?0:1;nr18Save();nr18Paint();};d.addEventListener('toggle',function(){if(d.open)nr18Paint();});p.insertBefore(d,$('nr12Journal').nextSibling);NR18.panel=d;
  // Reset held interior controls and frame baselines on interruptions. Existing save-on-hide remains in charge.
  function reset(){if(NR98.active)nr98Clear();lastMs=0;NRHot.nextFrame=0;nr15PerfReset();}window.addEventListener('pagehide',reset);document.addEventListener('visibilitychange',function(){if(document.hidden)reset();});renderer.domElement.addEventListener('webglcontextlost',reset);renderer.domElement.addEventListener('webglcontextrestored',reset);
@@ -38475,8 +38571,31 @@ html:has(#phoneScreen.on),body:has(#phoneScreen.on){touch-action:auto}
  let note=$('confirmPanel').querySelector('p');if(note)note.textContent='Starting a new game replaces your current story progress. You will create a character first. Nothing is reset until you choose Start story.';
  window.__NR21Creator={version:'21.3',route,normalize,valid,hasRun};
 })();
-window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:'21.3',stage:'Original character preset and stability hotfix'});
+window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:'21.6',stage:'Story introduction and prologue'});
 </script>
+
+<style id="nr22-brawler-hud">
+body.onfoot.nr30-fight #hud.on #fightBtns{--nr22-key:clamp(34px,min(var(--nr30-key),8vw),54px);grid-template-columns:repeat(5,var(--nr22-key))!important;grid-template-rows:calc(var(--nr22-key)*.76) calc(var(--nr22-key)*1.17)!important;gap:5px!important;}
+body.onfoot.nr30-fight #hud #fightBtns :is(#dodgeBtn,#fk95KickBtn,#lockBtn85){display:none!important;}
+body.onfoot.nr30-fight #hud #fightBtns #nr30ModeBtn{grid-area:1/1!important;}
+body.onfoot.nr30-fight #hud #fightBtns #h24PhoneBtn{grid-area:1/2!important;}
+body.onfoot.nr30-fight #hud #fightBtns #h24InteractBtn{grid-area:1/3!important;}
+body.onfoot.nr30-fight #hud #fightBtns :is(#h24GetInBtn,#chip_steal){grid-area:1/4!important;}
+body.onfoot.nr30-fight #hud #fightBtns #weaponBtn{grid-area:1/5!important;display:flex!important;}
+body.onfoot.nr30-fight #hud #fightBtns #sprintBtn{grid-area:2/1!important;}
+body.onfoot.nr30-fight #hud #fightBtns #blockBtn{grid-area:2/2!important;display:flex!important;background:#233e54!important;border-color:#83a6c7!important;}
+body.onfoot.nr30-fight #hud #fightBtns #grabBtn{grid-area:2/3!important;display:flex!important;background:#3c344d!important;border-color:#aa92bd!important;}
+body.onfoot.nr30-fight #hud #fightBtns #attackBtn{grid-area:2/4/3/6!important;display:flex!important;background:#79373b!important;border-color:#e28c87!important;}
+body.onfoot.nr30-fight #hud #fightBtns #blockBtn::after{content:'GUARD'!important;}
+body.onfoot.nr30-fight #hud #fightBtns #attackBtn::after{content:'STRIKE'!important;font-size:12px!important;}
+body.onfoot.nr30-fight #hud #fightBtns #grabBtn::after{content:'GRAB'!important;}
+body.onfoot.nr30-fight #hud #fightBtns > .btn:nth-child(n)::before{font-size:clamp(14px,calc(var(--nr22-key)*.43),22px);}
+body.onfoot.nr30-fight #hud #fightBtns > .btn:nth-child(n)::after{font-size:clamp(8px,calc(var(--nr22-key)*.19),10px);}
+/* Keep the normal health/stamina dock; remove the redundant phase panel. */
+#nr12CombatCue{display:none!important;}
+@media(max-width:500px) and (orientation:portrait){body.onfoot.nr30-fight #hud.on #fightBtns{--nr22-key:clamp(29px,7.7vw,38px);gap:3px!important;}}
+</style>
+<script id="nr22-combat-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:'22.0',stage:'Three-action street combat'});</script>
 
 </body>
 </html>
