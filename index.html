@@ -41,7 +41,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Northern Reign">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Northern Reign — v86.0 Free Roam</title>
+<title>Northern Reign — v87.0 Graphics Upgrade</title>
 <meta name="nr-build" content="13.2">
 <!-- NR v7.6: stability, checkpoint recovery and indexed race routes; single-file edition. -->
 <!-- NR v5.0: collision and pedestrian broad-phase optimization; single-file edition. -->
@@ -2266,7 +2266,9 @@ function nr80Masonry(g,n,base,stone,seed){
   g.fillStyle=base;g.fillRect(xx+pad,y+pad,bw-2*pad,bh-2*pad);
   g.fillStyle=k>.5?'rgba(245,211,184,'+(.025+r()*.16)+')':'rgba(35,20,15,'+(.035+r()*.20)+')';g.fillRect(xx+pad,y+pad,bw-2*pad,bh-2*pad);
   g.fillStyle='rgba(255,235,214,.15)';g.fillRect(xx+pad,y+pad,bw-2*pad,Math.max(.35,n/1300));
-  g.fillStyle='rgba(22,17,14,.19)';g.fillRect(xx+pad,y+bh-pad-0.65,bw-2*pad,.65);
+  g.fillStyle='rgba(22,17,14,.23)';g.fillRect(xx+pad,y+bh-pad-0.65,bw-2*pad,.65);
+   g.fillStyle='rgba(22,17,14,.12)';g.fillRect(xx+bw-pad-.55,y+pad,.55,Math.max(.5,bh-pad*2));
+   if(k>.87){g.fillStyle='rgba(225,204,180,.11)';g.fillRect(xx+pad,y+pad,Math.max(.45,bw*.17),Math.max(.4,bh*.35));}
  }
  for(var i=0;i<n*10;i++){g.fillStyle=r()>.5?'rgba(239,221,200,.08)':'rgba(28,23,19,.10)';g.fillRect(r()*n,r()*n,.5+r()*1.8,.5+r()*1.4);}
  for(var j=0;j<12;j++){var xx=r()*n,yy=r()*n*.8,hh=n*(.025+r()*.13),ww=n*(.004+r()*.017),st=g.createLinearGradient(0,yy,0,yy+hh);st.addColorStop(0,'rgba(36,29,23,.12)');st.addColorStop(1,'rgba(36,29,23,0)');g.fillStyle=st;g.fillRect(xx,yy,ww,hh);}
@@ -2274,7 +2276,8 @@ function nr80Masonry(g,n,base,stone,seed){
 function nr80WindowDepth(g,x,y,w,h,k){
  g.save();g.beginPath();g.rect(x+4,y+4,w-8,h-8);g.clip();
  var sh=g.createLinearGradient(0,y,0,y+h);sh.addColorStop(0,'rgba(12,22,29,.32)');sh.addColorStop(.27,'rgba(20,30,34,0)');sh.addColorStop(1,'rgba(12,20,24,.19)');g.fillStyle=sh;g.fillRect(x,y,w,h);
- g.fillStyle='rgba(194,217,221,.13)';g.beginPath();g.moveTo(x+5,y+8);g.lineTo(x+w*.55,y+5);g.lineTo(x+w*.18,y+h*.44);g.lineTo(x+5,y+h*.53);g.closePath();g.fill();
+ var reflection=g.createLinearGradient(x,y,x+w,y+h);reflection.addColorStop(0,'rgba(184,211,229,.22)');reflection.addColorStop(.48,'rgba(174,192,199,.04)');reflection.addColorStop(1,'rgba(20,28,31,.13)');g.fillStyle=reflection;g.fillRect(x,y,w,h);
+  g.fillStyle='rgba(194,217,221,.13)';g.beginPath();g.moveTo(x+5,y+8);g.lineTo(x+w*.55,y+5);g.lineTo(x+w*.18,y+h*.44);g.lineTo(x+5,y+h*.53);g.closePath();g.fill();
  g.restore();g.fillStyle='rgba(28,25,23,.28)';g.fillRect(x-2,y-2,w+4,2);g.fillRect(x+w,y,2,h);g.fillStyle='rgba(255,249,227,.30)';g.fillRect(x-5,y-11,w+10,2);g.fillRect(x-7,y+h+3,w+14,1);
 }
 var nr80BrickCache=null,nr80FeltCache=null;
@@ -2428,20 +2431,31 @@ var damp=g.createLinearGradient(0,365,0,512);damp.addColorStop(0,'rgba(30,25,20,
 
 var nr81Cache=Object.create(null);
 function nr90AlleySurface(){return nr81Cache.ginnel||(nr81Cache.ginnel=nrCanvas(256,function(g,n){var r=nrRand(90009);g.fillStyle='#514f48';g.fillRect(0,0,n,n);for(var y=0;y<n;y+=32)for(var x=-48;x<n;x+=48){var xx=x+(y/32%2)*24,v=104+Math.floor(r()*24);g.fillStyle='rgb('+v+','+(v-2)+','+(v-8)+')';g.fillRect(xx+1,y+1,46,30);g.fillStyle='rgba(226,218,199,.17)';g.fillRect(xx+2,y+2,44,1);}for(var i=0;i<1800;i++){g.fillStyle=i%2?'rgba(228,218,195,.10)':'rgba(25,28,23,.15)';g.fillRect(r()*n,r()*n,1+r()*2,1+r()*2);}},true));}
+/* NR87G: shared surface and optics refinement. No extra render targets. */
+function nr87gCloudLight(n){n=Math.max(0,Math.min(1,Number(n)||0));return .38*(1-n)+.025*n;}
+function nr87gAggregate(u,v){var a=u*Math.PI*2,b=v*Math.PI*2;return .030*Math.sin(a*2+b)*Math.cos(b*3-a)+.016*Math.sin(a*5-b*4)+.009*Math.cos(a*9+b*7);}
+function nr87gRoadLook(w){w=Math.max(0,Math.min(1,Number(w)||0));return {spec:.035+.18*w,shine:8+30*w,darken:1-.19*w};}
+function nr87gRoadMaterial(color){var a=nr87gRoadLook(0),m=new THREE.MeshPhongMaterial({map:daleRoadTexture(),color:color,side:THREE.DoubleSide,shininess:a.shine,specular:new THREE.Color().setScalar(a.spec)});m.userData.nr87gRoad=true;return m;}
 function nr81Surface(kind){if(nr81Cache[kind])return nr81Cache[kind];var size=kind==='road'||kind==='paving'?512:128;
  return nr81Cache[kind]=nrCanvas(size,function(g,n){var r=nrRand({road:8101,paving:8102,kerb:8103,paint:8104,repair:8105}[kind]||8106);
  function rect(c,x,y,w,h){g.fillStyle=c;g.fillRect(x,y,w,h);}
  function wrap(c,x,y,w,h){for(var i=-1;i<=1;i++)for(var j=-1;j<=1;j++)if(x+i*n<n&&x+i*n+w>0&&y+j*n<n&&y+j*n+h>0)rect(c,x+i*n,y+j*n,w,h);}
  function specks(count,span,light,dark){for(var i=0;i<count;i++){var x=r()*n,y=r()*n,w=.5+r()*span,h=.5+r()*span;wrap(r()<.48?light:dark,x,y,w,h);}}
  if(kind==='road'){
-  rect('#414448',0,0,n,n);specks(16000,2.1,'rgba(180,181,174,.16)','rgba(13,17,20,.19)');specks(11000,.8,'rgba(218,214,202,.12)','rgba(8,11,13,.15)');
+  rect('#45484a',0,0,n,n);
+   // NR87G: broad, seamless aggregate variation under the fine stone chips.
+   for(var yy=0;yy<n;yy+=8)for(var xx=0;xx<n;xx+=8){var tone=nr87gAggregate(xx/n,yy/n);rect(tone>0?'rgba(190,187,177,'+tone+')':'rgba(12,16,19,'+(-tone)+')',xx,yy,8,8);}
+   specks(16000,2.1,'rgba(180,181,174,.16)','rgba(13,17,20,.19)');specks(11000,.8,'rgba(218,214,202,.12)','rgba(8,11,13,.15)');
   for(var j=0;j<45;j++){var x=r()*n,y=r()*n,w=3+r()*8,h=2+r()*5;wrap('rgba(127,129,123,.07)',x,y,w,h);}
   /* NR14: fine worn aggregate and shallow, sparse hairline surface cracks. */
   for(var j=0;j<18;j++){var xx=24+r()*(n-48),yy=24+r()*(n-48);g.beginPath();g.moveTo(xx,yy);for(var k=0;k<4;k++){xx+=(r()-.5)*6;yy+=(r()-.5)*6;g.lineTo(xx,yy);}g.strokeStyle='rgba(15,19,22,.20)';g.lineWidth=.7;g.stroke();}
- }else if(kind==='paving'){
+   for(var j=0;j<8;j++){var xx=45+r()*(n-100),yy=45+r()*(n-100),rr=12+r()*30,gr=g.createRadialGradient(xx,yy,0,xx,yy,rr);gr.addColorStop(0,'rgba(18,20,22,.13)');gr.addColorStop(1,'rgba(18,20,22,0)');g.fillStyle=gr;g.fillRect(xx-rr,yy-rr,rr*2,rr*2);}
+  }else if(kind==='paving'){
   rect('#686963',0,0,n,n);var slab=n/4;
   for(var y=0;y<n;y+=slab)for(var x=0;x<n;x+=slab){var v=139+Math.floor(r()*19);rect('rgb('+v+','+(v+1)+','+(v-5)+')',x+2,y+2,slab-4,slab-4);rect('rgba(238,232,214,.23)',x+3,y+3,slab-6,2);rect('rgba(36,38,34,.22)',x+3,y+slab-5,slab-6,3);rect('rgba(36,38,34,.18)',x+slab-5,y+3,3,slab-6);}
   specks(8500,1.7,'rgba(237,230,214,.11)','rgba(48,45,39,.13)');
+   for(var j=0;j<18;j++){var xx=r()*n,yy=r()*n,rr=7+r()*22;var gr=g.createRadialGradient(xx,yy,0,xx,yy,rr);gr.addColorStop(0,'rgba(69,66,47,.16)');gr.addColorStop(1,'rgba(69,66,47,0)');g.fillStyle=gr;g.fillRect(xx-rr,yy-rr,rr*2,rr*2);}
+   for(var y=0;y<n;y+=slab)for(var x=0;x<n;x+=slab){rect('rgba(28,31,24,.14)',x+slab-4,y+5,2,slab-10);rect('rgba(241,232,211,.12)',x+4,y+4,slab-8,1);}
   for(var y=0;y<n;y+=slab)for(var x=0;x<n;x+=slab){rect('rgba(37,39,34,.13)',x+2,y+2,2,slab-4);rect('rgba(238,233,219,.12)',x+6,y+6,slab-12,1);}
  }else if(kind==='kerb'){
   rect('#aaa99e',0,0,n,n);for(var y=0;y<n;y+=n/4){rect('#77796f',0,y,n,2);rect('rgba(238,235,217,.29)',0,y+2,n,2);}specks(1500,1.3,'rgba(240,238,221,.15)','rgba(48,51,44,.19)');
@@ -5001,8 +5015,8 @@ function nr82Cube(){if(NR82.cube)return NR82.cube;var faces=[],n=64;for(var f=0;
 function nr82Shadow(){if(NR82.shadow)return NR82.shadow;var c=document.createElement('canvas');c.width=c.height=128;var g=c.getContext('2d'),d=g.createImageData(128,128);for(var y=0;y<128;y++)for(var x=0;x<128;x++){var u=(x-63.5)/64,v=(y-63.5)/64,r=Math.pow(Math.pow(Math.abs(u)/.77,4)+Math.pow(Math.abs(v)/.79,4),.25);var a=Math.max(0,Math.min(1,(1.20-r)/.49));a=a*a*(3-2*a);d.data[(y*128+x)*4+3]=Math.round(a*220);}g.putImageData(d,0,0);var t=new THREE.CanvasTexture(c);NR82.shadow=t;return t;}
 function nr82Glow(){if(NR82.glow)return NR82.glow;var c=document.createElement('canvas');c.width=c.height=64;var g=c.getContext('2d'),r=g.createRadialGradient(32,32,0,32,32,31);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.13,'rgba(255,255,255,.82)');r.addColorStop(.35,'rgba(255,255,255,.18)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,64,64);return NR82.glow=new THREE.CanvasTexture(c);}
 function nr82Kind(m){if(m===CAR_TYRE)return 'rubber';if(CAR_GLASS.indexOf(m)>=0)return 'glass';if(m===CAR_CHROME||m===CAR_HUB_L||m===CAR_EXH)return 'metal';if(m===CAR_HL||m===CAR_TL||m===CAR_PLATE_F||m===CAR_PLATE_R)return 'skip';var n=(m.name||'').toLowerCase();if(/light|lamp|led|plate|emiss|logo|badge|brake|caliper|indicator|reflector|interior|seat|dashboard|steering/.test(n)||m.emissive&&Math.max(m.emissive.r,m.emissive.g,m.emissive.b)>.035)return 'skip';if(/tyre|tire|rubber|tread/.test(n))return 'rubber';if(/glass|window|windscreen|windshield/.test(n)||m.transparent&&m.opacity<.93)return 'glass';if(/chrome|alloy|rim|metal|exhaust/.test(n))return 'metal';if(/paint|body|colour|color|carpaint/.test(n)||m.isMeshPhongMaterial)return 'paint';if(m.isMeshStandardMaterial||m.isMeshPhysicalMaterial)return 'generic';return 'skip';}
-function nr82Optics(kind,rough,metal,night,wet,high){var n=Math.max(0,Math.min(1,night)),w=Math.max(0,Math.min(1,wet)),k=high?1:.74,lit=(1-.79*n)*k;if(kind==='rubber')return {rough:.92,metal:0,intensity:0};if(kind==='glass')return {rough:.15-w*.035,metal:Math.min(metal,.10),intensity:.69*lit};if(kind==='metal')return {rough:Math.max(.24,Math.min(.64,rough))-.035*w,metal:Math.max(metal,.38),intensity:.69*lit};if(kind==='paint')return {rough:Math.max(.27,Math.min(.56,rough))-.06*w,metal:Math.max(.18,Math.min(.65,metal)),intensity:.62*lit};return {rough:Math.max(.35,rough-.035*w),metal:metal,intensity:.33*lit};}
-function nr82Mat(m,night,wet,high){if(!m||!(m.isMeshStandardMaterial||m.isMeshPhysicalMaterial||m.isMeshPhongMaterial))return;var q=NR82.mats.get(m);if(!q){var kind=nr82Kind(m);q={kind:kind,rough:Number.isFinite(m.roughness)?m.roughness:.48,metal:Number.isFinite(m.metalness)?m.metalness:0};NR82.mats.set(m,q);if(kind!=='skip')NR82.materialCount++;}if(q.kind==='skip')return;var state=Math.round(night*12)+':'+Math.round(wet*8)+':'+high;if(q.state===state)return;q.state=state;var a=nr82Optics(q.kind,q.rough,q.metal,night,wet,high);if(m.isMeshPhongMaterial){if(q.kind==='rubber')return;var e=nr82Cube();if(m.envMap!==e){m.envMap=e;m.needsUpdate=true;}m.reflectivity=a.intensity*.45;m.shininess=q.kind==='glass'?96:65;return;}m.roughness=a.rough;m.metalness=a.metal;if(a.intensity>0&&m.envMap!==nr82Cube()){m.envMap=NR82.cube;m.needsUpdate=true;}m.envMapIntensity=a.intensity;}
+function nr82Optics(kind,rough,metal,night,wet,high){var n=Math.max(0,Math.min(1,night)),w=Math.max(0,Math.min(1,wet)),k=high?1:.74,lit=(1-.79*n)*k;if(kind==='rubber')return {rough:.92,metal:0,intensity:0};if(kind==='glass')return {rough:.12-w*.025,metal:Math.min(metal,.10),intensity:.76*lit};if(kind==='metal')return {rough:Math.max(.24,Math.min(.64,rough))-.035*w,metal:Math.max(metal,.38),intensity:.69*lit};if(kind==='paint')return {rough:Math.max(.24,Math.min(.48,rough))-.055*w,metal:Math.max(.18,Math.min(.65,metal)),intensity:.70*lit};return {rough:Math.max(.35,rough-.035*w),metal:metal,intensity:.33*lit};}
+function nr82Mat(m,night,wet,high){if(!m||!(m.isMeshStandardMaterial||m.isMeshPhysicalMaterial||m.isMeshPhongMaterial))return;var q=NR82.mats.get(m);if(!q){var kind=nr82Kind(m);q={kind:kind,rough:Number.isFinite(m.roughness)?m.roughness:.48,metal:Number.isFinite(m.metalness)?m.metalness:0};NR82.mats.set(m,q);if(kind!=='skip')NR82.materialCount++;}if(q.kind==='skip')return;var state=Math.round(night*12)+':'+Math.round(wet*8)+':'+high;if(q.state===state)return;q.state=state;var a=nr82Optics(q.kind,q.rough,q.metal,night,wet,high);if(m.isMeshPhongMaterial){if(q.kind==='rubber')return;var e=nr82Cube();if(m.envMap!==e){m.envMap=e;m.needsUpdate=true;}m.reflectivity=a.intensity*.49;m.shininess=q.kind==='glass'?108:76;return;}m.roughness=a.rough;m.metalness=a.metal;if(a.intensity>0&&m.envMap!==nr82Cube()){m.envMap=NR82.cube;m.needsUpdate=true;}m.envMapIntensity=a.intensity;}
 function nr82Walk(o,fn){if(!o||o.visible===false||o.name==='NR61_MARK'||o.name==='NR82_LAMPS')return;if(o.isMesh&&o.material){(Array.isArray(o.material)?o.material:[o.material]).forEach(fn);}for(var i=0;i<o.children.length;i++)nr82Walk(o.children[i],fn);}
 function nr82Model(m){return m.children.some(function(o){return o.visible!==false&&(/MC65_DRESS|RC40_GLBCAR|NR48_CHARGER|NR55_RACE_CHARGER/.test(o.name)||o.isGroup&&o!==m.children[0]&&o.children.some(function(c){return c.isMesh&&c.material&&c.material.isMeshStandardMaterial;}));});}
 function nr82CarShadow(m){var s=m.children[0];if(!s||!s.isMesh||!s.geometry||s.geometry.type!=='PlaneGeometry'||!s.material||!s.material.userData||s.material.userData.baseOpacity===undefined)return;var t=nr82Shadow();if(s.material.map!==t){s.material.map=t;s.material.needsUpdate=true;}}
@@ -13238,7 +13252,7 @@ var P5={night:0,hour:12,wet:0,tier:'full',errs:0};
      ground.material.color.setScalar(1-.18*wet*sheen);
      if(typeof ground2!=='undefined'&&ground2&&ground2.material)ground2.material.color.setScalar(1-.18*wet*sheen); /* v30.16: the southern canvas wets with the main ground (it stayed dry before); specular lift rides the existing puddle + lamp-pool opacity, which already scale with wet */
      if(!nr19RoadScan){scene.children.forEach(function(o){if(o.name==='NR12:road'||o.name==='NR12:lane'){if(o.material&&o.material.color)nr19RoadMats.push({mat:o.material,base:o.material.color.clone()});}});nr19RoadScan=nr19RoadMats.length>0;}
-     if(Math.abs(wet-nr19WetLast)>.01||wet===0&&nr19WetLast!==0){nr19WetLast=wet;nr19RoadMats.forEach(function(o){o.mat.color.copy(o.base).multiplyScalar(1-.23*wet);});}
+     if(Math.abs(wet-nr19WetLast)>.01||wet===0&&nr19WetLast!==0){nr19WetLast=wet;nr19RoadMats.forEach(function(o){var a=nr87gRoadLook(wet);o.mat.color.copy(o.base).multiplyScalar(a.darken);if(o.mat.userData.nr87gRoad){o.mat.specular.setScalar(a.spec);o.mat.shininess=a.shine;}});}
      if(puddleMat){puddleMat.opacity=look.puddle*(P5.tier==='lite'?.65:1);puddleMat.color.copy(cur.sky).lerp(fillWhite,.25);} /* NR 1.8: puddles show sooner and read a touch stronger */
      /* cars */
      HL_MAT.opacity=Math.max(nf*.92,WX.fog*.70,WX.rain*.38); /* NR 1.8: headlights pop more in poor visibility */
@@ -17439,7 +17453,7 @@ var underworldFactionsEnabled=true; /* spec S3 feature flag (default ON) */
   audit.streetscape=nr34;audit.urbanGraphics={version:"9.0",ginnelStrips:nr90Ginnels,extraSurfaceBatches:nr90Ginnels?1:0};audit.roadGraphics={version:"8.1",repairs:nr81Repairs,additionalBatches:nr81Repairs?1:0};
   // The discs fill sharp bends and end caps rather than leaving wedge-shaped gaps.
   Object.keys(caps).forEach(function(k){var p=caps[k];disk(p.p[0],p.p[1],p.w,.446,'road',46);});
-  var mats={ginnel:new THREE.MeshLambertMaterial({map:nr90AlleySurface(),side:THREE.DoubleSide}),road:new THREE.MeshLambertMaterial({map:daleRoadTexture(),side:THREE.DoubleSide}),lane:new THREE.MeshLambertMaterial({map:daleRoadTexture(),color:0xc3c0b6,side:THREE.DoubleSide}),paving:new THREE.MeshLambertMaterial({map:nr81Surface('paving'),side:THREE.DoubleSide}),kerb:new THREE.MeshLambertMaterial({map:nr81Surface('kerb'),side:THREE.DoubleSide}),paint:new THREE.MeshLambertMaterial({map:nr81Surface('paint'),color:0xdad8ce,side:THREE.DoubleSide}),yellow:new THREE.MeshLambertMaterial({map:nr81Surface('paint'),color:0xd4af53,side:THREE.DoubleSide}),repair:new THREE.MeshLambertMaterial({map:nr81Surface('repair'),transparent:true,depthWrite:false,side:THREE.DoubleSide}),drain:new THREE.MeshLambertMaterial({color:0x282b2c,side:THREE.DoubleSide}),drainbar:new THREE.MeshLambertMaterial({color:0x777976,side:THREE.DoubleSide}),utility:new THREE.MeshLambertMaterial({color:0x555854,side:THREE.DoubleSide}),utilityrib:new THREE.MeshLambertMaterial({color:0x81847b,side:THREE.DoubleSide})};
+  var mats={ginnel:new THREE.MeshLambertMaterial({map:nr90AlleySurface(),side:THREE.DoubleSide}),road:nr87gRoadMaterial(0xffffff),lane:nr87gRoadMaterial(0xc3c0b6),paving:new THREE.MeshLambertMaterial({map:nr81Surface('paving'),side:THREE.DoubleSide}),kerb:new THREE.MeshLambertMaterial({map:nr81Surface('kerb'),side:THREE.DoubleSide}),paint:new THREE.MeshLambertMaterial({map:nr81Surface('paint'),color:0xdad8ce,side:THREE.DoubleSide}),yellow:new THREE.MeshLambertMaterial({map:nr81Surface('paint'),color:0xd4af53,side:THREE.DoubleSide}),repair:new THREE.MeshLambertMaterial({map:nr81Surface('repair'),transparent:true,depthWrite:false,side:THREE.DoubleSide}),drain:new THREE.MeshLambertMaterial({color:0x282b2c,side:THREE.DoubleSide}),drainbar:new THREE.MeshLambertMaterial({color:0x777976,side:THREE.DoubleSide}),utility:new THREE.MeshLambertMaterial({color:0x555854,side:THREE.DoubleSide}),utilityrib:new THREE.MeshLambertMaterial({color:0x81847b,side:THREE.DoubleSide})};
   Object.keys(bins).forEach(function(k){var b=bins[k],geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(b.pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(b.uv,2));geo.setIndex(b.idx);geo.computeVertexNormals();var m=new THREE.Mesh(geo,mats[k]);m.name='NR12:'+k;m.frustumCulled=false;newMeshes.push(m);});
   // Small architectural details on instanced residential buildings. Shared
   // geometry keeps the entire borough's draw calls bounded.
@@ -21872,13 +21886,13 @@ var advancedFightingEnabled=true; /* spec section 3 feature flag (default ON) */
   }catch(e){}
   var frag=[
    'uniform vec3 uHorizon;uniform vec3 uZenith;uniform vec3 uSunDir;uniform vec3 uSunColor;',
-   'uniform float uSunI;uniform float uTime;uniform float uCover;uniform float uNight;',
+   'uniform float uSunI;uniform float uTime;uniform float uCover;uniform float uNight;uniform float uDetail;',
    'uniform vec3 uCloudDark;uniform vec3 uCloudLight;',
    'varying vec3 vDir;',
    'float hash21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453123);}',
    'float vnoise(vec2 p){vec2 i=floor(p);vec2 f=fract(p);f=f*f*(3.0-2.0*f);',
    ' return mix(mix(hash21(i),hash21(i+vec2(1.0,0.0)),f.x),mix(hash21(i+vec2(0.0,1.0)),hash21(i+vec2(1.0,1.0)),f.x),f.y);}',
-   'float fbm(vec2 p){float v=0.0;float a=0.5;for(int i=0;i<4;i++){v+=a*vnoise(p);p=p*2.03+vec2(17.3,9.1);a*=0.5;}return v;}',
+   'float fbm(vec2 p){float v=0.0;float a=0.5;for(int i=0;i<4;i++){if(i>=2&&uDetail<0.5)break;v+=a*vnoise(p);p=p*2.03+vec2(17.3,9.1);a*=0.5;}return v*(uDetail<0.5?1.25:1.0);}',
    'void main(){',
    ' vec3 dir=normalize(vDir);',
    ' float h=dir.y;',
@@ -21895,7 +21909,7 @@ var advancedFightingEnabled=true; /* spec section 3 feature flag (default ON) */
    '  float n=fbm(p);',
    '  float th=1.0-uCover*0.92;',
    '  ca=smoothstep(th,th+0.38,n)*smoothstep(-0.01,0.14,h);',
-   '  float shade=fbm(p*1.7+4.7);',
+   '  float shade=n;if(uDetail>0.5){shade=fbm(p*1.7+4.7);}',
    '  vec3 cloudCol=mix(uCloudDark,uCloudLight,shade);',
    '  cloudCol+=uSunColor*pow(max(sd,0.0),5.0)*0.25*uSunI;',
    '  col=mix(col,cloudCol,ca*0.92);',
@@ -21922,7 +21936,7 @@ var advancedFightingEnabled=true; /* spec section 3 feature flag (default ON) */
    uSunColor:{value:new THREE.Color(0xfff0d6)},
    uSunI:{value:1.0},
    uTime:{value:0},
-   uCover:{value:0},uNight:{value:0},
+   uCover:{value:0},uNight:{value:0},uDetail:{value:0},
    uCloudDark:{value:new THREE.Color(0x2c343c)},
    uCloudLight:{value:new THREE.Color(0x9aa4ac)}
   };
@@ -21940,9 +21954,9 @@ var advancedFightingEnabled=true; /* spec section 3 feature flag (default ON) */
     var dt=Math.min(.05,lastMs?(ms-lastMs)/1000:0.016);lastMs=ms;
     elapsed+=dt;
     dome.position.copy(camera.position);
-    if(scene.background&&scene.background.isColor)horizonC.copy(scene.background);
+    if(scene.background&&scene.background.isColor)horizonC.copy(scene.background);if(scene.fog&&scene.fog.color)horizonC.lerp(scene.fog.color,.72);
     zenithC.copy(horizonC);zenithC.offsetHSL(0.03,0.07,-0.10);zenithC.lerp(deepC,0.20);
-    cloudLightC.copy(horizonC).lerp(whiteC,0.38);
+    cloudLightC.copy(horizonC).lerp(whiteC,nr87gCloudLight(st.night));
     cloudDarkC.copy(horizonC).lerp(zenithC,0.55).multiplyScalar(0.82);
     sunDirV.subVectors(sun.position,sun.target.position).normalize();
     uni.uHorizon.value.copy(horizonC);
@@ -21960,9 +21974,9 @@ var advancedFightingEnabled=true; /* spec section 3 feature flag (default ON) */
     }
     st.cover+=(target-st.cover)*Math.min(1,dt*0.25);
     uni.uCover.value=st.cover;
+    uni.uDetail.value=(!NRHot.mobile&&GFX16.tier!==0&&performance.now()>=NR85.cool)?1:0;
     uni.uTime.value=elapsed;
-    st.horizon='#'+horizonC.getHexString();
-    st.sunDir=[Math.round(sunDirV.x*100)/100,Math.round(sunDirV.y*100)/100,Math.round(sunDirV.z*100)/100];
+    if(st.frames%15===0){st.horizon='#'+horizonC.getHexString();st.sunDir=[Math.round(sunDirV.x*100)/100,Math.round(sunDirV.y*100)/100,Math.round(sunDirV.z*100)/100];}
     st.frames++;
    }catch(e){ st.err=String(e&&e.message||e); }
   }
