@@ -42,7 +42,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Northern Reign">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Northern Reign — v126.4 Balance & Impact Polish</title>
+<title>Northern Reign — v127.0 Movement & Fighting Rebuild</title>
 <meta name="nr-build" content="13.2">
 <!-- NR v7.6: stability, checkpoint recovery and indexed race routes; single-file edition. -->
 <!-- NR v5.0: collision and pedestrian broad-phase optimization; single-file edition. -->
@@ -5319,16 +5319,19 @@ function nr30Recoil(t){var k=clamp(t*4,0,1),ease=k*k*(3-2*k);return {pitch:.17*e
    continuous hip motion and a separate swing-phase knee/ankle curve. */
 function nr131Cadence(speed,blend){var r=clamp(blend,0,1),v=clamp(speed,0,260),stride=24+22*r+Math.min(22,v*.12);return clamp(v*Math.PI*2/stride,0,18);}
 function nr103Smooth01(x){x=clamp(x,0,1);return x*x*(3-2*x);}
-function nr103Leg(t,a,r){var p=((t/(Math.PI*2))%1+1)%1,stance=.63-.17*r,hip,knee,foot;
- if(p<stance){var q=p/stance,e=nr103Smooth01(q);hip=a*(1-2*e);knee=-a*(.08+.18*Math.sin(Math.PI*q));foot=clamp(-(hip+knee)*.78,-.62,.62);}
- else{var q=(p-stance)/(1-stance),e=nr103Smooth01(q),lift=Math.sin(Math.PI*q);hip=a*(-1+2*e);knee=-a*(.08+(1.08+.34*r)*lift);foot=clamp(-(hip+knee)*.78-.12*a*lift,-.62,.62);}
- return {hip:hip,knee:knee,foot:foot};}
-function nr131Gait(phase,amp,blend,spd){var a=clamp(amp,0,1),r=clamp(blend,0,1),l=nr103Leg(phase,a,r),right=nr103Leg(phase+Math.PI,a,r);return {l:l,r:right,yaw:(l.hip-right.hip)*(.045+.018*r),roll:Math.cos(phase)*a*(.038+.018*r),bob:(.5-.5*Math.cos(phase*2))*a*(.36+.47*r),lean:Math.min(.09,Math.max(0,spd)*.00042)*a};}
-function nr103Drive(u,dt,speed,run,ambient,yawRate,blocked){var v=clamp(Number.isFinite(speed)?speed:0,0,260),r=nr94Ease(clamp(Number(u.nr131Run)||0,0,1),run?1:0,dt,7);u.nr131Run=r;
- var spin=blocked||v>9?0:clamp(Math.abs(yawRate||0)-.8,0,7)/7,pace=Math.max(v,spin*18),target=pace<.5?0:clamp(pace/30,0,1)*clamp(.33+pace*.0031,.33,.69+.22*r);
- if(blocked)target=0;u.nrGait=nr94Ease(clamp(Number(u.nrGait)||0,0,1),target,dt,target>(u.nrGait||0)?(ambient?8:12):14);
- if(u.nrGait<.007&&target===0)u.nrGait=0;
- var ph=Number.isFinite(u.phase)?u.phase:0;if(!blocked&&pace>.5)ph+=dt*nr131Cadence(pace,r);else if(!blocked&&u.nrGait>.007){var neutral=Math.round(ph/Math.PI)*Math.PI;ph+=clamp(neutral-ph,-dt*7,dt*7);}u.phase=((ph%(Math.PI*2))+Math.PI*2)%(Math.PI*2);return u.nrGait;}
+/* NR130 stride: continuous stance/swing curves and distance-driven gait. */
+function nr103Leg(t,a,r){var p=((t/(2*Math.PI))%1+1)%1,stance=.64-.16*r,hip,knee,foot;
+ if(p<stance){var q=p/stance;hip=a*(.78-1.56*q);knee=-a*(.10+.22*Math.sin(Math.PI*q));}
+ else{var q=(p-stance)/(1-stance),e=nr103Smooth01(q);hip=a*(-.78+1.56*e);knee=-a*(.10+(1.12+.35*r)*Math.sin(Math.PI*q));}
+ foot=clamp(-(hip+knee)*.72,-.65,.65);return {hip:hip,knee:knee,foot:foot};}
+function nr131Gait(phase,amp,blend,spd){var a=clamp(amp,0,1),r=clamp(blend,0,1),l=nr103Leg(phase,a,r),rr=nr103Leg(phase+Math.PI,a,r);return {l:l,r:rr,yaw:(l.hip-rr.hip)*(.05+.02*r),roll:Math.cos(phase)*a*.045,bob:(1-Math.cos(phase*2))*a*(.18+.18*r),lean:Math.min(.13,Math.max(0,spd)*.00054)*a};}
+function nr103Drive(u,dt,speed,run,ambient,yawRate,blocked){
+ var v=clamp(Number.isFinite(speed)?speed:0,0,260),r=nr130Approach(clamp(Number(u.nr131Run)||0,0,1),run?1:0,dt*4);u.nr131Run=r;
+ var pace=blocked?0:Math.max(v,v<5?Math.min(15,Math.abs(yawRate||0)*2):0),target=pace<1?0:clamp(pace/25,0,1)*clamp(.28+pace*.0033,.28,.65+.22*r);
+ u.nrGait=nr130Approach(clamp(Number(u.nrGait)||0,0,1),target,dt*(target?5:8));
+ var ph=Number.isFinite(u.phase)?u.phase:0;if(pace>1){var stride=38+26*r+Math.min(14,pace*.08);ph+=dt*pace*2*Math.PI/stride;}else if(!blocked){var neutral=Math.round(ph/Math.PI)*Math.PI;ph=nr130Approach(ph,neutral,dt*8);}
+ u.phase=((ph%(Math.PI*2))+Math.PI*2)%(Math.PI*2);return u.nrGait;
+}
 function nr103ResetMotion(fig){var u=fig.userData;u.nr100Pos=null;u.nr94Anim=null;u.curSpd=0;u.nrGait=0;u.nr131Run=0;u.phase=0;delete u.nr41Joint;delete u.nr128Impact;delete u.nr128WasDown;delete u.nr128GetUp;delete u.nr94Talk;u.nr80Head=0;u.teleT=0;u.atkT=0;u.stagT=0;}
 /* NR41: bounded spring-joint reactions. Combat owns collision and down timers. */
 function nr41Spring(x,v,target,dt,lo,hi){x=Number.isFinite(x)?clamp(x,lo,hi):0;v=Number.isFinite(v)?clamp(v,-12,12):0;target=Number.isFinite(target)?clamp(target,lo,hi):0;dt=clamp(Number.isFinite(dt)?dt:0,0,.05);var n=Math.max(1,Math.ceil(dt/.0125)),h=dt/n;for(var i=0;i<n;i++){v+=(95*(target-x)-12*v)*h;x+=v*h;if(x<lo){x=lo;v=Math.max(0,v);}if(x>hi){x=hi;v=Math.min(0,v);}}return [x,v];}
@@ -7805,7 +7808,7 @@ function nr71EnemyPose(o,dt,held){
 function combatClearInputs(){
  combat.buffered=false;combat.bufferT=0;combat.heldAtk=false;
  combat.chainIdx=0;combat.chainT=0; /* F2: a pause/menu/vehicle break drops the chain */
- if(combat.phase!=='idle'){combat.phase='idle';combat.t=0;combat.hitReg=null;}
+combat.nr130Swing=null;if(combat.phase!=='idle'){combat.phase='idle';combat.t=0;combat.hitReg=null;}
  /* F3: held block, blockstun, an in-flight dodge and its i-frames all
     clear on the same breaks (pause / menu / vehicle / blur) */
  combat.blockHeld=false;combat.blocking=false;combat.blockStunT=0;combat.dodgeT=0;combat.iT=0;
@@ -7912,29 +7915,27 @@ function combatStepIn(h){
  player.x=footMode.x;player.z=footMode.z;
  player.fig.position.set(footMode.x,0,footMode.z);
 }
-function combatStartSwing(){
- var w=WEAPONS[S.weapon];
- var h=combat.target;
- if(!h||!combatValid(h,COMBAT.lockRange)){h=combatAcquire(true);combat.target=h;}
- if(!h){return false;}
- var d=dist2(player.x,player.z,h.o.x,h.o.z);
- if(d>COMBAT.stepInMax){toast('Too far — get close to swing');return false;}
- combatFaceTarget(h);
- if(h.o.aiInit)combatAIDefendCue(h.o); /* F4: your wind-up is the enemy's defend cue — its reaction timer starts now */
- if(d>COMBAT.hitRange-14&&d>=COMBAT.stepInMin)combatStepIn(h);
- combat.swingId++;
- combat.curIdx=combat.chainIdx; /* F2: this swing IS chain hit curIdx+1 */
- combat.curHit=COMBAT.chain[S.weapon][combat.curIdx];
- combat.f5Heavy=false; /* F5: a normal swing (charged heavies start in f5StartHeavy) */
- combatSpendStam(COMBAT.stamSwing[combat.curIdx]+F5W[S.weapon].stamAdd); /* F3: every swing costs; at 0 the swing still goes (just slower while low). F5: weapon stamina adder (bat +2; others +0 — shipped costs) */
- combat.phaseMul=combatLowStam()?COMBAT.lowStamSlow:1; /* F3: low-stamina phase stretch, latched for the whole swing */
- combat.phase='startup';combat.t=0;
- combat.phaseT=w.cd*combat.curHit.ph[0]*combat.phaseMul*F5W[S.weapon].startup; /* F5: weapon startup multiplier (bat x1.35 / knife x0.70 / fists-knuckles x1 — shipped timing) */
- combat.hitReg={};combat.f5ArcUsed=false; /* F5: the bat wide-arc extra is once per swing */
- S.atkCd=w.cd; /* same cooldown bookkeeping the v24 swing used */
- if(player.fig)player.fig.userData.atkT=combat.curIdx===2?.4:.32; /* existing swing-animation hook, driven from combat state; finisher swings wider */
- return true;
+/* NR130 combat: replace the primary strike scheduler. No implicit step-in / teleport.
+   The old field names are the public bridge for HUD, damage, multiplayer, grapple and mission systems. */
+function nr130FightAllowed(){return !!(S&&S.playing&&S.hp>0&&footMode&&daleInputAllowed()&&!document.hidden&&!nr127Air()&&!NR43.climb&&!(pReact.kdT>0)&&!(pReact.staggerT>0)&&!(typeof V2F!=='undefined'&&(V2F.hold||V2F.fin))&&!(combat.f5Grab||combat.f5GrabRecoverT>0||combat.blockStunT>0||combat.dodgeT>0));}
+function nr130Range(k){return k==='bat'?56:k==='knife'?39:43;}
+function nr130Select(list,x,z,face,range,valid){var best=null,score=Infinity;for(var i=0;i<list.length;i++){var h=list[i];if(!h||!h.o||!valid(h))continue;var dx=h.o.x-x,dz=h.o.z-z,d=Math.hypot(dx,dz),a=Math.abs(nr130Angle(Math.atan2(dx,dz),face));if(d>range||a>1.35&&d>18)continue;var k=d+a*20+(h.s2?18:0);if(k<score){score=k;best=h;}}return best;}
+function nr130CancelSwing(){combat.phase='idle';combat.t=0;combat.phaseT=0;combat.hitReg=null;combat.nr130Swing=null;combat.buffered=false;combat.bufferT=0;combat.f5Heavy=false;combat.chainIdx=0;combat.chainT=0;if(player.fig){player.fig.userData.atkT=0;player.fig.userData.nr890AtkDuration=0;}}
+function nr130BeginSwing(heavy){
+ if(!nr130FightAllowed()||combat.phase!=='idle'||combat.hitStopT>0||S.weapon==='pistol'||combat.f5Charge)return false;
+ var k=S.weapon,w=WEAPONS[k],rows=COMBAT.chain[k],fw=F5W[k];if(!w||!rows||!fw)return false;
+ var range=nr130Range(k),face=combatFaceAng(),x=footMode.x,z=footMode.z,idx=heavy?2:clamp(combat.chainT>0?combat.chainIdx||0:0,0,2);
+ var h=nr130Select(combatHostiles().concat(s2Targets()),x,z,face,range+12,function(q){return combatValid(q,range+12);});
+ if(combat.target&&combatValid(combat.target,range+10)){var a=Math.abs(nr130Angle(Math.atan2(combat.target.o.x-x,combat.target.o.z-z),face));if(a<1.35)h=combat.target;}
+ if(h)face=Math.atan2(h.o.x-x,h.o.z-z);combat.target=h;
+ var row=rows[idx],cost=heavy?F5.heavyStam:(COMBAT.stamSwing[idx]||4)+fw.stamAdd;combatSpendStam(cost);var slow=combatLowStam()?COMBAT.lowStamSlow:1;
+ var startup=Math.max(.10,(heavy?F5.heavyStartup:w.cd*row.ph[0])*fw.startup*slow),contact=Math.max(.07,w.cd*row.ph[1]*slow),recovery=Math.max(.17,(heavy?F5.heavyRecovery:w.cd*row.ph[2])*fw.recovery*slow);
+ combat.nr130Swing={weapon:k,target:h,aim:face,range:range,contact:contact,recovery:recovery,hit:false,heavy:!!heavy};
+ combat.swingId++;combat.curIdx=idx;combat.curHit=row;combat.f5Heavy=!!heavy;combat.phaseMul=slow;combat.phase='startup';combat.phaseT=startup;combat.t=0;combat.hitReg={};combat.f5ArcUsed=false;combat.blocking=false;combat.blockAge=0;combat.chainT=0;S.atkCd=startup+contact+recovery;
+ if(player.fig){player.fig.userData.atkT=startup+contact;player.fig.userData.nr890AtkDuration=startup+contact;player.fig.userData.blk=false;}
+ if(h&&h.o.aiInit)combatAIDefendCue(h.o);return true;
 }
+function combatStartSwing(){return nr130BeginSwing(false);}
 function combatKnockSlide(o,ang,dist){
  /* F2: collision-checked knockback — the step-in's incremental discipline:
     buildings (footBlocked) and other people stop the slide, so nobody is
@@ -8165,190 +8166,45 @@ function combatApplyHit(h,f5Factor){
 }
 var NR52_HIT_IDS=new WeakMap(),NR52_HIT_SEQ=0;
 function nr52HitKey(h){var o=h.o,identity=o.mesh||(h.leaderRef&&h.leaderRef.fig)||o;if(!NR52_HIT_IDS.has(identity))NR52_HIT_IDS.set(identity,++NR52_HIT_SEQ);return combat.swingId+':'+NR52_HIT_IDS.get(identity);}
-function combatResolveContact(){
- /* contact window only: every hostile inside the attack ARC (facing +
-    reach) with clear LOS takes the hit — at most once per swing
-    (per-swing hit registry keyed by swing id + hostile). */
- var face=combatFaceAng();
- var contactList=combatHostiles();s2Targets().forEach(function(h){contactList.push(h);}); /* S2: the same arc/reach/LOS contact test now also covers NPC pedestrians */
-  // Prioritise the committed target, then the closest aligned eligible contact.
-  contactList.sort(function(a,b){function rank(h){if(combat.target&&combat.target.o===h.o)return -1;return nr19AimScore(dist2(player.x,player.z,h.o.x,h.o.z),combatAngDiff(Math.atan2(h.o.x-player.x,h.o.z-player.z),face),false);}return rank(a)-rank(b);});
-  contactList.forEach(function(h){
-   var key=nr52HitKey(h);
-  if(!daleInputAllowed()||!combat.hitReg||combat.phase!=='contact'||!footMode||S.weapon==='pistol'||!combatValid(h,COMBAT.hitRange)||combat.hitReg[key])return;
-  var d=dist2(player.x,player.z,h.o.x,h.o.z);
-  if(d>COMBAT.hitRange)return;
-  var ad=Math.abs(combatAngDiff(Math.atan2(h.o.x-player.x,h.o.z-player.z),face));
-  if(d>22&&ad>COMBAT.hitArc/2)return;
-  if(!combatLOS(player.x,player.z,h.o.x,h.o.z))return;
-  var primaryKey=combat.swingId+(h.isRival?':primaryRival':':primaryFighter');
-  if(!h.s2&&combat.hitReg[primaryKey])return;
-  if(!h.s2)combat.hitReg[primaryKey]=true;
-  combat.hitReg[key]=true;
-  combatApplyHit(h);
- });
- /* F5 BAT WIDE ARC: on top of the shipped contact test, a bat swing also
-    checks a 100-degree arc out to 34u and connects ONE additional target —
-    the nearest hostile fighter in that arc not already hit by this swing —
-    at 60% damage (stagger runs through combatApplyHit as normal). The
-    candidate list is combatHostiles() ONLY: never a mate, never a
-    bystander outside the fight, never police. It consumes no engagement
-    token (tokens are granted by combatAITokens, untouched here). */
- if(combat.hitReg&&combat.phase==='contact'&&footMode&&S.weapon==='bat'&&!combat.f5ArcUsed){
-  /* once per swing, and only once a primary hit has registered (the
-     extra is BEYOND the primary — a whiffed swing has no extra) */
-  var anyHit=false;for(var hk in combat.hitReg){if(hk.indexOf(combat.swingId+':')===0){anyHit=true;break;}}
-  if(anyHit){
-   var extra=f5BatExtraTarget(face);
-   if(extra){combat.f5ArcUsed=true;combat.hitReg[nr52HitKey(extra)]=true;combatApplyHit(extra,F5W.bat.arcDmg);}
-  }
- }
+function combatResolveContact(){var sw=combat.nr130Swing;if(!sw||sw.hit||!combat.hitReg||combat.phase!=='contact'||!nr130FightAllowed()||S.weapon!==sw.weapon)return;sw.hit=true;
+ var h=sw.target;if(!h||!combatValid(h,sw.range)||h.o.kdT>0||h.o.protectT>0)return;var a=Math.abs(nr130Angle(Math.atan2(h.o.x-footMode.x,h.o.z-footMode.z),combatFaceAng()));if(a>1.05&&Math.hypot(h.o.x-footMode.x,h.o.z-footMode.z)>18)return;
+ combat.hitReg[nr52HitKey(h)]=true;combatApplyHit(h);
+ if(combat.phase==='contact'&&sw.weapon==='bat'&&combat.hitReg&&!combat.f5ArcUsed){var e=f5BatExtraTarget(combatFaceAng());if(e&&combatValid(e,sw.range)){combat.f5ArcUsed=true;combat.hitReg[nr52HitKey(e)]=true;combatApplyHit(e,F5W.bat.arcDmg);}}
 }
-function combatPressAttack(){
- if(!daleInputAllowed()||!footMode||nr127Air()||NR43.climb)return;
- if(pReact.staggerT>0||pReact.kdT>0)return; /* F2: you can't swing while staggered or downed */
- if(combat.blockStunT>0||combat.dodgeT>0)return; /* F3: blockstun holds your arms; a dodge step can't be swung out of */
- if(combat.f5Grab||combat.f5GrabRecoverT>0)return; /* F5: a grab (or its whiff recovery) owns the arms */
- if(combat.f5Charge)return; /* F5: already charging — extra presses (key auto-repeat) change nothing; the RELEASE fires the swing */
- /* F5 GROUND FOLLOW-UP: a press beside a downed hostile whose down has
-    not yet reached get-up protection lands the one follow-up instead of
-    a swing (exactly one per down — f5GroundTarget enforces the flag) */
- if(combat.phase==='idle'){var gt=f5GroundTarget();if(gt){f5GroundHit(gt);return;}}
- /* F3: while BLOCKING the press is still honoured — it exits block
-    straight into the swing (blocking is derived from the swing state,
-    so starting the swing drops the block by itself). */
- /* MOBILE TARGET SWITCH (as shipped): an attack press re-runs the
-    facing-arc acquisition — if a DIFFERENT hostile is now the closest in
-    the arc, the lock (and the step-in) re-aims to them. Between presses
-    the lock persists. Desktop gets the same re-aim free; Q is its
-    deliberate switch. */
- var acq=combatAcquire(true); /* S2: a press toward a non-hostile makes them the target */
- if(combat.phase==='idle'){
-  var held= combat.chainT>0&&combatValid(combat.target,COMBAT.stepInMax)&&!combat.target.s2;
-  if(!held)combat.target=acq||(combatValid(combat.target,90)&&!combat.target.s2?combat.target:null);
- }
- if(combat.phase==='idle'){
-  // NR22: immediate strike on press; holding the button does not delay the swing.
-  combatStartSwing();
- }
- else if(!combat.buffered){combat.buffered=true;combat.bufferT=COMBAT.bufferWindow;}
+function combatPressAttack(){if(!nr130FightAllowed()||combat.f5Charge)return false;
+ if(combat.phase==='idle'&&combat.hitStopT<=0){var gt=f5GroundTarget();if(gt){f5GroundHit(gt);return true;}return combatStartSwing();}
+ if(combat.phase==='contact'||combat.phase==='recovery'||combat.phase==='startup'&&combat.t>=combat.phaseT*.5){combat.buffered=true;combat.bufferT=.34;return true;}
+ return false;
 }
 function updateCombatF1(dt){
- if(!S||!S.playing)return;
- if(!footMode){ /* entered a vehicle (or never got out): queue/held cleared, lock + ring dropped */
-  if(combat.buffered||combat.heldAtk||combat.phase!=='idle'||combat.blockHeld||combat.blocking||combat.dodgeT>0||combat.f5Charge||combat.f5Grab||combat.hitStopT>0)combatClearInputs();
-  combat.target=null;if(targetRing)targetRing.visible=false;
-  document.body.classList.remove('f3fight');document.body.classList.remove('f5grab'); /* F5: the Grab button leaves with the fight cluster */
-  pReact.staggerT=0;pReact.kdT=0;pReact.protectT=0;if(player.fig)player.fig.rotation.z=0; /* F2: reactions are an on-foot state */
-  return;
- }
- /* --- F3: contextual combat buttons (Dodge joins only while on foot
-    with hostiles live — the user's contextual-controls rule) ---
-    v30.9 SUPERSESSION: that rule no longer gates ATTACK or BLOCK —
-    both are always visible on foot via body.onfoot in the CSS (the
-    user found himself on foot with no attack button outside a formal
-    fight, because Attack's visibility was the .ready toggle in
-    updateCombat: !!rival || fighters.length). body.f3fight now
-    drives Dodge (and the Block highlight path) only. --- */
- document.body.classList.toggle('f3fight',combatHasHostiles());
- document.body.classList.toggle('f5grab',!!f5GrappleTarget()); /* F5: Grab shows only while a grapple is actually on (contextual-controls rule) */
- /* --- soft-target maintenance: stable until out of range, obstructed or downed --- */
+ if(!S||!S.playing)return;dt=clamp(Number.isFinite(dt)?dt:0,0,.08);
+ if(!footMode){if(combat.phase!=='idle'||combat.nr130Swing||combat.buffered||combat.blockHeld||combat.dodgeT>0||combat.f5Grab)combatClearInputs();combat.nr130Swing=null;combat.target=null;if(targetRing)targetRing.visible=false;document.body.classList.remove('f3fight','f5grab');pReact.staggerT=pReact.kdT=pReact.protectT=0;if(player.fig)player.fig.rotation.z=0;return;}
+ if(!daleInputAllowed()||document.hidden||S.hp<=0){combatClearInputs();combat.nr130Swing=null;return;}
+ document.body.classList.toggle('f3fight',combatHasHostiles());document.body.classList.toggle('f5grab',!!f5GrappleTarget());
  if(combat.target&&!combatValid(combat.target,COMBAT.lockRange))combat.target=null;
- if(!combat.target)combat.target=combatAcquire();
- /* --- target ground ring (restrained gold ring, HUD language) --- */
- if(!targetRing){
-  targetRing=new THREE.Mesh(new THREE.RingGeometry(12.5,15.5,28),new THREE.MeshBasicMaterial({color:0xe8b33a,transparent:true,opacity:.8,side:THREE.DoubleSide,depthWrite:false}));
-  targetRing.rotation.x=-Math.PI/2;scene.add(targetRing);
- }
- if(combat.target){targetRing.visible=true;targetRing.position.set(combat.target.o.x,1.2,combat.target.o.z);var rp=1+Math.sin(gameT*5)*.05;targetRing.scale.set(rp,1,rp);
-  /* F5: while a COUNTER is ready the ring flashes in the same gold
-     language (faster pulse, brighter gold); otherwise the shipped ring */
-  if(combat.counterT>0){targetRing.material.color.setHex(0xffd76a);targetRing.material.opacity=.65+Math.sin(gameT*16)*.35;}
-  else{targetRing.material.color.setHex(0xe8b33a);targetRing.material.opacity=.8;}}
- else targetRing.visible=false;
- /* --- F2 hit-pause: while hitStopT runs, the two combatants freeze
-    (attack state machine, buffer and reaction timers hold); the rest of
-    the world keeps moving. --- */
- if(combat.hitStopT>0){combat.hitStopT-=dt;}
- else{
-  /* --- F3: defence + stamina timers (player side; enemies tick theirs
-     inside combatTickReact). Blocking is DERIVED: held input + swing
-     machine idle + not downed + not mid-dodge. The dodge step moves the
-     player through the same collision-checked slide as knockback, so a
-     dodge can never pass through a wall or another character. --- */
-  combat.blocking=!nr127Air()&&!NR43.climb&&combat.blockHeld&&combat.phase==='idle'&&!combat.f5Charge&&pReact.kdT<=0&&pReact.staggerT<=0&&combat.dodgeT<=0&&!combat.f5Grab; /* F5: no blocking mid-charge (a charge is a committed wind-up, not a guard) */
-  if(player.fig)player.fig.userData.blk=combat.blocking; /* block pose hook for animateFigure (presentation only) */
-  /* F5: block AGE (the parry clock), the counter window, the combo timer
-     and the grapple timers all tick here, beside the shipped timers */
-  if(combat.blocking)combat.blockAge+=dt;else combat.blockAge=0;
-  if(combat.counterT>0)combat.counterT-=dt;
-  if(combat.comboT>0){combat.comboT-=dt;if(combat.comboT<=0)f5ComboReset();}
-  if(combat.f5GrappleCdT>0)combat.f5GrappleCdT-=dt;
-  if(combat.f5GrabRecoverT>0)combat.f5GrabRecoverT-=dt;
-  if(combat.blockStunT>0)combat.blockStunT-=dt;
-  if(combat.dodgeCdT>0)combat.dodgeCdT-=dt;
-  if(combat.iT>0)combat.iT-=dt;
-  if(combat.dodgeT>0){
-   combatKnockSlidePlayer(Math.atan2(combat.dodgeDir.x,combat.dodgeDir.z),COMBAT.dodgeDist*nr71DodgeFraction(combat.dodgeT,dt,COMBAT.dodgeTime));
-   combat.dodgeT=Math.max(0,combat.dodgeT-dt);
-  }
-  combat.stamIdleT+=dt;
-  if(combat.stamIdleT>COMBAT.stamRegenDelay&&combat.stam<COMBAT.stamMax)
-   combat.stam=Math.min(COMBAT.stamMax,combat.stam+COMBAT.stamRegen*dt*(combat.blockHeld?COMBAT.blockRegenFrac:1));
-  /* --- F2: player reaction timers (the enemy mirror lives in combatTickReact) --- */
-  if(pReact.kdT>0){pReact.kdT-=dt;if(player.fig)player.fig.rotation.z=Math.PI/2;
-   if(pReact.kdT<=0){pReact.kdT=0;pReact.protectT=COMBAT.kdProtect;if(player.fig)player.fig.rotation.z=0;}}
-  else{
-   if(pReact.protectT>0)pReact.protectT-=dt;
-   if(pReact.stunImmuneT>0)pReact.stunImmuneT-=dt;
-   if(pReact.staggerT>0){pReact.staggerT-=dt;pReact.stagGapT=0;}
-   else{pReact.stagGapT+=dt;if(pReact.stagGapT>COMBAT.stunGap)pReact.stunN=0;}
-  }
-  /* --- F5: charge / grab / enemy ground-follow-up ticks --- */
-  if(combat.f5Charge){
-   if(pReact.staggerT>0||pReact.kdT>0)combat.f5Charge=null; /* a reaction owns the body — the charge dies with it */
-   else{
-    combat.f5Charge.t+=dt;
-    if(!combat.heldAtk){ /* RELEASE: >=0.45s held is the HEAVY; a shorter hold is the normal chain hit, started by the shipped starter */
-     var heavyRel=nr52ChargeTime(combat.f5Charge,performance.now())>=F5.chargeTime;combat.f5Charge=null;
-     if(heavyRel)f5StartHeavy();else combatStartSwing();
-    }
-   }
-  }
-  if(combat.f5Grab&&(pReact.staggerT>0||pReact.kdT>0||!daleInputAllowed())){combat.f5Grab=null;combat.f5GrabRecoverT=F5.grappleWhiffRecover;}
-   if(combat.f5Grab){
-   combat.f5Grab.t-=dt;
-   if(combat.f5Grab.t<=0){var gb=combat.f5Grab;combat.f5Grab=null;f5GrappleResolve(gb.o);}
-  }
-  f5EnemyGroundTick(); /* F5: enemies may ground-hit a downed player — once per enemy per down, gated by the same flag */
-  /* --- punch state machine: startup -> contact -> recovery, dt-based --- */
-  if(combat.buffered&&combat.phase==='idle'){combat.bufferT-=dt;if(combat.bufferT<0)combat.buffered=false;}
-  /* F2 note: the buffer is NOT timed out mid-swing. F1's flat .5s expiry
-     is shorter than a bat swing (.96s), which would make the bat's chain
-     impossible from an early press; a queued press is the follow-up for
-     the swing it was pressed in, and is consumed (or cleared by an
-     interrupt / input clear) at that swing's end. */
-  if(combat.phase==='idle'&&combat.chainT>0){combat.chainT-=dt;if(combat.chainT<=0){combat.chainT=0;combat.chainIdx=0;}}
-  if(combat.phase!=='idle'){
-   combat.t+=dt;
-   if(combat.phase==='contact')combatResolveContact();
-   if(combat.phase==='idle'||!footMode)return;
-   if(combat.t>=combat.phaseT){
-    var w=WEAPONS[S.weapon],prof=combat.curHit||COMBAT.chain[S.weapon][0];
-    if(combat.phase==='startup'){combat.phase='contact';combat.t=Math.max(0,combat.t-combat.phaseT);combat.phaseT=w.cd*prof.ph[1]*(combat.phaseMul||1);combatResolveContact();}
-    else if(combat.phase==='contact'){combat.phase='recovery';combat.t=Math.max(0,combat.t-combat.phaseT);combat.phaseT=combat.f5Heavy?(F5.heavyRecovery*F5W[S.weapon].recovery*(combat.phaseMul||1)):(w.cd*prof.ph[2]*(combat.phaseMul||1)*F5W[S.weapon].recovery);} /* F5: heavy recovery is its own 0.35s; normal recovery takes the weapon multiplier (x1 shipped for fists/knuckles) */
-    else{combat.phase='idle';combat.t=0;combat.hitReg=null;
-     if(combat.f5Heavy){ /* F5: a charged heavy does NOT advance the chain and resets its position to 0 (the COMBO COUNTER is a separate count and is untouched) */
-      combat.f5Heavy=false;combat.chainIdx=0;combat.chainT=0;
-      if(combat.buffered){combat.buffered=false;if(!combatStartSwing()){combat.chainIdx=0;combat.chainT=0;}}
-     }else{
-     combat.chainIdx=combat.curIdx<2?combat.curIdx+1:0; /* the chain PENDS on the next hit from here; chainWindow decides whether it survives the pause */
-     if(combat.buffered){combat.buffered=false;
-      if(!combatStartSwing()){combat.chainIdx=combat.curIdx;combat.chainT=COMBAT.chainWindow;}}
-     else combat.chainT=COMBAT.chainWindow;}}
-   }
-  }
- }
+ if(!combat.target&&combat.phase==='idle')combat.target=combatAcquire();
+ if(!targetRing){targetRing=new THREE.Mesh(new THREE.RingGeometry(12.5,15.5,28),new THREE.MeshBasicMaterial({color:0xe8b33a,transparent:true,opacity:.8,side:THREE.DoubleSide,depthWrite:false}));targetRing.rotation.x=-Math.PI/2;scene.add(targetRing);}
+ targetRing.visible=!!combat.target;if(combat.target){targetRing.position.set(combat.target.o.x,1.2,combat.target.o.z);var scale=1+Math.sin(gameT*5)*.035;targetRing.scale.set(scale,1,scale);targetRing.material.color.setHex(combat.counterT>0?0xffd76a:0xe8b33a);targetRing.material.opacity=.8;}
+ if(combat.hitStopT>0){combat.hitStopT=Math.max(0,combat.hitStopT-dt);return;}
+ ['counterT','comboT','f5GrappleCdT','f5GrabRecoverT','blockStunT','dodgeCdT','iT'].forEach(function(k){combat[k]=Math.max(0,(combat[k]||0)-dt);});if(combat.comboT<=0&&combat.comboCount)f5ComboReset();
+ if(pReact.kdT>0){pReact.kdT=Math.max(0,pReact.kdT-dt);if(player.fig)player.fig.rotation.z=pReact.kdT>0?Math.PI/2:0;if(pReact.kdT===0)pReact.protectT=COMBAT.kdProtect;}
+ else{pReact.protectT=Math.max(0,pReact.protectT-dt);pReact.stunImmuneT=Math.max(0,pReact.stunImmuneT-dt);if(pReact.staggerT>0){pReact.staggerT=Math.max(0,pReact.staggerT-dt);pReact.stagGapT=0;}else{pReact.stagGapT+=dt;if(pReact.stagGapT>COMBAT.stunGap)pReact.stunN=0;}}
+ var incap=pReact.kdT>0||pReact.staggerT>0;
+ if(incap||nr127Air()||NR43.climb){if(combat.phase!=='idle'||combat.nr130Swing)nr130CancelSwing();combat.f5Charge=null;combat.f5Grab=null;combat.dodgeT=0;}
+ if(combat.dodgeT>0){combatKnockSlidePlayer(Math.atan2(combat.dodgeDir.x,combat.dodgeDir.z),COMBAT.dodgeDist*nr71DodgeFraction(combat.dodgeT,dt,COMBAT.dodgeTime));combat.dodgeT=Math.max(0,combat.dodgeT-dt);if(player.fig){player.fig.position.x=footMode.x;player.fig.position.z=footMode.z;}}
+ combat.blocking=!!(combat.blockHeld&&!incap&&!nr127Air()&&!NR43.climb&&combat.phase==='idle'&&!combat.f5Grab&&!combat.f5Charge&&!combat.dodgeT&&!(typeof V2F!=='undefined'&&(V2F.hold||V2F.fin)));
+ combat.blockAge=combat.blocking?combat.blockAge+dt:0;if(player.fig)player.fig.userData.blk=combat.blocking;
+ combat.stamIdleT+=dt;if(combat.stamIdleT>COMBAT.stamRegenDelay)combat.stam=Math.min(COMBAT.stamMax,combat.stam+COMBAT.stamRegen*dt*(combat.blockHeld?COMBAT.blockRegenFrac:1));
+ if(combat.f5Charge){combat.f5Charge.t+=dt;if(!combat.heldAtk){var heavy=nr52ChargeTime(combat.f5Charge,performance.now())>=F5.chargeTime;combat.f5Charge=null;if(heavy)f5StartHeavy();else combatStartSwing();}}
+ if(combat.f5Grab){combat.f5Grab.t-=dt;if(combat.f5Grab.t<=0){var g=combat.f5Grab;combat.f5Grab=null;f5GrappleResolve(g.o);}}
+ f5EnemyGroundTick();
+ if(combat.phase==='idle'){combat.nr130Swing=null;combat.chainT=Math.max(0,combat.chainT-dt);if(combat.chainT===0)combat.chainIdx=0;combat.buffered=false;return;}
+ var sw=combat.nr130Swing;if(!sw||S.weapon!==sw.weapon||incap||nr127Air()||NR43.climb){nr130CancelSwing();return;}
+ if(combat.buffered){combat.bufferT=Math.max(0,combat.bufferT-dt);if(combat.bufferT===0)combat.buffered=false;}
+ combat.t+=dt;
+ if(combat.phase==='startup'&&combat.t>=combat.phaseT){combat.t-=combat.phaseT;combat.phase='contact';combat.phaseT=sw.contact;combatResolveContact();if(combat.phase!=='contact'||!footMode)return;}
+ if(combat.phase==='contact'&&combat.t>=combat.phaseT){combat.t-=combat.phaseT;combat.phase='recovery';combat.phaseT=sw.recovery;}
+ if(combat.phase==='recovery'&&combat.t>=combat.phaseT){var queued=combat.buffered,next=sw.heavy?0:(combat.curIdx+1)%3;combat.phase='idle';combat.t=0;combat.hitReg=null;combat.nr130Swing=null;combat.f5Heavy=false;combat.chainIdx=next;combat.chainT=COMBAT.chainWindow;combat.buffered=false;if(queued)combatStartSwing();}
 }
 /* ================= F4 — ENEMY GROUP AI =================
    One explicit state machine per combatant (o.aiState), driven from
@@ -8416,116 +8272,38 @@ function combatAICircle(o,dt,face,d,arch){
  if(o.nr19OrbitBlocked>.32){o.aiCircleDir*=-1;o.nr19OrbitBlocked=0;}else if(Math.random()<dt*.25)o.aiCircleDir*=-1; /* occasional direction flip keeps it human */
 }
 function combatBrain(o,dt,tx,tz,arch,land){
- if(!o.aiInit)combatAIInit(o,arch);
- arch=o.aiArch;
- var nr52X=o.x,nr52Z=o.z;
- var A=COMBAT,d=dist2(o.x,o.z,tx,tz),face=Math.atan2(tx-o.x,tz-o.z);
- o.aiSpeedNow=0;
- /* --- defend reaction (its timer runs in any live state) --- */
- if(o.aiDefendT>0){o.aiDefendT-=dt;
-  if(o.aiDefendT<=0&&o.aiState!=='retreat'&&o.aiState!=='regroup'){
-   if(Math.random()<A.aiDefend[arch]){
-    if(Math.random()<.3){ /* dodge: a quick step off the line, same slide */
-     combatAIMove(o,face+Math.PI+(Math.random()<.5?1.15:-1.15),A.aiDodgeStep);
-    } else { /* block: enter the defend state; any wind-up is abandoned */
-     o.aiState='defend';o.aiBlockT=A.aiBlockHold;o.blocking=true;
-     if(o.mesh)o.mesh.userData.teleT=0;
-    }
-   }
-  }
+ if(!o.aiInit)combatAIInit(o,arch);arch=o.aiArch;dt=clamp(Number.isFinite(dt)?dt:0,0,.08);var A=COMBAT,ox=o.x,oz=o.z,d=Math.hypot(tx-ox,tz-oz),face=Math.atan2(tx-ox,tz-oz),speed=A.aiSpeed[arch]||85;
+ o.aiSpeedNow=0;if(o.down||o.hp<=0||!o.mesh||o.mesh.visible===false||!Number.isFinite(d))return;
+ o.atkT=Math.max(0,(o.atkT||0)-dt);o.aiT=Math.max(0,(o.aiT||0)-dt);
+ function state(k,t){o.aiState=k;o.aiT=t||0;o.blocking=k==='defend';if(k!=='prepare')o.mesh.userData.teleT=0;}
+ function move(a,len){if(len<=0)return;var side=o.aiCircleDir||1,options=[0,side*.6,-side*.6,side*1.2,-side*1.2];for(var i=0;i<options.length;i++){var b=a+options[i],x=o.x,z=o.z;combatAIMove(o,b,len);if(Math.hypot(o.x-x,o.z-z)>.04){if(i)o.aiCircleDir=Math.sign(options[i]);break;}}}
+ if(!footMode||!daleInputAllowed()||S.hp<=0){o.aiToken=false;state('approach');if(!footMode&&d>45)move(face,Math.min(speed*dt,d-45));o.aiSpeedNow=Math.hypot(o.x-ox,o.z-oz)/Math.max(dt,.001);return;}
+ if(o.aiDefendT>0){o.aiDefendT-=dt;if(o.aiDefendT<=0&&o.aiState!=='attack'&&o.aiState!=='recover'&&Math.random()<A.aiDefend[arch]){state('defend',.35);}}
+ if(o.aiState==='defend'){if(o.aiT<=0)state('circle');return;}
+ if(o.aiState==='prepare'){
+  if(!o.aiToken||d>55||!combatLOS(o.x,o.z,tx,tz)){state('recover',.25);o.aiToken=false;return;}
+  o.mesh.userData.teleT=clamp(1-o.aiT/Math.max(.01,o.aiTeleDur),0,1);
+  if(o.aiT<=0&&gameT-combatAI.lastStrikeT>=A.aiStrikeGap){state('attack',.12);o.swingN=(o.swingN||0)+1;var heavy=o.swingN%A.enemyHeavyEvery===0;combatSpendStamE(o,heavy?A.stamSwing[2]:A.stamSwing[0]);o.mesh.userData.atkT=heavy?.42:.30;combatAI.lastStrikeT=gameT;if(d<=43&&combatLOS(o.x,o.z,tx,tz)&&!nr127Air())land(heavy);}
+  return;
  }
- /* --- retreat triggers --- */
- if(o.aiState!=='retreat'&&o.aiState!=='regroup'){
-  var lowHp=o.hp<=(o.maxHp||100)*A.aiRetreatHp;
-  if((lowHp&&!o.aiHpRetreated)||o.stam<=A.aiRetreatStam){
-   if(lowHp)o.aiHpRetreated=true;
-   o.aiState='retreat';o.blocking=false;o.aiBlockT=0;o.aiDefendT=0;
-   if(o.aiToken){o.aiToken=false;combatAI.freeAt=gameT+A.aiTokenBeat;}
-   if(o.mesh)o.mesh.userData.teleT=0;
-  }
- }
- switch(o.aiState){
- case 'retreat':
-  if(d<A.aiRetreatDist){combatAIMove(o,face+Math.PI,A.aiSpeed[arch]*dt);o.aiSpeedNow=A.aiSpeed[arch];}
-  else o.aiState='regroup';
-  break;
- case 'regroup':
-  if(o.stam>=A.aiRegroupStam)o.aiState='circle';
-  break;
- case 'defend':
-  o.aiBlockT-=dt;
-  if(o.aiBlockT<=0){o.blocking=false;o.aiState='circle';}
-  break;
- case 'prepare':
-  o.aiT-=dt;
-  if(o.mesh)o.mesh.userData.teleT=o.aiTeleDur>0?1-Math.max(0,o.aiT)/o.aiTeleDur:1;
-  if(o.aiT<=0){
-   if(gameT-combatAI.lastStrikeT<A.aiStrikeGap){o.aiT=.04;break;} /* stagger gate: hold the wind-up a beat — never two strikes at once */
-   /* ATTACK: the swing resolves at its contact moment through the
-      caller's combatPlayerHit path (land), gated by the same range +
-      LOS rules the player faces — otherwise a clean whiff. */
-   o.aiState='attack';o.aiT=.12;
-   if(o.mesh)o.mesh.userData.teleT=0;
-   o.swingN=(o.swingN||0)+1;var heavy=o.swingN%A.enemyHeavyEvery===0;
-   combatSpendStamE(o,heavy?A.stamSwing[2]:A.stamSwing[0]);
-   if(o.mesh)o.mesh.userData.atkT=heavy?.45:.32;
-   combatAI.lastStrikeT=gameT;
-   if(d<=A.hitRange+8&&combatLOS(o.x,o.z,tx,tz))land(heavy);
-  }
-  break;
- case 'attack':
-  o.aiT-=dt;if(o.aiT<=0){o.aiState='recover';o.aiT=A.aiRecoverT;}
-  break;
- case 'recover':
-  o.aiT-=dt;
-  if(o.aiT<=0){o.atkT=A.aiCd[arch]*o.aiJit*(combatLowStamE(o)?A.lowStamSlow:1);o.aiState=o.aiToken?'approach':'circle';}
-  break;
- default: /* approach / circle */
-  if(o.atkT>0)o.atkT-=dt;
-  if(o.aiToken&&o.atkT<=0){
-   if(o.stam<A.stamSwing[0]){ /* stamina-locked: hand the token on and go breathe */
-    o.aiToken=false;combatAI.freeAt=gameT+A.aiTokenBeat;o.aiState='regroup';break;
-   }
-   if(d<=A.aiRange&&combatLOS(o.x,o.z,tx,tz)){o.aiState='prepare';o.aiTeleDur=A.aiTelegraph[arch]*o.aiJit;o.aiT=o.aiTeleDur;break;}
-   o.aiState='approach';
-   var before=d;
-   combatAIMove(o,face,Math.min(A.aiSpeed[arch]*dt,Math.max(0,d-30)));
-   o.aiSpeedNow=A.aiSpeed[arch];
-   if(dist2(o.x,o.z,tx,tz)>=before-.01){var nx120=o.x,nz120=o.z;combatAIMove(o,face+o.aiCircleDir*1.0,A.aiSpeed[arch]*dt*.8);o.nr120Blocked=Math.hypot(o.x-nx120,o.z-nz120)<.04?(o.nr120Blocked||0)+dt:0;if(o.nr120Blocked>.38){o.aiCircleDir*=-1;o.nr120Blocked=0;}}else o.nr120Blocked=0; /* wall-hug sidestep */
-  }
-  else {o.aiState='circle';combatAICircle(o,dt,face,d,arch);} /* no token, or cooling down with one: circle, never strike */
- }
- o.aiSpeedNow=dt>0?Math.hypot(o.x-nr52X,o.z-nr52Z)/dt:0;
+ if(o.aiState==='attack'){if(o.aiT<=0){state('recover',.40);o.aiToken=false;}return;}
+ if(o.aiState==='recover'){if(o.aiT<=0){o.atkT=(A.aiCd[arch]||.6)*(o.aiJit||1);state('circle');}return;}
+ if(o.aiState!=='retreat'&&o.aiState!=='regroup'&&(o.stam<A.stamSwing[0]||(!o.aiHpRetreated&&o.hp<=(o.maxHp||100)*A.aiRetreatHp))){if(o.hp<=(o.maxHp||100)*A.aiRetreatHp)o.aiHpRetreated=true;state('retreat',.55);o.aiToken=false;}
+ if(o.aiState==='retreat'){if(o.aiT>0&&d<95)move(face+Math.PI,speed*dt*.65);else state('regroup',.25);}
+ else if(o.aiState==='regroup'){if(o.aiT<=0&&o.stam>=A.aiRegroupStam)state('circle');}
+ else if(o.aiToken&&o.atkT<=0){if(d<=37&&combatLOS(o.x,o.z,tx,tz)){o.aiTeleDur=Math.max(.28,(A.aiTelegraph[arch]||.55)*(o.aiJit||1));state('prepare',o.aiTeleDur);}else{state('approach');move(face,Math.min(speed*dt,Math.max(0,d-30)));}}
+ else {state('circle');var radius=A.aiCircleR,rad=d>radius+10?1:d<radius-10?-1:0,tan=face+(o.aiCircleDir||1)*Math.PI/2,a=Math.atan2(Math.sin(tan)*.7+Math.sin(face)*rad,Math.cos(tan)*.7+Math.cos(face)*rad);move(a,speed*dt*.48);}
+ o.aiSpeedNow=Math.hypot(o.x-ox,o.z-oz)/Math.max(dt,.001);
 }
-function combatAITokens(){
- /* Group fights: preserve the single engagement token, but rotate it after
-    each attack or a stalled approach. Incapacitated/hidden actors cannot
-    monopolise the turn. Smaller fights keep their original cadence. */
- var list=[],i,o;
- if(rival&&!rival.down&&rival.hp>0)list.push(rival);
- if(typeof fighters!=='undefined')fighters.forEach(function(f){if(!f.down&&f.hp>0)list.push(f);});
- var group=list.length>=3,held=0;
- function eligible(e){return !!(e.aiInit&&e.mesh&&e.mesh.parent&&e.mesh.visible!==false&&!(e.kdT>0)&&!(e.staggerT>0)&&!(e.blockStunT>0)&&!e.f5Slide&&!(e.v2DazeT>0)&&e.aiState!=='retreat'&&e.aiState!=='regroup'&&e.aiState!=='prepare'&&e.aiState!=='attack'&&e.aiState!=='defend'&&e.aiState!=='recover');}
- function release(e){e.aiToken=false;e.nr122TurnAt=undefined;combatAI.freeAt=Math.max(combatAI.freeAt,gameT+COMBAT.aiTokenBeat);}
- for(i=0;i<list.length;i++){o=list[i];if(!o.aiToken){o.nr122TurnAt=undefined;continue;}
-  if(o.nr122TurnAt===undefined)o.nr122TurnAt=gameT;
-  var stalled=group&&gameT-o.nr122TurnAt>3.2&&o.aiState!=='prepare'&&o.aiState!=='attack';
-  var unavailable=group&&(!o.mesh||!o.mesh.parent||o.mesh.visible===false||o.kdT>0||o.staggerT>0||o.blockStunT>0||o.f5Slide||o.v2DazeT>0);
-  if(o.aiState==='retreat'||o.aiState==='regroup'||(group&&o.aiState==='recover')||stalled||unavailable){if(unavailable)nr120Interrupt(o);release(o);}
-  if(o.aiToken)held++;
- }
- if(combatAI.prevHeld!==undefined&&held<combatAI.prevHeld&&combatAI.freeAt<gameT)combatAI.freeAt=gameT+COMBAT.aiTokenBeat;
- combatAI.prevHeld=held;
- if(held<COMBAT.aiTokens&&gameT>=combatAI.freeAt){
-  var best=null,bd=Infinity;
-  for(i=0;i<list.length;i++){o=list[i];if(o.aiToken)continue;
-   if(group){if(!eligible(o))continue;}else if(!o.aiInit||o.aiState==='retreat'||o.aiState==='regroup'||o.aiState==='prepare'||o.aiState==='attack'||o.aiState==='defend')continue;
-   var dd=dist2(o.x,o.z,player.x,player.z);
-   if(group){if(!combatLOS(o.x,o.z,player.x,player.z))dd+=10000;var wait=o.nr122LastTurn===undefined?30:Math.max(0,Math.min(30,gameT-o.nr122LastTurn));dd-=wait*12;}
-   if(dd<bd){bd=dd;best=o;}
-  }
-  if(best){best.aiToken=true;best.nr122TurnAt=gameT;best.nr122LastTurn=gameT;combatAI.prevHeld=held+1;}
- }
+function combatAITokens(){var list=combatHostiles().map(function(h){return h.o;}),held=0;
+ function live(o){return !!(o.aiInit&&o.mesh&&o.mesh.parent&&o.mesh.visible!==false&&o.hp>0&&!o.down&&!(o.kdT>0)&&!(o.staggerT>0)&&!(o.blockStunT>0)&&!o.f5Slide&&!(o.v2DazeT>0));}
+ function release(o){o.aiToken=false;o.nr130TurnAt=undefined;combatAI.freeAt=Math.max(combatAI.freeAt||0,gameT+COMBAT.aiTokenBeat);}
+ for(var i=0;i<list.length;i++){var o=list[i];if(!o.aiToken)continue;var t=gameT-(o.nr130TurnAt===undefined?gameT:o.nr130TurnAt);if(o.nr130TurnAt===undefined)o.nr130TurnAt=gameT;
+  if(!footMode||!live(o)||['retreat','regroup','recover','defend'].includes(o.aiState)||t>2.8&&o.aiState!=='prepare'&&o.aiState!=='attack'){release(o);if(!live(o))nr120Interrupt(o);}else held++;}
+ if((combatAI.prevHeld||0)>held)combatAI.freeAt=Math.max(combatAI.freeAt||0,gameT+COMBAT.aiTokenBeat);combatAI.prevHeld=held;
+ if(!footMode||!daleInputAllowed()||S.hp<=0||held>=1||gameT<(combatAI.freeAt||0))return;
+ var best=null,score=Infinity;for(var j=0;j<list.length;j++){var q=list[j];if(q.aiToken||!live(q)||q.atkT>0||['prepare','attack','recover','retreat','regroup','defend'].includes(q.aiState))continue;var d=Math.hypot(q.x-player.x,q.z-player.z);if(!Number.isFinite(d)||d>280)continue;var wait=q.nr130LastTurn===undefined?25:Math.min(25,Math.max(0,gameT-q.nr130LastTurn)),cost=d-wait*16+(combatLOS(q.x,q.z,player.x,player.z)?0:250);if(cost<score){score=cost;best=q;}}
+ if(best){best.aiToken=true;best.nr130TurnAt=gameT;best.nr130LastTurn=gameT;combatAI.prevHeld=1;}
 }
 /* MATES under the same token discipline: at most two mate strikes land
    on one target inside aiMateWindow — extra mates hold off, exactly
@@ -8732,29 +8510,7 @@ function f5HitScale(){
  return (crit?F5.playerCrit:1)*(1+f5ComboScale(S.weapon,combat.comboCount));
 }
 /* ---- charged heavy ---- */
-function f5StartHeavy(){
- var w=WEAPONS[S.weapon];
- var h=combat.target;
- if(!h||!combatValid(h,COMBAT.lockRange)){h=combatAcquire(true);combat.target=h;}
- if(!h)return false;
- var d=dist2(player.x,player.z,h.o.x,h.o.z);
- if(d>COMBAT.stepInMax){toast('Too far — get close to swing');return false;}
- combatFaceTarget(h);
- if(h.o.aiInit)combatAIDefendCue(h.o); /* the enemy's defend cue fires at the swing, as shipped — the charge itself is not the cue */
- if(d>COMBAT.hitRange-14&&d>=COMBAT.stepInMin)combatStepIn(h);
- combat.swingId++;
- combat.curIdx=combat.chainIdx; /* the heavy REPLACES this chain hit (and resets the position to 0 at swing end) */
- combat.curHit=COMBAT.chain[S.weapon][combat.curIdx];
- combat.f5Heavy=true;
- combatSpendStam(F5.heavyStam); /* 16 on release */
- combat.phaseMul=combatLowStam()?COMBAT.lowStamSlow:1;
- combat.phase='startup';combat.t=0;
- combat.phaseT=F5.heavyStartup*F5W[S.weapon].startup*combat.phaseMul; /* weapon startup rows multiply through the heavy too */
- combat.hitReg={};combat.f5ArcUsed=false;
- S.atkCd=w.cd;
- if(player.fig)player.fig.userData.atkT=.42;
- return true;
-}
+function f5StartHeavy(){return nr130BeginSwing(true);}
 /* ---- bat wide arc ---- */
 function f5BatExtraTarget(face){
  var mod=F5W.bat,best=null,bd=1e9;
@@ -10909,7 +10665,11 @@ function nr44Escape(p,cars,step){var best=null;for(var r=4;r<=40&&!best;r+=4){fo
 /* NR890: shared short-step character navigation for companions, security and foot officers. */
 function nr890Bound(x,z){return Number.isFinite(x)&&Number.isFinite(z)&&x>=-9480&&x<=8480&&z>=-6480&&z<=15480;}
 function nr890WalkClear(x,z,tx,tz){if(!nr890Bound(tx,tz))return false;var d=Math.hypot(tx-x,tz-z),n=Math.max(1,Math.ceil(d/3)),inside=footBlocked(x,z);for(var i=1;i<=n;i++){var px=x+(tx-x)*i/n,pz=z+(tz-z)*i/n,b=footBlocked(px,pz);if(b&&!inside)return false;if(!b)inside=false;if(nr43WalkBlock(px,pz,x,z))return false;}return true;}
-function nr890Walk(o,tx,tz,pace,dt,stop){var x=o.x,z=o.z,dx=tx-x,dz=tz-z,d=Math.hypot(dx,dz),step=Math.min(Math.max(0,d-stop),pace*clamp(dt,0,.08));if(!Number.isFinite(step)||step<=.001)return 0;var a=Math.atan2(dx,dz),side=o.nr890Side||1,angles=[0,side*.65,side*1.2,-side*.65,-side*1.2,side*1.57,-side*1.57,side*2.1,-side*2.1],best=null,score=-Infinity;for(var i=0;i<angles.length;i++){var k=angles[i],fx=Math.sin(a+k),fz=Math.cos(a+k),nx=x+fx*step,nz=z+fz*step;if(!nr890WalkClear(x,z,nx,nz))continue;var probe=Math.max(step,Math.min(12,d));var sc=Math.cos(k)+(k&&Math.sign(k)===side?.12:0)+(nr890WalkClear(x,z,x+fx*probe,z+fz*probe)?.45:0);if(sc>score){best={x:nx,z:nz,k:k};score=sc;}if(i===0&&sc>1.4)break;}if(!best)return 0;o.x=best.x;o.z=best.z;if(best.k)o.nr890Side=Math.sign(best.k);return Math.hypot(o.x-x,o.z-z);}
+function nr890Walk(o,tx,tz,pace,dt,stop){var x=o.x,z=o.z,d=Math.hypot(tx-x,tz-z);dt=clamp(Number.isFinite(dt)?dt:0,0,.08);var step=Math.min(Math.max(0,d-Math.max(0,stop||0)),Math.max(0,pace)*dt);if(!Number.isFinite(step)||step<.001)return 0;
+ var angle=Math.atan2(tx-x,tz-z),side=o.nr890Side||1,angles=[0,side*.42,-side*.42,side*.9,-side*.9,side*1.5,-side*1.5,side*2.1,-side*2.1],best=null,bestScore=-Infinity;
+ for(var i=0;i<angles.length;i++){var k=angles[i],a=angle+k,dx=Math.sin(a),dz=Math.cos(a),nx=x+dx*step,nz=z+dz*step;if(!nr890WalkClear(x,z,nx,nz))continue;var probe=Math.max(step,Math.min(12,d));var score=Math.cos(k)+(k&&Math.sign(k)===side?.08:0)+(nr890WalkClear(nx,nz,nx+dx*probe,nz+dz*probe)?.25:0);if(score>bestScore){bestScore=score;best={x:nx,z:nz,k:k};}if(i===0&&score>1.2)break;}
+ if(!best)return 0;o.x=best.x;o.z=best.z;if(best.k)o.nr890Side=Math.sign(best.k);return Math.hypot(o.x-x,o.z-z);
+}
 /* NR90: local, bounded detours; no navmesh or teleport. */
 function nr90Detour(o,tx,tz){var x=o.x,z=o.z,a=Math.atan2(tx-x,tz-z),best=null,score=-Infinity;for(var j=0;j<2;j++){var side=(o.nr890Side||1)*(j?-1:1);for(var i=0;i<3;i++){var k=side*[1.1,1.65,2.25][i],d=[22,34,46][i],nx=x+Math.sin(a+k)*d,nz=z+Math.cos(a+k)*d;if(!nr890WalkClear(x,z,nx,nz))continue;var sc=-Math.hypot(tx-nx,tz-nz)+d*.5+(j?0:5);if(sc>score){best={x:nx,z:nz,t:1.8,tx:tx,tz:tz};score=sc;}}}return best;}
 function nr90FollowAim(o,tx,tz,dt,stop){var d=Math.hypot(tx-o.x,tz-o.z),a=o.nr90Bypass;if(d<=stop+2){o.nr90Bypass=null;o.nr90Stuck=0;return null;}if(a){a.t-=dt;if(a.t<=0||Math.hypot(a.x-o.x,a.z-o.z)<5||Math.hypot(tx-a.tx,tz-a.tz)>70)o.nr90Bypass=a=null;}if(!a&&(o.nr90Stuck||0)>1.1){o.nr90Stuck=0;o.nr90Bypass=a=nr90Detour(o,tx,tz);if(!a)o.nr890Side=-(o.nr890Side||1);}return a||null;}
@@ -10947,7 +10707,51 @@ function nr127MoveInput(){var k=input.keys,x=stickVec.x,z=stickVec.y,kx=(k.d||k.
 function nr127JumpAllowed(){return !!(footMode&&daleInputAllowed()&&!document.hidden&&S.hp>0&&!NR43.climb&&!NR98.active&&!(typeof NR41Scene!=='undefined'&&NR41Scene.active)&&!(window.__DALE_RACE&&window.__DALE_RACE.active())&&!nr127Owned()&&combat.phase==='idle'&&!combat.f5Charge&&!combat.blockHeld&&!combat.blocking&&!(combat.hitStopT>0)&&!(combat.blockStunT>0)&&!(combat.f5GrabRecoverT>0)&&!(pReact.staggerT>0)&&!(pReact.kdT>0)&&!nr127Air()&&!(footMode.nr127Jump&&footMode.nr127Jump.land>0));}
 function nr127JumpStart(){if(!nr127JumpAllowed())return false;footMode.nr127Jump={y:.01,v:48,t:0,land:0};return true;}
 function nr127JumpStep(j,dt,cancel){if(!j)return 0;dt=clamp(Number.isFinite(dt)?dt:0,0,.05);if(cancel){j.y=0;j.v=0;j.land=0;return 0;}if(j.y>0){j.t+=dt;j.y+=j.v*dt-68*dt*dt;j.v-=136*dt;if(j.y<=0){j.y=0;j.v=0;j.land=.19;}}else j.land=Math.max(0,j.land-dt);return Math.max(0,j.y);}
-function nr127FootStep(o,dt,clear){var n=Math.max(1,Math.ceil(Math.hypot(o.vx,o.vz)*dt/3)),h=dt/n;for(var i=0;i<n;i++){var x=clamp(o.x+o.vx*h,-9480,8480),z=clamp(o.z+o.vz*h,-6480,15480);if(clear(o.x,o.z,x,z)){o.x=x;o.z=z;continue;}var firstX=Math.abs(o.vx)>=Math.abs(o.vz);for(var k=0;k<2;k++){if((k===0)===firstX){if(clear(o.x,o.z,x,o.z))o.x=x;else o.vx=0;}else{if(clear(o.x,o.z,o.x,z))o.z=z;else o.vz=0;}}}}
+/* NR130 movement kernel. Only this controller owns ordinary player displacement. */
+function nr130Approach(v,t,step){var d=t-v;return Math.abs(d)<=step?t:v+Math.sign(d)*step;}
+function nr130Angle(a,b){return Math.atan2(Math.sin(a-b),Math.cos(a-b));}
+function nr130Velocity(o,x,z,speed,dt,air,locked){
+ if(!Number.isFinite(o.vx)||!Number.isFinite(o.vz)){o.vx=0;o.vz=0;}
+ if(locked){o.vx=o.vz=0;return;}
+ var m=Math.hypot(x,z);if(!Number.isFinite(m)||m<.06){x=z=0;}else{var scale=Math.min(1,(m-.06)/.94)/m;x*=scale;z*=scale;}
+ var tx=x*speed,tz=z*speed,dx=tx-o.vx,dz=tz-o.vz,d=Math.hypot(dx,dz),v=Math.hypot(o.vx,o.vz);
+ var rate=air?360:(Math.hypot(tx,tz)<1||tx*o.vx+tz*o.vz<0?1700:1050);
+ var k=d>0?Math.min(1,rate*dt/d):0;o.vx+=dx*k;o.vz+=dz*k;
+ if(v<2&&Math.hypot(tx,tz)<1)o.vx=o.vz=0;
+}
+function nr130Sweep(o,dt,clear){
+ var n=Math.max(1,Math.min(24,Math.ceil(Math.hypot(o.vx,o.vz)*dt/2))),h=dt/n;
+ for(var i=0;i<n;i++){var x=o.x,z=o.z,tx=clamp(x+o.vx*h,-9480,8480),tz=clamp(z+o.vz*h,-6480,15480);
+  if(clear(x,z,tx,tz)){o.x=tx;o.z=tz;continue;}
+  var a=Math.abs(o.vx)>=Math.abs(o.vz);for(var j=0;j<2;j++){if((j===0)===a){if(clear(o.x,o.z,tx,o.z))o.x=tx;else o.vx=0;}else{if(clear(o.x,o.z,o.x,tz))o.z=tz;else o.vz=0;}}
+ }
+}
+function nr130PeopleClear(x,z,tx,tz,people,exclude){for(var i=0;i<people.length;i++){var q=people[i];if(!q||q===exclude||q.down||q.kdT>0||!Number.isFinite(q.x)||!Number.isFinite(q.z))continue;var old=Math.hypot(x-q.x,z-q.z),now=Math.hypot(tx-q.x,tz-q.z);if(now<15&&now<old-.0001)return false;}return true;}
+function nr130WalkPlayer(dt){
+ var o=footMode,inp=nr127MoveInput(),x=inp.x,z=inp.z;
+ dt=clamp(Number.isFinite(dt)?dt:0,0,.08);
+ var disabled=!daleInputAllowed()||document.hidden||S.hp<=0||nr127Owned()||NR43.climb||pReact.staggerT>0||pReact.kdT>0||combat.hitStopT>0;
+ var activeSwing=combat.phase!=='idle',guard=!!combat.blockHeld||!!combat.blocking;
+ var run=!!(input.throttle||input.keys.shift)&&!activeSwing&&!guard&&!combat.f5Charge&&!nr127Air();
+ var speed=(S.injured?55:80)*(run?1.5:1);
+ if(guard)speed*=.48;if(combat.f5Charge)speed*=.4;
+ if(activeSwing)speed*=combat.phase==='recovery'?.62:.24;
+ if(o.nr127Jump&&o.nr127Jump.land>0)speed*=.72;
+ if(!disabled&&!activeSwing&&window.__TL85&&__TL85.moveVec){var v=__TL85.moveVec(x,z);if(v){x=v[0];z=v[1];}}
+ var ox=o.x,oz=o.z,people=combatHostiles().map(function(h){return h.o;});
+ nr130Velocity(o,x,z,speed,dt,nr127Air(),disabled);var before=Math.hypot(o.vx,o.vz);
+ if(!disabled)nr130Sweep(o,dt,function(a,b,c,d){return nr890WalkClear(a,b,c,d)&&nr130PeopleClear(a,b,c,d,people,null);});
+ var cancel=pReact.staggerT>0||pReact.kdT>0||nrVehicleAnim||NR43.climb||nr127Owned()||S.hp<=0;
+ var y=nr127JumpStep(o.nr127Jump,dt,cancel);player.x=o.x;player.z=o.z;player.fig.position.set(o.x,y,o.z);
+ var actual=Math.hypot(o.x-ox,o.z-oz)/Math.max(dt,.001);
+ nr128BalanceTick(o,dt,before,actual,run&&Math.hypot(x,z)>.5,!disabled&&!nr127Air());
+ if(!Number.isFinite(o.h))o.h=player.fig.rotation.y||0;
+ var aim=combat.nr130Swing&&activeSwing?combat.nr130Swing.aim:null;
+ if(!disabled&&Number.isFinite(aim)){o.h+=clamp(nr130Angle(aim+Math.PI,o.h),-16*dt,16*dt);}
+ else if(!disabled&&actual>2&&!activeSwing){var yaw=Math.atan2(o.x-ox,o.z-oz)+Math.PI;o.h+=clamp(nr130Angle(yaw,o.h),-11*dt,11*dt);}
+ o.h=Math.atan2(Math.sin(o.h),Math.cos(o.h));player.fig.rotation.y=o.h;
+ animateFigure(player.fig,dt,actual,run&&actual>60,false);
+}
 function nr127Pose(u,j){var air=j&&j.y>0,land=j&&j.land>0;if(!air&&!land)return false;var k=air?nr103Smooth01(clamp(j.t/.12,0,1)):Math.sin(Math.PI*clamp(j.land/.19,0,1));var fall=air?nr103Smooth01(clamp(-j.v/48,0,1)):1;u.body.rotation.x=-.18*k;u.body.rotation.z=0;u.body.position.y=land?-2.3*k:0;u.legL.hip.rotation.x=-k*(.72*(1-fall)+.24*fall);u.legR.hip.rotation.x=k*(.28*(1-fall)-.20*fall);u.legL.shin.rotation.x=-k*(.95*(1-fall)+.45*fall);u.legR.shin.rotation.x=-k*(.68*(1-fall)+.42*fall);u.armL.sh.rotation.x=-.8*k;u.armR.sh.rotation.x=.5*k;u.armL.fore.rotation.x=.5*k;u.armR.fore.rotation.x=.5*k;return true;}
 
 function updateGame(dt,realDt){
@@ -10963,40 +10767,7 @@ function updateGame(dt,realDt){
  /* ---------- FOOT MODE ---------- */
  if(footMode){
    if(!carPark)carPark={x:player.mesh.position.x,z:player.mesh.position.z};
-   var nr127Input=nr127MoveInput(),mx=nr127Input.x,mz=nr127Input.z;
-   var ml=Math.sqrt(mx*mx+mz*mz);if(ml>1){mx/=ml;mz/=ml;ml=1;}
-   if(typeof pReact!=='undefined'&&(pReact.staggerT>0||pReact.kdT>0)){mx=0;mz=0;ml=0;} /* F2: staggered/downed = no movement input (combat layer on top of the walker; its constants below are untouched) */
-   if(typeof combat!=='undefined'&&combat.blocking){mx*=COMBAT.blockMoveFrac;mz*=COMBAT.blockMoveFrac;ml=Math.sqrt(mx*mx+mz*mz);} /* F3: blocking slows the INPUT vector (combat layer again — walker constants and stamina never touch movement speed) */
-   if(typeof combat!=='undefined'&&combat.f5Charge){mx*=F5.chargeMoveFrac;mz*=F5.chargeMoveFrac;ml=Math.sqrt(mx*mx+mz*mz);} /* F5: charging slows the INPUT vector to 40% (combat layer, same pattern as block; the sprint multiplier is suppressed for charge where fspd is computed below) */
-   try{if(window.__TL85&&__TL85.moveVec){var _tl85v=__TL85.moveVec(mx,mz);if(_tl85v){mx=_tl85v[0];mz=_tl85v[1];ml=_tl85v[2];}}}catch(e){} /* v30.85 TARGET LOCK: while a manual lock is held, the input vector is rotated into target-relative strafe and scaled to combat pace (the F3/F5 input-scale pattern — one hook line; the layer returns null and the shipped vector stands whenever no lock is held) */
-   /* v21 ON-FOOT FEEL: velocity-based movement to match the v20 driving —
-      the walker's velocity chases the input direction exponentially (fast
-      attack 13/s, harder stop 17/s), so starts, stops and reversals are
-      direct with no slide or drift past the stop point. Building collision
-      resolves axis-by-axis against the SAME buildings[] footprints the car
-      uses: a blocked axis is cancelled (and its velocity killed) while the
-      free axis keeps moving — the walker slides along walls and round
-      corners instead of sticking, and still cannot enter a building. A
-      walker who STARTS inside a footprint (swipe interior, station release)
-      is never trapped: the inside check only blocks entering from outside. */
-   if(!Number.isFinite(footMode.vx)||!Number.isFinite(footMode.vz)){footMode.vx=0;footMode.vz=0;}if(!Number.isFinite(footMode.h))footMode.h=player.fig.rotation.y||0;
-    if(!Number.isFinite(mx)||!Number.isFinite(mz)){mx=mz=0;}ml=Math.hypot(mx,mz);if(ml>1){mx/=ml;mz/=ml;ml=1;}
-    if(pReact.staggerT>0||pReact.kdT>0||combat.hitStopT>0){mx=mz=ml=0;footMode.vx=footMode.vz=0;}
-   if(nr127Owned()||nrVehicleAnim||NR43.climb){mx=mz=ml=0;footMode.vx=footMode.vz=0;} /* NR71: dodge owns movement; no second walking displacement */
-   var nr127Run=!!(input.throttle||input.keys.shift)&&!combat.f5Charge&&!combat.blocking&&combat.phase==='idle';var fspd=(S.injured?55:80)*(nr127Run?1.5:1);if(combat.phase==='startup'||combat.phase==='contact')fspd*=.42;else if(combat.phase==='recovery')fspd*=.72;if(footMode.nr127Jump&&footMode.nr127Jump.land>0)fspd*=.76; /* F5: no sprint while charging — with the 40% input scale above, charge movement is 40% of walk speed; every other state is the shipped v21 line */
-   var fk=nr127Air()?3.5:nr30WalkRate(mx,mz,ml,footMode.vx,footMode.vz,fspd),fb=1-Math.exp(-fk*dt);
-   footMode.vx+=(mx*fspd-footMode.vx)*fb;
-   footMode.vz+=(mz*fspd-footMode.vz)*fb;
-   if(ml<=.1&&Math.abs(footMode.vx)<2.5&&Math.abs(footMode.vz)<2.5){footMode.vx=0;footMode.vz=0;}
-   var nr43FX=footMode.x,nr43FZ=footMode.z; if(NR43.climb){footMode.vx=footMode.vz=0;}
-   var nr128Before=Math.hypot(footMode.vx,footMode.vz);nr127FootStep(footMode,dt,nr890WalkClear);
-   player.x=footMode.x;player.z=footMode.z;
-   var nr127Y=nr127JumpStep(footMode.nr127Jump,dt,pReact.staggerT>0||pReact.kdT>0||nrVehicleAnim||NR43.climb||nr127Owned());player.fig.position.set(footMode.x,nr127Y,footMode.z);
-    var fSpdNow=Math.hypot(footMode.x-nr43FX,footMode.z-nr43FZ)/Math.max(dt,.001);nr128BalanceTick(footMode,dt,nr128Before,fSpdNow,nr127Run&&ml>.5,!nr127Air()&&!nr127Owned()&&!NR43.climb&&!nrVehicleAnim&&combat.phase==='idle'&&!(pReact.staggerT>0)&&!(pReact.kdT>0));
-   if(ml>.1&&fSpdNow>2&&!nr127Owned()&&combat.phase!=='startup'&&combat.phase!=='contact'){var fhT=Math.atan2(footMode.x-nr43FX,footMode.z-nr43FZ)+Math.PI,fhD=fhT-footMode.h;
-     while(fhD>Math.PI)fhD-=2*Math.PI;while(fhD<-Math.PI)fhD+=2*Math.PI;
-     var turn45=nr45TurnRate(fSpdNow,fspd,document.body.classList.contains('nr30-fight'));footMode.h+=clamp(fhD,-turn45*dt,turn45*dt);player.fig.rotation.y=footMode.h;}
-   animateFigure(player.fig,dt,fSpdNow,nr127Run&&fSpdNow>60,false);
+nr130WalkPlayer(dt);
    nr43ClimbTick(dt);
    /* mates follow */
    crew.forEach(function(c,i){if(c.withYou&&c.mode==='follow'){var q=c.nr890Walk||(c.nr890Walk={});q.x=c.fig.position.x;q.z=c.fig.position.z;var h=footMode.h,lat=(i%2?1:-1)*(14+Math.floor(i/2)*10),back=20+Math.floor(i/2)*14;var tx=footMode.x+Math.sin(h)*back+Math.cos(h)*lat,tz=footMode.z+Math.cos(h)*back-Math.sin(h)*lat;nr890Follow(q,c.fig,tx,tz,Math.min(210,65+Math.hypot(tx-q.x,tz-q.z)*2),dt,7);}});
@@ -16685,16 +16456,7 @@ var enhancedCombatEnabled=true; /* spec section 3 feature flag (default ON) */
   if(combat.phase!=='idle')return false; /* mid-swing: the shipped chain buffer owns the press */
   return combat.blockStunT>0||combat.dodgeT>0;
  }
- function c29Press(){
-  if(!daleInputAllowed()||!footMode)return;
-  C29.stats.pressSeen++;
-  if(C29.enabled&&C29.alive&&!C29.pending){
-   var buf=false;
-   try{buf=c29Bufferable();}catch(e){C29.alive=false;C29.lastNote='predicate error — layer self-disabled';}
-   if(buf){C29.pending=performance.now()+C29CFG.bufferMs;C29.stats.buffered++;C29.lastNote='press buffered (arms busy: blockstun/dodge)';c29Btn();return;}
-  }
-  return C29.orig.press();
- }
+function c29Press(){if(!daleInputAllowed()||!footMode)return;C29.stats.pressSeen++;return C29.orig.press();}
  function c29Clear(){
   var r=C29.orig.clear();
   if(C29.pending){C29.pending=0;C29.stats.cleared++;C29.lastNote='buffer cleared with inputs (menu/vehicle/pause break)';c29Btn();}
@@ -21676,13 +21438,7 @@ var advancedFightingEnabled=true; /* spec section 3 feature flag (default ON) */
   });
   if(C46.stats.cleaveHits>0)C46.lastNote='bat cleave live (swing '+sid+')';
  }
- function c46Resolve(){
-  var r=C46.orig.resolve();
-  if(C46.enabled&&C46.alive&&typeof S!=='undefined'&&S&&S.weapon==='bat'&&combat.phase==='contact'&&combat.hitReg){
-   try{c46Cleave();}catch(e){C46.alive=false;C46.lastNote='cleave error — layer self-disabled: '+((e&&e.message)||e);}
-  }
-  return r;
- }
+function c46Resolve(){return C46.orig.resolve();}
  /* ---------- (2) combo formalisation ---------- */
  function c46StartSwing(){
   if(C46.enabled&&C46.alive&&C46CFG.comboStamGate&&combat.phase==='idle'&&combat.chainIdx>0&&!combat.f5Heavy){
@@ -38026,7 +37782,7 @@ function v2NoteHit(o,heavy){if(!o)return;var now=V2F.clock;o.v2Hits=(o.v2Hits||[
  combatPlayerHit=function(){var d=_ph.apply(this,arguments);try{if(d>0){v2Shake(arguments[1]?2.2:1.2);v2FightBuzz('hurt');}}catch(e){}return d;};
  /* aim assist: a press with no live target snaps to the nearest hostile within reach (any facing) */
  var _try=tryAttack;
- tryAttack=function(){try{if(footMode&&combat&&combat.phase==='idle'&&!V2F.hold){var t=combat.target;if(!t||!combatValid(t,COMBAT.lockRange)){var best=null,bd=90;combatHostiles().forEach(function(h){var d=dist2(player.x,player.z,h.o.x,h.o.z);if(d<bd&&combatValid(h,90)){bd=d;best=h;}});if(best){combat.target=best;combatFaceTarget(best);}}}}catch(e){v2Err('aim',e);}
+tryAttack=function(){
   if(V2F.fin)return;
    if(V2F.hold){v2HoldAct('knee');return;}
   return _try.apply(this,arguments);};
@@ -38370,7 +38126,8 @@ setInterval(function(){if(on&&S&&S.playing&&!(window.__DALE_RACE&&window.__DALE_
 window.__NRCheat={version:'1.2',state:function(){return {on:on,owned:(S&&S.ownedWeapons)?Object.keys(S.ownedWeapons).filter(function(k){return S.ownedWeapons[k];}):null,weapon:S?S.weapon:null,pistol:{inWeapons:!!(typeof WEAPONS!=='undefined'&&WEAPONS.pistol),chain:!!(typeof COMBAT!=='undefined'&&COMBAT.chain&&COMBAT.chain.pistol),f5w:!!(typeof F5W!=='undefined'&&F5W.pistol)},ranges:(typeof COMBAT!=='undefined')?{hitRange:COMBAT.hitRange,stepInMax:COMBAT.stepInMax}:null,onFoot:!!footMode,car:(player&&player.mesh)?{x:player.mesh.position.x,z:player.mesh.position.z}:null,me:footMode?{x:footMode.x,z:footMode.z}:null};},apply:function(){return applyNow(false);},equip:function(k){if(S&&S.ownedWeapons&&S.ownedWeapons[k]){S.weapon=k;return S.weapon;}return null;}};
 })();}catch(e){console.error('NR cheat module failed',e);}
 
-/* ================= NR STAMINA — sprint stamina for the fixed foot speeds (additive layer, in-IIFE splice) =================
+if(window.NR_DEV)window.__NR130Core={state:function(){return {phase:combat.phase,queued:combat.buffered,weapon:S.weapon,onFoot:!!footMode,swing:!!combat.nr130Swing,stamina:combat.stam};}};
+ /* ================= NR STAMINA — sprint stamina for the fixed foot speeds (additive layer, in-IIFE splice) =================
    Speeds (in-place retune): run 80 u/s, injured 55, sprint x1.5 = 120; officers 100 approach / 112 pursue.
    Stamina: 100 pool; sprinting drains 13/s (~7.7 s); regen 11/s after 1 s rest; empty = winded,
    sprint locked (input.throttle held at 0 on foot) until the pool recovers to 30. Runtime only — no save keys. */
@@ -39954,5 +39711,6 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
 </style>
 <script id="nr-v2-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"122.2",stage:"Group Fight Reliability"});</script>
 <script id="nr127-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"126.3",stage:"Movement and Combat Polish"});</script>
+<script id="nr130-core-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"127.0",stage:"Movement & Fighting Rebuild"});</script>
 </body>
 </html>
