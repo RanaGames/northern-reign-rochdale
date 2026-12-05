@@ -38188,6 +38188,117 @@ function tick(){
 setInterval(tick,100);
 window.__NRStamina={version:'1.0',state:function(){return {pool:Math.round(pool*10)/10,winded:winded,throttle:(typeof input!=='undefined'&&input)?input.throttle:null,footSpeed:(typeof footMode!=='undefined'&&footMode)?Math.round(Math.hypot(footMode.vx||0,footMode.vz||0)*10)/10:null};}};
 })();}catch(e){console.error('NR stamina module failed',e);}
+/* ================= NR CAST & MOTION — every gang fighter on the modelled body (own colours/looks) + gait polish: torso sway, sprint arm drive, jump landing dip (additive layer, in-IIFE splice) ================= */
+try{(function(){
+var upgrades=0,selfTest=null;
+var SKINS=[0xc9a189,0xa06a42,0x8a5a3b,0xd8b090],SHOES=[0xf4f5f6,0x24262a,0x9aa0a6,0x101114],HAIRS=[0x0f0d0c,0x1c1712,0x151312,0x3a3a3e,0x4a3220],BOTTOMS=[0x141519,0x1c1e22,0x23272e,0x1c2f57];
+function hash(s){var h=0;s=String(s||'x');for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return Math.abs(h);}
+function palFor(topHex,seed){
+  var h=hash(topHex+'/'+seed);
+  return {skin:SKINS[h%SKINS.length],top:topHex,bottom:BOTTOMS[(h>>2)%BOTTOMS.length],shoes:SHOES[(h>>3)%SHOES.length],accent:0xd8b93a,metal:0xd8b93a,hivis:0xc8e64a,hair:HAIRS[(h>>4)%HAIRS.length]};
+}
+function areaTop(areaId){try{var a=areaById(areaId);if(a&&a.color)return parseInt(a.color.slice(1),16);}catch(e){}return 0x707880;}
+/* rivals: the area runner gets the modelled body in his gang's colours */
+if(typeof spawnRival==='function'){
+  var origSpawnRival=spawnRival;
+  spawnRival=function(area,reason){
+    var ok=origSpawnRival(area,reason);
+    if(ok&&typeof rival!=='undefined'&&rival&&rival.mesh){
+      try{cmRebuild(rival.mesh,'male',palFor(areaTop(rival.areaId),7));upgrades++;}catch(e){}
+    }
+    return ok;
+  };
+}
+/* crash-fight mobs: every lad modelled — the first one bulky, the rest varied */
+if(typeof startCrashFight==='function'){
+  var origCrash=startCrashFight;
+  startCrashFight=function(){
+    origCrash();
+    try{
+      if(typeof fighters!=='undefined'&&fighters&&fighters.length){
+        fighters.forEach(function(f,i){
+          try{cmRebuild(f.mesh,i===0?'bulky':(i%2?'maleB':'male'),palFor(areaTop(f.areaId),i+1));upgrades++;}catch(e){}
+        });
+      }
+    }catch(e){}
+  };
+}
+/* gait polish on top of the shipped animator */
+if(typeof animateFigure==='function'){
+  var origAnim=animateFigure;
+  animateFigure=function(fig,dt,speed,run,dive,ambient){
+    origAnim(fig,dt,speed,run,dive,ambient);
+    try{
+      var u=fig.userData;if(!u||!u.body)return;
+      if(!u.atkT&&!u.blk){
+        u.body.rotation.y+=Math.sin(u.phase||0)*.045*(u.nrGait||0);
+        if((u.nr131Run||0)>.5){var b=1+.18*u.nr131Run;if(u.armR&&u.armR.sh)u.armR.sh.rotation.x*=b;if(u.armL&&u.armL.sh)u.armL.sh.rotation.x*=b;}
+      }
+      if(fig===player.fig&&typeof footMode!=='undefined'&&footMode&&footMode.nr127Jump){
+        var j=footMode.nr127Jump;
+        if(j.land>0)u.body.position.y-=Math.sin(Math.min(1,(0.19-j.land)/0.19)*Math.PI)*1.15;
+        else if(j.y>0&&j.v>20)u.body.position.y+=.35;
+      }
+    }catch(e){}
+  };
+}
+/* one-off proof the modelled-body path works in this build (figure never enters the scene) */
+setTimeout(function(){
+  try{
+    var t=makeFigure(0x333333,0x222222,0xc9a189);
+    cmRebuild(t,'male',palFor(0x707880,3));
+    selfTest={cmFlag:(typeof CM!=='undefined'&&CM)?!!CM.ok:null,modelled:!!(t.userData&&t.userData.cmb)};
+  }catch(e){selfTest={error:String(e&&e.message||e)};}
+},6000);
+/* v127.0-v127.2 bug found in testing 2026-12-05: the HUD render that drives the Climb/Jump
+   button calls nr127JumpAllowed() from a scope where the name does not resolve (the definition
+   lives in this IIFE), throwing a ReferenceError whenever that render runs. Exporting the real
+   function onto window makes the bare name resolve globally. No logic change. */
+var jumpGateExported=false;
+try{if(typeof nr127JumpAllowed==='function'){window.nr127JumpAllowed=nr127JumpAllowed;jumpGateExported=true;}}catch(e){}
+window.__NRCastMotion={version:'1.1',state:function(){return {upgrades:upgrades,selfTest:selfTest,jumpGateExported:jumpGateExported};}};
+})();}catch(e){console.error('NR cast & motion module failed',e);}
+
+/* ================= NR HUD GTA — GTA-style presentation pass (additive layer, in-IIFE splice):
+   buttons the game's own NR30 controller has marked unusable become invisible instead of dimmed;
+   pure fight verbs leave the screen in walk mode; a GTA weapon chip (top-right) shows the equipped
+   weapon and cycles it on tap. No game logic, handlers or features are touched. ================= */
+try{(function(){
+var style=document.createElement('style');
+style.id='nrHudGtaStyle';
+style.textContent=[
+/* controller-marked-off controls: gone, not greyed */
+'#grabBtn[data-nr30-off="1"],#h24GetInBtn[data-nr30-off="1"],#h24InteractBtn[data-nr30-off="1"],#h24PhoneBtn[data-nr30-off="1"],#lockBtn85[data-nr30-off="1"],#nr30DrivePhone[data-nr30-off="1"],#nr43ClimbBtn[data-nr30-off="1"],#rd69Btn[data-nr30-off="1"]{display:none!important}',
+/* pure fight verbs only exist in fight mode */
+'body.onfoot:not(.nr30-fight) #blockBtn,body.onfoot:not(.nr30-fight) #dodgeBtn,body.onfoot:not(.nr30-fight) #fk95KickBtn{display:none!important}',
+/* GTA tint on the surviving action controls: translucent, thin edge, blurred */
+'#attackBtn,#sprintBtn,#h24GetInBtn,#h24InteractBtn,#nr43ClimbBtn,#nr30ModeBtn,#grabBtn,#blockBtn,#dodgeBtn,#fk95KickBtn,#lockBtn85,#weaponBtn{background:rgba(8,12,16,.55)!important;border:1px solid rgba(255,255,255,.16)!important;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}',
+/* weapon chip */
+'#nrGtaWeapon{position:fixed;top:calc(env(safe-area-inset-top,0px) + 58px);right:10px;z-index:46;display:none;align-items:center;gap:7px;padding:7px 12px;border-radius:10px;background:rgba(8,12,16,.55);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);color:#f2f4f6;font:600 13px/1.1 system-ui,sans-serif;letter-spacing:.02em;touch-action:manipulation;cursor:pointer}',
+'#nrGtaWeapon .wg{font-size:17px}'
+].join('\n');
+document.head.appendChild(style);
+var chip=document.createElement('div');
+chip.id='nrGtaWeapon';
+chip.innerHTML='<span class="wg">👊</span><span class="wn">Knuckle Dusters</span>';
+document.body.appendChild(chip);
+var GLYPH={fists:'👊',bat:'🏏',knife:'🔪',pistol:'🔫'};
+function refresh(){
+  try{
+    var inGame=document.body.classList.contains('onfoot')||document.body.classList.contains('driving');
+    if(!inGame||typeof S==='undefined'||!S||typeof WEAPONS==='undefined'){chip.style.display='none';return;}
+    var w=WEAPONS[S.weapon];
+    chip.style.display='flex';
+    chip.querySelector('.wg').textContent=GLYPH[S.weapon]||'👊';
+    chip.querySelector('.wn').textContent=w?w.name:(S.weapon||'');
+  }catch(e){chip.style.display='none';}
+}
+chip.addEventListener('click',function(){try{cycleWeapon();}catch(e){}setTimeout(refresh,30);});
+setInterval(refresh,400);
+refresh();
+window.__NRHudGTA={version:'1.0',state:function(){return {chip:chip.querySelector('.wn').textContent,chipShown:chip.style.display==='flex',offHidden:document.querySelectorAll('[data-nr30-off="1"]').length};}};
+})();}catch(e){console.error('NR HUD GTA module failed',e);}
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
