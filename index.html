@@ -7091,7 +7091,7 @@ function daleInputAllowed(){return !!(!(typeof NR215!=='undefined'&&NR215.active
  hold('sprintBtn',function(v){input.throttle=v?1:0;});
  $('drawerBtn').onclick=function(){document.body.classList.toggle('drawer-open');};
  $('exitCarBtn').onclick=function(){if(!daleInputAllowed()||footMode)return;if(speedNow()>15){toast('Too fast to get out');return;}var spot=nr32ExitSpot(player.x,player.z,player.h,footBlocked);if(!spot){toast('No room to get out here');return;}enterFoot(spot.x,spot.z,'roam');toast('On foot — walk back to the car to get in');};
- window.addEventListener('keydown',function(e){if(!daleInputAllowed()||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target&&e.target.tagName||'')||(e.target&&e.target.isContentEditable))return;if(e.repeat&&/^[efhq]$/i.test(e.key))return;input.keys[e.key.toLowerCase()]=true;if(e.key===' ')input.keys.space=true;if(['arrowup','arrowdown','arrowleft','arrowright',' '].indexOf(e.key)>=0)e.preventDefault();
+ window.addEventListener('keydown',function(e){if(!daleInputAllowed()||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target&&e.target.tagName||'')||(e.target&&e.target.isContentEditable))return;if(e.repeat&&/^[efhq]$/i.test(e.key))return;input.keys[e.key.toLowerCase()]=true;if(e.key===' ')input.keys.space=true;if(['arrowup','arrowdown','arrowleft','arrowright',' '].indexOf(e.key.toLowerCase())>=0)e.preventDefault();
    if(e.key===' '&&!e.repeat&&footMode){if(document.body.classList.contains('nr30-fight'))combatPressDodge();else nr127JumpStart();}if(e.key.toLowerCase()==='j'&&!e.repeat&&footMode)nr127JumpStart(); /* F3: Space = dodge — combatPressDodge self-gates to ON FOOT only; in a car it returns at once and the key still reaches the driving block as handbrake (input.keys.space above, driving code untouched) */
    if((e.key==='f'||e.key==='F')&&S&&S.playing){if(!footMode){var eb=$('exitCarBtn');if(eb)eb.click();}else tryAttack();}
    /* E = Enter/Exit vehicle (Stage A §4): unified with the F exit path —
@@ -7104,7 +7104,7 @@ function daleInputAllowed(){return !!(!(typeof NR215!=='undefined'&&NR215.active
       instead of waiting for the walker's next proximity tick. */
    if((e.key==='e'||e.key==='E')&&S&&S.playing&&!S.paused){
      if(!footMode){var eb2=$('exitCarBtn');if(eb2)eb2.click();}
-     else if(carPark&&daleCarAvailable()&&!nr127Air()){
+     else if(carPark&&daleCarAvailable()&&nr1271CanEnterCar()){
         var eDist=dist2(footMode.x,footMode.z,carPark.x,carPark.z);
        var eLock=(footMode.reason!=='roam'||(footMode.leftCar&&footMode.exitT>.8));
        if(eDist<30&&eLock){if(footMode.reason==='roam')nrVehicleBegin('in',footMode.x,footMode.z);footMode=null;carPark=null;player.fig.visible=false;player.x=player.mesh.position.x;player.z=player.mesh.position.z;toast('Back in the car');}
@@ -7863,7 +7863,7 @@ function combatPressDodge(){
     and out of block; NEVER out of startup/contact, hitstun or knockdown.
     On foot only — this is never called from the driving input path, so
     Space keeps its handbrake job in the car. */
- if(!daleInputAllowed()||!footMode||nr127Air()||NR43.climb)return false;
+ if(!daleInputAllowed()||!footMode||nr127Air()||NR43.climb||nr127Owned()||S.hp<=0)return false;
  if(typeof phoneOpen!=='undefined'&&phoneOpen)return false;
  if(combat.hitStopT>0||combat.dodgeT>0||combat.dodgeCdT>0)return false;
  if(pReact.staggerT>0||pReact.kdT>0)return false; /* no cancelling hitstun/knockdown */
@@ -7877,7 +7877,7 @@ function combatPressDodge(){
  if(combat.phase==='recovery'){ /* dodge-cancel: the swing ends as if it
     had finished — the chain pends on the next hit exactly as at a natural
     swing end, and any buffered press dies with the cancelled recovery */
-  combat.phase='idle';combat.t=0;combat.hitReg=null;combat.buffered=false;
+  combat.phase='idle';combat.t=0;combat.phaseT=0;combat.nr130Swing=null;combat.hitReg=null;combat.buffered=false;combat.bufferT=0;combat.f5Heavy=false;if(player.fig)player.fig.userData.atkT=0;
   combat.chainIdx=combat.curIdx<2?combat.curIdx+1:0;combat.chainT=COMBAT.chainWindow;
  }
  var mv=combatMoveVec(),dx=mv.x,dz=mv.z;
@@ -8173,7 +8173,7 @@ function combatResolveContact(){var sw=combat.nr130Swing;if(!sw||sw.hit||!combat
 }
 function combatPressAttack(){if(!nr130FightAllowed()||combat.f5Charge)return false;
  if(combat.phase==='idle'&&combat.hitStopT<=0){var gt=f5GroundTarget();if(gt){f5GroundHit(gt);return true;}return combatStartSwing();}
- if(combat.phase==='contact'||combat.phase==='recovery'||combat.phase==='startup'&&combat.t>=combat.phaseT*.5){combat.buffered=true;combat.bufferT=.34;return true;}
+ if(combat.phase==='contact'||combat.phase==='recovery'||combat.phase==='startup'&&combat.t>=combat.phaseT*.5){combat.buffered=true;var sw=combat.nr130Swing;combat.bufferT=Math.min(2,Math.max(.34,combat.phaseT-combat.t+(sw&&combat.phase==='startup'?sw.contact:0)+(sw&&combat.phase!=='recovery'?sw.recovery:0)+.08));return true;}
  return false;
 }
 function updateCombatF1(dt){
@@ -9739,7 +9739,7 @@ function fightersDown(){
  crashFeed('Crash fight WON');
 }
 function enterFoot(x,z,reason){
- footMode={x:x,z:z,reason:reason};
+ footMode={x:x,z:z,reason:reason,vx:0,vz:0,h:player.fig.rotation.y||0};player.x=x;player.z=z;
  /* GET OUT FIX (v20): a deliberate exit starts INSIDE the proximity re-entry
     radius, which used to bounce the player straight back into the car. A
     'roam' exit now arms re-entry only after the walker has actually stepped
@@ -10705,8 +10705,8 @@ function nr127Air(){return !!(footMode&&footMode.nr127Jump&&footMode.nr127Jump.y
 function nr127Owned(){return !!(combat.f5Grab||combat.dodgeT>0||(typeof V2F!=='undefined'&&(V2F.hold||V2F.fin)));}
 function nr127MoveInput(){var k=input.keys,x=stickVec.x,z=stickVec.y,kx=(k.d||k.arrowright?1:0)-(k.a||k.arrowleft?1:0),kz=(k.s||k.arrowdown?1:0)-(k.w||k.arrowup?1:0);if(k.a||k.d||k.w||k.s||k.arrowup||k.arrowdown||k.arrowleft||k.arrowright){x=kx;z=kz;if(window.__NR127Camera){var r=window.__NR127Camera(x,z);x=r.x;z=r.z;}}var m=Math.hypot(x,z);if(!Number.isFinite(m))return {x:0,z:0};return {x:x/Math.max(1,m),z:z/Math.max(1,m)};}
 function nr127JumpAllowed(){return !!(footMode&&daleInputAllowed()&&!document.hidden&&S.hp>0&&!NR43.climb&&!NR98.active&&!(typeof NR41Scene!=='undefined'&&NR41Scene.active)&&!(window.__DALE_RACE&&window.__DALE_RACE.active())&&!nr127Owned()&&combat.phase==='idle'&&!combat.f5Charge&&!combat.blockHeld&&!combat.blocking&&!(combat.hitStopT>0)&&!(combat.blockStunT>0)&&!(combat.f5GrabRecoverT>0)&&!(pReact.staggerT>0)&&!(pReact.kdT>0)&&!nr127Air()&&!(footMode.nr127Jump&&footMode.nr127Jump.land>0));}
-function nr127JumpStart(){if(!nr127JumpAllowed())return false;footMode.nr127Jump={y:.01,v:48,t:0,land:0};return true;}
-function nr127JumpStep(j,dt,cancel){if(!j)return 0;dt=clamp(Number.isFinite(dt)?dt:0,0,.05);if(cancel){j.y=0;j.v=0;j.land=0;return 0;}if(j.y>0){j.t+=dt;j.y+=j.v*dt-68*dt*dt;j.v-=136*dt;if(j.y<=0){j.y=0;j.v=0;j.land=.19;}}else j.land=Math.max(0,j.land-dt);return Math.max(0,j.y);}
+function nr127JumpStart(){if(!nr127JumpAllowed())return false;footMode.nr127Jump={y:.01,v:48,t:0,land:0,pace:Math.max(S.injured?95:150,Math.min(213,Math.hypot(footMode.vx||0,footMode.vz||0)))};return true;}
+function nr127JumpStep(j,dt,cancel){if(!j)return 0;dt=clamp(Number.isFinite(dt)?dt:0,0,.08);if(cancel){j.y=0;j.v=0;j.land=0;return 0;}if(j.y>0){j.t+=dt;j.y+=j.v*dt-68*dt*dt;j.v-=136*dt;if(j.y<=0){j.y=0;j.v=0;j.land=.19;}}else j.land=Math.max(0,j.land-dt);return Math.max(0,j.y);}
 /* NR130 movement kernel. Only this controller owns ordinary player displacement. */
 function nr130Approach(v,t,step){var d=t-v;return Math.abs(d)<=step?t:v+Math.sign(d)*step;}
 function nr130Angle(a,b){return Math.atan2(Math.sin(a-b),Math.cos(a-b));}
@@ -10714,31 +10714,36 @@ function nr130Velocity(o,x,z,speed,dt,air,locked){
  if(!Number.isFinite(o.vx)||!Number.isFinite(o.vz)){o.vx=0;o.vz=0;}
  if(locked){o.vx=o.vz=0;return;}
  var m=Math.hypot(x,z);if(!Number.isFinite(m)||m<.06){x=z=0;}else{var scale=Math.min(1,(m-.06)/.94)/m;x*=scale;z*=scale;}
+ if(air&&x===0&&z===0){var drag=Math.exp(-.75*dt);o.vx*=drag;o.vz*=drag;return;}
  var tx=x*speed,tz=z*speed,dx=tx-o.vx,dz=tz-o.vz,d=Math.hypot(dx,dz),v=Math.hypot(o.vx,o.vz);
- var rate=air?360:(Math.hypot(tx,tz)<1||tx*o.vx+tz*o.vz<0?1700:1050);
+ var rate=air?230:(Math.hypot(tx,tz)<1||tx*o.vx+tz*o.vz<0?1700:1050);
  var k=d>0?Math.min(1,rate*dt/d):0;o.vx+=dx*k;o.vz+=dz*k;
  if(v<2&&Math.hypot(tx,tz)<1)o.vx=o.vz=0;
 }
 function nr130Sweep(o,dt,clear){
  var n=Math.max(1,Math.min(24,Math.ceil(Math.hypot(o.vx,o.vz)*dt/2))),h=dt/n;
  for(var i=0;i<n;i++){var x=o.x,z=o.z,tx=clamp(x+o.vx*h,-9480,8480),tz=clamp(z+o.vz*h,-6480,15480);
-  if(clear(x,z,tx,tz)){o.x=tx;o.z=tz;continue;}
+  if(clear(x,z,tx,tz)){o.x=tx;o.z=tz;if(tx!==x+o.vx*h)o.vx=0;if(tz!==z+o.vz*h)o.vz=0;continue;}
   var a=Math.abs(o.vx)>=Math.abs(o.vz);for(var j=0;j<2;j++){if((j===0)===a){if(clear(o.x,o.z,tx,o.z))o.x=tx;else o.vx=0;}else{if(clear(o.x,o.z,o.x,tz))o.z=tz;else o.vz=0;}}
  }
 }
 function nr130PeopleClear(x,z,tx,tz,people,exclude){for(var i=0;i<people.length;i++){var q=people[i];if(!q||q===exclude||q.down||q.kdT>0||!Number.isFinite(q.x)||!Number.isFinite(q.z))continue;var old=Math.hypot(x-q.x,z-q.z),now=Math.hypot(tx-q.x,tz-q.z);if(now<15&&now<old-.0001)return false;}return true;}
+/* NR127.1: snapshot nearby visible actors once per movement tick. */
+function nr1271NearbyPeople(x,z){var out=[],seen=new Set();function add(q){if(!q||seen.has(q)||q.down||q.kdT>0||q.s2DownT>0||!Number.isFinite(q.x)||!Number.isFinite(q.z)||Math.abs(q.x-x)>65||Math.abs(q.z-z)>65||q.mesh&&q.mesh.visible===false)return;seen.add(q);out.push(q);}
+ combatHostiles().forEach(function(h){add(h.o);});if(typeof peds!=='undefined')peds.forEach(function(p){if(nr890PedTarget(p))add(p);});return out;}
+function nr1271CanEnterCar(){return !!(footMode&&!nr127Air()&&!NR43.climb&&!nrVehicleAnim&&S.hp>0&&combat.phase==='idle'&&!combat.f5Charge&&!combat.blockHeld&&!combat.blocking&&!nr127Owned()&&!(pReact.kdT>0)&&!(pReact.staggerT>0)&&!(combat.hitStopT>0));}
 function nr130WalkPlayer(dt){
  var o=footMode,inp=nr127MoveInput(),x=inp.x,z=inp.z;
  dt=clamp(Number.isFinite(dt)?dt:0,0,.08);
  var disabled=!daleInputAllowed()||document.hidden||S.hp<=0||nr127Owned()||NR43.climb||pReact.staggerT>0||pReact.kdT>0||combat.hitStopT>0;
  var activeSwing=combat.phase!=='idle',guard=!!combat.blockHeld||!!combat.blocking;
  var run=!!(input.throttle||input.keys.shift)&&!activeSwing&&!guard&&!combat.f5Charge&&!nr127Air();
- var speed=(S.injured?55:80)*(run?1.5:1);
+ var speed=(S.injured?55:80)*(run?1.5:1);if(nr127Air())speed=Math.max(speed,Math.min(213,o.nr127Jump.pace||speed));
  if(guard)speed*=.48;if(combat.f5Charge)speed*=.4;
  if(activeSwing)speed*=combat.phase==='recovery'?.62:.24;
  if(o.nr127Jump&&o.nr127Jump.land>0)speed*=.72;
  if(!disabled&&!activeSwing&&window.__TL85&&__TL85.moveVec){var v=__TL85.moveVec(x,z);if(v){x=v[0];z=v[1];}}
- var ox=o.x,oz=o.z,people=combatHostiles().map(function(h){return h.o;});
+ var ox=o.x,oz=o.z,people=nr1271NearbyPeople(o.x,o.z);
  nr130Velocity(o,x,z,speed,dt,nr127Air(),disabled);var before=Math.hypot(o.vx,o.vz);
  if(!disabled)nr130Sweep(o,dt,function(a,b,c,d){return nr890WalkClear(a,b,c,d)&&nr130PeopleClear(a,b,c,d,people,null);});
  var cancel=pReact.staggerT>0||pReact.kdT>0||nrVehicleAnim||NR43.climb||nr127Owned()||S.hp<=0;
@@ -10779,7 +10784,7 @@ nr130WalkPlayer(dt);
    }
    var nearCar=dist2(footMode.x,footMode.z,carPark.x,carPark.z)<30&&(footMode.reason!=='roam'||(footMode.leftCar&&footMode.exitT>.8));
    var nearSafe=dist2(footMode.x,footMode.z,SAFE.x,SAFE.z)<80;
-   if(!nrVehicleAnim&&!NR43.climb&&!nr127Air()&&(((nearCar&&daleCarAvailable())&&!(typeof mlTapOnly==='function'&&mlTapOnly()))||(nearSafe&&footMode.reason==='station'&&daleCarAvailable()))){
+   if(nr1271CanEnterCar()&&(((nearCar&&daleCarAvailable())&&!(typeof mlTapOnly==='function'&&mlTapOnly()))||(nearSafe&&footMode.reason==='station'&&daleCarAvailable()))){
      if(footMode.reason==='station'&&nearSafe&&!nearCar){player.mesh.position.set(footMode.x+24,0,footMode.z);}
      if(nearCar&&footMode.reason==='roam')nrVehicleBegin('in',footMode.x,footMode.z);
      footMode=null;carPark=null;player.fig.visible=false;
@@ -38378,7 +38383,7 @@ on($('h24InteractBtn'),'click',function(){var c=$('chip_ctx');if(c)c.click();});
   try{
    var gm=window.__h24GetInMode||'';
    if(gm==='steal'){if(window.__S3&&window.__S3.doSteal)window.__S3.doSteal();}
-   else if(gm==='own'&&footMode&&!nr127Air()&&!NR43.climb&&carPark&&daleCarAvailable()&&daleInputAllowed()&&dist2(footMode.x,footMode.z,carPark.x,carPark.z)<30&&(footMode.reason!=='roam'||(footMode.leftCar&&footMode.exitT>.8))){if(footMode.reason==='roam'&&window.__NRVehicleBegin)window.__NRVehicleBegin('in',footMode.x,footMode.z);footMode=null;carPark=null;player.fig.visible=false;player.x=player.mesh.position.x;player.z=player.mesh.position.z;toast('Back in the car');}
+   else if(gm==='own'&&nr1271CanEnterCar()&&carPark&&daleCarAvailable()&&daleInputAllowed()&&dist2(footMode.x,footMode.z,carPark.x,carPark.z)<30&&(footMode.reason!=='roam'||(footMode.leftCar&&footMode.exitT>.8))){if(footMode.reason==='roam'&&window.__NRVehicleBegin)window.__NRVehicleBegin('in',footMode.x,footMode.z);footMode=null;carPark=null;player.fig.visible=false;player.x=player.mesh.position.x;player.z=player.mesh.position.z;toast('Back in the car');}
   }catch(e){}
  });}
 on($('h24MmWrap'),'click',function(){var w=$('mmWrap');if(w&&window.__daleMenu&&window.__daleMenu.isPlaying())w.click();});
@@ -39711,6 +39716,6 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
 </style>
 <script id="nr-v2-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"122.2",stage:"Group Fight Reliability"});</script>
 <script id="nr127-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"126.3",stage:"Movement and Combat Polish"});</script>
-<script id="nr130-core-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"127.0",stage:"Movement & Fighting Rebuild"});</script>
+<script id="nr130-core-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"127.1",stage:"Movement & Combat Flow"});</script>
 </body>
 </html>
