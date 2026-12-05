@@ -38204,6 +38204,59 @@ v2Tick('venueLabels',function(){try{var v=NR11.venue,b=document.querySelector('#
 
 
 })();}catch(e){console.error("NR v2 module failed",e);}
+/* ================= NR CHEAT — garage toggle: every weapon + spawn my car (additive layer, in-IIFE splice) ================= */
+try{(function(){
+var KEY='dale.cheatGarage';
+var on=false; try{on=localStorage.getItem(KEY)==='1';}catch(e){}
+function grant(){
+  if(!S||!S.ownedWeapons||!WEAPONS)return false;
+  var changed=false;
+  for(var k in WEAPONS){ if(Object.prototype.hasOwnProperty.call(WEAPONS,k)&&!S.ownedWeapons[k]){S.ownedWeapons[k]=true;changed=true;} }
+  return changed;
+}
+function spawnCar(){
+  if(!S||!S.playing)return 'not-playing';
+  if(window.__DALE_RACE&&window.__DALE_RACE.active())return 'race';
+  if(!footMode)return 'driving';
+  /* the game's own bring-my-car idiom (impound recovery / garage select) */
+  var x=footMode.x+Math.cos(player.h)*14, z=footMode.z+Math.sin(player.h)*14;
+  player.mesh.position.set(x,0,z);
+  carPark={x:x,z:z};
+  footMode.reason='roam'; footMode.leftCar=true; footMode.exitT=.9;
+  return 'spawned';
+}
+function applyNow(announce){
+  var g=grant(), s=spawnCar();
+  if(announce){
+    if(s==='spawned')toast('Garage cheat: all weapons yours — your car is beside you');
+    else if(s==='driving')toast('Garage cheat: all weapons yours — you are in your car already');
+    else if(s==='race')toast('Garage cheat: all weapons yours — car spawn waits till the race ends');
+    else toast('Garage cheat on — weapons and your car kick in in game');
+  }
+  return {granted:g,car:s};
+}
+function paint(){var b=document.getElementById('nrCheatState');if(b)b.textContent=on?'On':'Off';}
+function insertRow(){
+  if(document.getElementById('nrCheatBtn'))return true;
+  var anchor=document.getElementById('v2HapBtn')||document.getElementById('setFsBtn');
+  if(!anchor||!anchor.parentNode)return false;
+  var row=document.createElement('div');row.className='rowline';row.style.marginTop='14px';
+  row.innerHTML='<span>Garage cheat <small style="opacity:.65">(every weapon + my car)</small></span><b id="nrCheatState">'+(on?'On':'Off')+'</b>';
+  var b=document.createElement('button');b.className='btn ghost';b.id='nrCheatBtn';b.textContent='Toggle garage cheat';
+  b.onclick=function(){
+    on=!on; try{localStorage.setItem(KEY,on?'1':'0');}catch(e){}
+    paint();
+    if(on)applyNow(true); else toast('Garage cheat off — weapons already given stay in your save');
+  };
+  anchor.parentNode.insertBefore(row,anchor.nextSibling);
+  anchor.parentNode.insertBefore(b,row.nextSibling);
+  return true;
+}
+if(!insertRow()){var n=0,iv=setInterval(function(){if(insertRow()||++n>40)clearInterval(iv);},500);}
+setInterval(function(){ if(on&&S&&S.playing)grant(); },1000);
+window.__NRCheat={version:'1.0',state:function(){return {on:on,owned:(S&&S.ownedWeapons)?Object.keys(S.ownedWeapons).filter(function(k){return S.ownedWeapons[k];}):null,onFoot:!!footMode,car:(player&&player.mesh)?{x:player.mesh.position.x,z:player.mesh.position.z}:null,me:footMode?{x:footMode.x,z:footMode.z}:null};},apply:function(){return applyNow(false);}};
+})();}catch(e){console.error('NR cheat module failed',e);}
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
