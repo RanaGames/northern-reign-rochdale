@@ -38320,6 +38320,39 @@ setInterval(assertOff,2000);
 window.__NRMobilePerf={version:'1.0',state:function(){return {mobile:isMobile,interventions:interventions,nr85Active:(typeof NR85!=='undefined'&&NR85)?!!NR85.active:null};}};
 })();}catch(e){console.error('NR mobile perf module failed',e);}
 
+/* ================= NR PEOPLE POLISH — character material + shadow lift (additive layer, in-IIFE splice):
+   the CM bodies already carry the game; this makes them read richer — the shared CM material
+   answers light less chalkily (roughness .88 -> .68) and every modelled body casts a real
+   shadow instead of relying on the flat blob alone. Material params + shadow flags only:
+   no geometry, no new textures, no save keys. ================= */
+try{(function(){
+var polished=0;
+function polishFig(fig){
+  try{
+    if(!fig||!fig.userData||!fig.userData.cmb||fig.userData.__nrPolished)return;
+    fig.userData.__nrPolished=true;
+    var outer=fig.userData.cmb.outer;if(!outer)return;
+    outer.traverse(function(o){if(o&&o.isMesh){o.castShadow=true;}});
+    polished++;
+  }catch(e){}
+}
+try{
+  if(typeof CM!=='undefined'&&CM&&CM.mat){CM.mat.roughness=.68;CM.mat.needsUpdate=true;}
+}catch(e){}
+if(typeof cmAttach==='function'){
+  var _cmAttach=cmAttach;
+  cmAttach=function(fig,archKey,pal){var r=_cmAttach(fig,archKey,pal);polishFig(fig);return r;};
+}
+function sweep(){
+  try{if(typeof player!=='undefined'&&player&&player.fig)polishFig(player.fig);}catch(e){}
+  try{if(typeof peds!=='undefined'&&peds)peds.forEach(function(p){polishFig(p&&(p.fig||p.mesh));});}catch(e){}
+  try{var L=window.__LEADERS&&window.__LEADERS.list;if(L)L.forEach(function(e){polishFig(e&&(e.fig||e.mesh));});}catch(e){}
+}
+setTimeout(sweep,6000);
+setTimeout(sweep,20000);
+window.__NRPeoplePolish={version:'1.0',state:function(){return {roughness:(typeof CM!=='undefined'&&CM&&CM.mat)?CM.mat.roughness:null,polished:polished};}};
+})();}catch(e){console.error('NR people polish module failed',e);}
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
