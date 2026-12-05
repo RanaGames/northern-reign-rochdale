@@ -42,7 +42,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Northern Reign">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Northern Reign — v127.0 Movement & Fighting Rebuild</title>
+<title>Northern Reign — v127.2 Camera & Vault Polish</title>
 <meta name="nr-build" content="13.2">
 <!-- NR v7.6: stability, checkpoint recovery and indexed race routes; single-file edition. -->
 <!-- NR v5.0: collision and pedestrian broad-phase optimization; single-file edition. -->
@@ -10530,13 +10530,17 @@ function nr43World(before,dt,r){if(!before||dt<=0)return;var list=nr43List(r);li
 function nr43PointIn(a,x,z,pad){var dx=x-a.x,dz=z-a.z;return Math.abs(dx*a.rx+dz*a.rz)<a.hw+pad&&Math.abs(dx*a.fx+dz*a.fz)<a.hl+pad;}
 function nr43FootCars(){return (NR43.walkList||nr43List(null)).filter(function(a){return a.kind!=='barrier';});}
 function nr43WalkBlock(x,z,ox,oz){return (NR43.walkList||nr43List(null)).some(function(a){return nr43PointIn(a,x,z,2.5)&&!nr43PointIn(a,ox,oz,2.5);});}
-function nr43ClimbPlan(){if(!footMode||!daleInputAllowed()||nr127Air()||NR43.climb||document.body.classList.contains('nr30-fight'))return null;var all=NR43.walkList||nr43List(null),best=null,bd=15;
+function nr1272VaultAllowed(){return !!(nr1271CanEnterCar()&&daleInputAllowed()&&!document.hidden&&!combat.f5GrabRecoverT&&!combat.blockStunT&&!(footMode.nr127Jump&&footMode.nr127Jump.land>0)&&!custody&&!arrestSeq&&!document.body.classList.contains('nr30-fight'));}
+function nr1272LandingClear(x,z,people){return !people.some(function(p){return Math.hypot(p.x-x,p.z-z)<16;});}
+function nr43ClimbPlan(){if(!nr1272VaultAllowed())return null;var all=NR43.walkList||nr43List(null),best=null,bd=15;
  all.filter(function(a){return a.kind!=='barrier';}).forEach(function(a){var m=NR43.state.get(a.id),stationary=nr43Park(a)||(a.kind==='traffic'&&!(a.obj.spd>2)&&!a.obj.nr36Crew&&!(a.obj.chaseT>0));if(!stationary||a.spec.body==='van'||m&&Math.hypot(m.pushX||0,m.pushZ||0)>4)return;var dx=footMode.x-a.x,dz=footMode.z-a.z,l=dx*a.fx+dz*a.fz,w=dx*a.rx+dz*a.rz,side=Math.abs(w)/a.hw>=Math.abs(l)/a.hl;var ax=side?a.rx:a.fx,az=side?a.rz:a.fz,sg=(side?w:l)<0?-1:1,extent=side?a.hw:a.hl,ex=a.x-ax*sg*(extent+9),ez=a.z-az*sg*(extent+9),dist=Math.hypot(dx,dz)-extent;
- if(dist>bd||Math.hypot(dx,dz)>extent+19||footBlocked(ex,ez)||all.some(function(b){return b!==a&&nr43PointIn(b,ex,ez,4);}))return;for(var i=1;i<=5;i++){var t=i/5;var px=footMode.x+(ex-footMode.x)*t,pz=footMode.z+(ez-footMode.z)*t;if(footBlocked(px,pz)||all.some(function(b){return b!==a&&nr43PointIn(b,px,pz,2.5);}))return;}
+ if(dist>bd||Math.hypot(dx,dz)>extent+19||!nr890Bound(ex,ez)||footBlocked(ex,ez)||!nr1272LandingClear(ex,ez,nr1271NearbyPeople(ex,ez))||all.some(function(b){return b!==a&&nr43PointIn(b,ex,ez,4);}))return;for(var i=1;i<=5;i++){var t=i/5;var px=footMode.x+(ex-footMode.x)*t,pz=footMode.z+(ez-footMode.z)*t;if(footBlocked(px,pz)||all.some(function(b){return b!==a&&nr43PointIn(b,px,pz,2.5);}))return;}
  bd=dist;best={id:a.id,x:a.x,z:a.z,sx:footMode.x,sz:footMode.z,ex:ex,ez:ez,roof:a.spec.body==='suv'?22:16,clock:0,foot:footMode,day:S.day};});return best;}
 function nr43StartClimb(){var a=nr43ClimbPlan();if(!a)return false;NR43.climb=a;daleNeutralInputs();return true;}
 function nr43ClimbTick(dt){var a=NR43.climb;if(!a)return;var car=nr43FootCars().find(function(b){return b.id===a.id;});if(!footMode||footMode!==a.foot||S.day!==a.day||custody||arrestSeq||!car||Math.hypot(car.x-a.x,car.z-a.z)>4){if(footMode&&footMode===a.foot){footMode.x=a.sx;footMode.z=a.sz;player.x=a.sx;player.z=a.sz;player.fig.position.set(a.sx,0,a.sz);}NR43.climb=null;return;}
- a.clock+=dt;var t=clamp(a.clock/1.1,0,1),ease=t*t*(3-2*t),y=a.roof*Math.min(1,t/.27,(1-t)/.25);footMode.x=a.sx+(a.ex-a.sx)*ease;footMode.z=a.sz+(a.ez-a.sz)*ease;footMode.vx=footMode.vz=0;player.x=footMode.x;player.z=footMode.z;player.fig.position.set(player.x,y,player.z);player.fig.rotation.y=Math.atan2(a.ex-a.sx,a.ez-a.sz)+Math.PI;
+ a.clock+=dt;var t=clamp(a.clock/1.1,0,1);
+ if((t>.68&&(!nr1272LandingClear(a.ex,a.ez,nr1271NearbyPeople(a.ex,a.ez))||nr43FootCars().some(function(b){return b.id!==a.id&&nr43PointIn(b,a.ex,a.ez,4);})))||pReact.kdT>0||pReact.staggerT>0||S.hp<=0){footMode.x=a.sx;footMode.z=a.sz;footMode.vx=footMode.vz=0;player.x=a.sx;player.z=a.sz;player.fig.position.set(a.sx,0,a.sz);NR43.climb=null;return;}
+ var ease=t*t*(3-2*t),y=a.roof*Math.min(1,t/.27,(1-t)/.25);footMode.x=a.sx+(a.ex-a.sx)*ease;footMode.z=a.sz+(a.ez-a.sz)*ease;footMode.vx=footMode.vz=0;player.x=footMode.x;player.z=footMode.z;player.fig.position.set(player.x,y,player.z);player.fig.rotation.y=Math.atan2(a.ex-a.sx,a.ez-a.sz)+Math.PI;
  var u=player.fig.userData,k=Math.sin(t*Math.PI);if(u&&u.body){u.body.rotation.x=.38*k;u.legL.hip.rotation.x=-.72*k;u.legR.hip.rotation.x=-.35*k;u.legL.shin.rotation.x=.7*k;u.legR.shin.rotation.x=.48*k;u.armL.sh.rotation.x=-1.05*k;u.armR.sh.rotation.x=-1.05*k;if(u.hmOn)hmSyncPose(player.fig);else if(u.glbOn)tsSyncPose(player.fig);else if(u.cmbOn)cmSyncPose(player.fig);}if(t>=1){player.fig.position.y=0;NR43.climb=null;}}
 window.__NR43={climb:nr43StartClimb,canClimb:function(){return !!nr43ClimbPlan();},audit:function(){return {contacts:NR43.contacts,impacts:NR43.impacts,climbing:!!NR43.climb};}};
 
@@ -10700,6 +10704,16 @@ function nr44Stall(p,dt,moved,trying){if(p.nr44Yield){p.nr44Stall=0;return;}if(!
  var r=p.__ls27;if(r&&r.state==='TRAVELLING'&&!r.suspended&&!nr70Owned(p)){r.nr70Failed=r.anchor;r.nr70Retry=gameT+25;if(r.anchor){r.anchor.occ=Math.max(0,r.anchor.occ-1);r.anchor=null;}r.state='IDLE';r.decideAt=gameT+1+Math.random()*2;p.tx=p.x;p.tz=p.z;}
  else if(!p.__en37&&!(p.__cv36&&p.__cv36.convo)&&!(p.s2FleeT>0)&&!(p.diveT>0)){p.waitT=0;p.tx=p.x;p.tz=p.z;}}
 
+/* NR127.2: conservative on-foot camera clearance. Never changes player collision. */
+function nr1272CameraFraction(fx,fz,px,pz,blocked){
+ var d=Math.hypot(px-fx,pz-fz);if(!Number.isFinite(d)||d<1||blocked(fx,fz))return 1;
+ var n=Math.min(32,Math.max(1,Math.ceil(d/4))),last=0;
+ for(var i=1;i<=n;i++){var t=i/n;if(blocked(fx+(px-fx)*t,fz+(pz-fz)*t)){var lo=last,hi=t;for(var j=0;j<5;j++){var m=(lo+hi)*.5;if(blocked(fx+(px-fx)*m,fz+(pz-fz)*m))hi=m;else lo=m;}return Math.max(0,lo-2/d);}last=t;}return 1;
+}
+function nr1272CameraPosition(p,f){if(!f||!Number.isFinite(p.x+p.y+p.z+f.x+f.z)||typeof pf89On!=='function'||!pf89On()||Math.hypot(p.x-f.x,p.z-f.z)>200)return p;
+ var k=nr1272CameraFraction(f.x,f.z,p.x,p.z,pf89Foot);if(k>=1)return p;
+ return {x:f.x+(p.x-f.x)*k,y:Math.max(p.y,19+(1-k)*18),z:f.z+(p.z-f.z)*k};
+}
 /* NR127: shared on-foot movement and grounded jump. No new engine or persisted fields. */
 function nr127Air(){return !!(footMode&&footMode.nr127Jump&&footMode.nr127Jump.y>0);}
 function nr127Owned(){return !!(combat.f5Grab||combat.dodgeT>0||(typeof V2F!=='undefined'&&(V2F.hold||V2F.fin)));}
@@ -10733,7 +10747,7 @@ function nr1271NearbyPeople(x,z){var out=[],seen=new Set();function add(q){if(!q
  combatHostiles().forEach(function(h){add(h.o);});if(typeof peds!=='undefined')peds.forEach(function(p){if(nr890PedTarget(p))add(p);});return out;}
 function nr1271CanEnterCar(){return !!(footMode&&!nr127Air()&&!NR43.climb&&!nrVehicleAnim&&S.hp>0&&combat.phase==='idle'&&!combat.f5Charge&&!combat.blockHeld&&!combat.blocking&&!nr127Owned()&&!(pReact.kdT>0)&&!(pReact.staggerT>0)&&!(combat.hitStopT>0));}
 function nr130WalkPlayer(dt){
- var o=footMode,inp=nr127MoveInput(),x=inp.x,z=inp.z;
+ var o=footMode;if(NR43.climb){o.vx=o.vz=0;return;}var inp=nr127MoveInput(),x=inp.x,z=inp.z;
  dt=clamp(Number.isFinite(dt)?dt:0,0,.08);
  var disabled=!daleInputAllowed()||document.hidden||S.hp<=0||nr127Owned()||NR43.climb||pReact.staggerT>0||pReact.kdT>0||combat.hitStopT>0;
  var activeSwing=combat.phase!=='idle',guard=!!combat.blockHeld||!!combat.blocking;
@@ -24012,7 +24026,7 @@ var chaseCamEnabled=true; /* v30.54 trial flag (default ON) */
      CC.lastDist=dist;CC.lastSf=sf;
      if(typeof shake!=='undefined'&&shake>0){var sh=nr91Shake(gameT,shake*(S.ui&&S.ui.nr16Calm===1?.24:.75));tp.x+=sh[0];tp.z+=sh[1];} /* crash shake rides along, shipped idiom */
     }
-    nr45CameraClear(tp,footMode||player,dt);
+    if(!actF)nr45CameraClear(tp,player,dt);
     if(CC.owning&&CC.pos&&Math.hypot(CC.pos.x-tp.x,CC.pos.z-tp.z)>500){CC.pos={x:tp.x,y:tp.y,z:tp.z};CC.look={x:tl.x,y:tl.y,z:tl.z};CC.blendClock=CC.blendT;CC.exiting=false;}
     if(!CC.owning){ /* activation: capture the live placement as the blend origin */
      CC.owning=true;CC.blendClock=0;
@@ -24043,7 +24057,8 @@ var chaseCamEnabled=true; /* v30.54 trial flag (default ON) */
         instead of snapping. */
      moveToward(CC.pos,tp,CC.stepCap*Math.min(3,dt*60));moveToward(CC.look,tl,CC.lookCap*Math.min(3,dt*60));
     }
-    camera.position.set(CC.pos.x,CC.pos.y,CC.pos.z);
+    var safePos=actF?nr1272CameraPosition(CC.pos,footMode):CC.pos;
+    camera.position.set(safePos.x,safePos.y,safePos.z);
     camera.lookAt(CC.look.x,CC.look.y,CC.look.z);
     var st=Math.sqrt((CC.pos.x-prevAx)*(CC.pos.x-prevAx)+(CC.pos.y-prevAy)*(CC.pos.y-prevAy)+(CC.pos.z-prevAz)*(CC.pos.z-prevAz));
     CC.lastStep=Math.round(st*10)/10;if(st>CC.maxStep)CC.maxStep=Math.round(st*10)/10;
@@ -25499,6 +25514,7 @@ var interface60Enabled=true; /* v30.60 master flag (default ON) */
     if(P2.y<5)P2.y=5; /* never below the floor */
    }
   }
+  if(mode==='foot')P2=nr1272CameraPosition(P2,subj);
   camera.position.set(P2.x,P2.y,P2.z);
   camera.lookAt(L2.x,L2.y,L2.z);
   IF.lastAdj={mode:mode,th:Math.round(th*1000)/1000,k:Math.round(k*1000)/1000,dh:Math.round(dh*10)/10,pit:(mode==='foot'?Math.round(IF.pitF*1000)/1000:0)};
@@ -39716,6 +39732,6 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
 </style>
 <script id="nr-v2-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"122.2",stage:"Group Fight Reliability"});</script>
 <script id="nr127-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"126.3",stage:"Movement and Combat Polish"});</script>
-<script id="nr130-core-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"127.1",stage:"Movement & Combat Flow"});</script>
+<script id="nr130-core-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"127.2",stage:"Camera & Vault Polish"});</script>
 </body>
 </html>
