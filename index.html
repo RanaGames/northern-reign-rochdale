@@ -2568,8 +2568,8 @@ var NRHot={mobile:!!(/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)||(nav
 /* NR13.2: separate resolution from costly effects, and measure actual target cadence. */
 function nrHotBudget(){return NRHot.losses?750000:NRHot.mobile?(NRHot.high?1250000:1050000):(NRHot.high?1600000:1250000);}
 function nrHotRatio(cap,w,h,dpr){return Math.min(dpr||1,cap,Math.sqrt(nrHotBudget()/Math.max(1,w*h)));}
-function nrHotMax(tier){return NRHot.losses?1.05:(tier===0?1.35:(NRHot.mobile?1.40:1.75));}
-function nrHotStart(tier){return NRHot.losses?.90:(tier===0?1.25:(NRHot.mobile?1.25:1.60));}
+function nrHotMax(tier){return NRHot.losses?1.05:(tier===0?1.35:(NRHot.mobile?1.20:1.75));}
+function nrHotStart(tier){return NRHot.losses?.90:(tier===0?1.25:(NRHot.mobile?1.10:1.60));}
 function nrHotLimited(){return NRHot.mobile||!NRHot.high;}
 /* NR14: phase-based cadence, no catch-up frames following a stall. */
 function nr14FrameGate(now,next,limited){
@@ -38298,6 +38298,27 @@ setInterval(refresh,400);
 refresh();
 window.__NRHudGTA={version:'1.0',state:function(){return {chip:chip.querySelector('.wn').textContent,chipShown:chip.style.display==='flex',offHidden:document.querySelectorAll('[data-nr30-off="1"]').length};}};
 })();}catch(e){console.error('NR HUD GTA module failed',e);}
+
+/* ================= NR MOBILE PERF — phone stability pass (additive layer, in-IIFE splice):
+   on mobile the NR85 post chain (full-screen render target + depth texture) stays OFF — the tab
+   kill on vehicle entry is a memory spike, and the post chain is the biggest single block of
+   graphics memory in the game. The game's own heat governor only sheds it after pressure
+   builds; this layer pre-empts it. Desktop untouched. ================= */
+try{(function(){
+var isMobile=false;
+try{isMobile=!!(typeof NRHot!=='undefined'&&NRHot&&NRHot.mobile);}catch(e){}
+if(!isMobile){try{isMobile=/iPhone|iPad|iPod|Android/i.test(navigator.userAgent||'')||(!!window.matchMedia&&matchMedia('(pointer:coarse)').matches&&Math.min(screen.width,screen.height)<900);}catch(e){}}
+var interventions=0;
+function assertOff(){
+  if(!isMobile)return;
+  try{
+    if(typeof NR85!=='undefined'&&NR85&&NR85.active){NR85.active=false;interventions++;}
+  }catch(e){}
+}
+assertOff();
+setInterval(assertOff,2000);
+window.__NRMobilePerf={version:'1.0',state:function(){return {mobile:isMobile,interventions:interventions,nr85Active:(typeof NR85!=='undefined'&&NR85)?!!NR85.active:null};}};
+})();}catch(e){console.error('NR mobile perf module failed',e);}
 
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
