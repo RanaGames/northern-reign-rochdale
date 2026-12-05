@@ -38204,10 +38204,66 @@ v2Tick('venueLabels',function(){try{var v=NR11.venue,b=document.querySelector('#
 
 
 })();}catch(e){console.error("NR v2 module failed",e);}
-/* ================= NR CHEAT — garage toggle: every weapon + spawn my car (additive layer, in-IIFE splice) ================= */
+/* ================= NR CHEAT — garage toggle: every weapon + spawn my car + cheat-only pistol (additive layer, in-IIFE splice) ================= */
 try{(function(){
 var KEY='dale.cheatGarage';
 var on=false; try{on=localStorage.getItem(KEY)==='1';}catch(e){}
+/* --- cheat-only pistol: registered here, sold nowhere, granted only by the toggle below --- */
+try{
+  if(typeof WEAPONS!=='undefined'&&!WEAPONS.pistol)WEAPONS.pistol={name:'Pistol',dmg:65,cd:1.5,heat:25,tension:14,knock:26};
+  if(typeof COMBAT!=='undefined'&&COMBAT.chain&&!COMBAT.chain.pistol)COMBAT.chain.pistol=[
+    {ph:[.26,.10,.80],dmg:1.00,knock:1.00,stag:.60},
+    {ph:[.26,.10,.80],dmg:1.00,knock:1.00,stag:.60},
+    {ph:[.34,.12,1.05],dmg:1.35,knock:1.50,stag:.75}];
+  if(typeof F5W!=='undefined'&&!F5W.pistol)F5W.pistol={startup:1.2,recovery:1.3,dmg:1,stamAdd:0,chip:null,comboPer:.02,comboCap:.10};
+}catch(e){console.error('NR cheat pistol registration failed',e);}
+/* --- pistol reach: while a pistol swing is live, stretch the combat ranges, then put them back --- */
+var rngSave=null;
+function rngBoost(){
+  if(rngSave||typeof COMBAT==='undefined')return;
+  rngSave={hitRange:COMBAT.hitRange,stepInMax:COMBAT.stepInMax,lockRange:COMBAT.lockRange,acquireRange:COMBAT.acquireRange};
+  COMBAT.hitRange=185;COMBAT.stepInMax=200;COMBAT.lockRange=260;COMBAT.acquireRange=230;
+  setTimeout(rngRestore,900);
+}
+function rngRestore(){
+  if(!rngSave||typeof COMBAT==='undefined')return;
+  COMBAT.hitRange=rngSave.hitRange;COMBAT.stepInMax=rngSave.stepInMax;COMBAT.lockRange=rngSave.lockRange;COMBAT.acquireRange=rngSave.acquireRange;
+  rngSave=null;
+}
+/* --- gunshot: small synth bang (noise burst + thump), respects the game mute button --- */
+var AC=null;
+function bang(){
+  try{
+    var mb=document.getElementById('muteBtn'); if(mb&&/off/i.test(mb.textContent||''))return;
+    var Ctx=window.AudioContext||window.webkitAudioContext; if(!Ctx)return;
+    AC=AC||new Ctx(); if(AC.state==='suspended')AC.resume();
+    var t=AC.currentTime,dur=.18,buf=AC.createBuffer(1,Math.floor(AC.sampleRate*dur),AC.sampleRate),d=buf.getChannelData(0);
+    for(var i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,2);
+    var src=AC.createBufferSource(); src.buffer=buf;
+    var f=AC.createBiquadFilter(); f.type='lowpass'; f.frequency.value=900;
+    var g=AC.createGain(); g.gain.setValueAtTime(.5,t); g.gain.exponentialRampToValueAtTime(.001,t+dur);
+    src.connect(f); f.connect(g); g.connect(AC.destination); src.start();
+    var o=AC.createOscillator(),og=AC.createGain(); o.type='sine';
+    o.frequency.setValueAtTime(110,t); o.frequency.exponentialRampToValueAtTime(40,t+.15);
+    og.gain.setValueAtTime(.4,t); og.gain.exponentialRampToValueAtTime(.001,t+.16);
+    o.connect(og); og.connect(AC.destination); o.start(); o.stop(t+.17);
+  }catch(e){}
+}
+try{
+  var origStartSwing=combatStartSwing;
+  combatStartSwing=function(){
+    if(S&&S.weapon==='pistol'&&S.playing){ rngBoost(); var ok=origStartSwing(); if(ok)bang(); return ok; }
+    return origStartSwing();
+  };
+  var origApplyHit=combatApplyHit, lastShotSwing=-1;
+  combatApplyHit=function(h,f5){
+    if(S&&S.weapon==='pistol'&&typeof combat!=='undefined'){
+      if(combat.swingId===lastShotSwing)return; /* one bullet, one hit */
+      lastShotSwing=combat.swingId;
+    }
+    return origApplyHit(h,f5);
+  };
+}catch(e){console.error('NR cheat pistol wraps failed',e);}
 function grant(){
   if(!S||!S.ownedWeapons||!WEAPONS)return false;
   var changed=false;
@@ -38254,7 +38310,7 @@ function insertRow(){
 }
 if(!insertRow()){var n=0,iv=setInterval(function(){if(insertRow()||++n>40)clearInterval(iv);},500);}
 setInterval(function(){ if(on&&S&&S.playing)grant(); },1000);
-window.__NRCheat={version:'1.0',state:function(){return {on:on,owned:(S&&S.ownedWeapons)?Object.keys(S.ownedWeapons).filter(function(k){return S.ownedWeapons[k];}):null,onFoot:!!footMode,car:(player&&player.mesh)?{x:player.mesh.position.x,z:player.mesh.position.z}:null,me:footMode?{x:footMode.x,z:footMode.z}:null};},apply:function(){return applyNow(false);}};
+window.__NRCheat={version:'1.1',state:function(){return {on:on,owned:(S&&S.ownedWeapons)?Object.keys(S.ownedWeapons).filter(function(k){return S.ownedWeapons[k];}):null,weapon:S?S.weapon:null,pistol:{inWeapons:!!(typeof WEAPONS!=='undefined'&&WEAPONS.pistol),chain:!!(typeof COMBAT!=='undefined'&&COMBAT.chain&&COMBAT.chain.pistol),f5w:!!(typeof F5W!=='undefined'&&F5W.pistol)},ranges:(typeof COMBAT!=='undefined')?{hitRange:COMBAT.hitRange,stepInMax:COMBAT.stepInMax}:null,onFoot:!!footMode,car:(player&&player.mesh)?{x:player.mesh.position.x,z:player.mesh.position.z}:null,me:footMode?{x:footMode.x,z:footMode.z}:null};},apply:function(){return applyNow(false);},equip:function(k){if(S&&S.ownedWeapons&&S.ownedWeapons[k]){S.weapon=k;return S.weapon;}return null;}};
 })();}catch(e){console.error('NR cheat module failed',e);}
 
 if(window.__daleBoot)window.__daleBoot.gameReady();
