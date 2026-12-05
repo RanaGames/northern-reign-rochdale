@@ -42,7 +42,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Northern Reign">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Northern Reign — v126.2 Borough Personalities</title>
+<title>Northern Reign — v126.4 Balance & Impact Polish</title>
 <meta name="nr-build" content="13.2">
 <!-- NR v7.6: stability, checkpoint recovery and indexed race routes; single-file edition. -->
 <!-- NR v5.0: collision and pedestrian broad-phase optimization; single-file edition. -->
@@ -5329,12 +5329,18 @@ function nr103Drive(u,dt,speed,run,ambient,yawRate,blocked){var v=clamp(Number.i
  if(blocked)target=0;u.nrGait=nr94Ease(clamp(Number(u.nrGait)||0,0,1),target,dt,target>(u.nrGait||0)?(ambient?8:12):14);
  if(u.nrGait<.007&&target===0)u.nrGait=0;
  var ph=Number.isFinite(u.phase)?u.phase:0;if(!blocked&&pace>.5)ph+=dt*nr131Cadence(pace,r);else if(!blocked&&u.nrGait>.007){var neutral=Math.round(ph/Math.PI)*Math.PI;ph+=clamp(neutral-ph,-dt*7,dt*7);}u.phase=((ph%(Math.PI*2))+Math.PI*2)%(Math.PI*2);return u.nrGait;}
-function nr103ResetMotion(fig){var u=fig.userData;u.nr100Pos=null;u.nr94Anim=null;u.curSpd=0;u.nrGait=0;u.nr131Run=0;u.phase=0;delete u.nr41Joint;delete u.nr94Talk;u.nr80Head=0;u.teleT=0;u.atkT=0;u.stagT=0;}
+function nr103ResetMotion(fig){var u=fig.userData;u.nr100Pos=null;u.nr94Anim=null;u.curSpd=0;u.nrGait=0;u.nr131Run=0;u.phase=0;delete u.nr41Joint;delete u.nr128Impact;delete u.nr128WasDown;delete u.nr128GetUp;delete u.nr94Talk;u.nr80Head=0;u.teleT=0;u.atkT=0;u.stagT=0;}
 /* NR41: bounded spring-joint reactions. Combat owns collision and down timers. */
 function nr41Spring(x,v,target,dt,lo,hi){x=Number.isFinite(x)?clamp(x,lo,hi):0;v=Number.isFinite(v)?clamp(v,-12,12):0;target=Number.isFinite(target)?clamp(target,lo,hi):0;dt=clamp(Number.isFinite(dt)?dt:0,0,.05);var n=Math.max(1,Math.ceil(dt/.0125)),h=dt/n;for(var i=0;i<n;i++){v+=(95*(target-x)-12*v)*h;x+=v*h;if(x<lo){x=lo;v=Math.max(0,v);}if(x>hi){x=hi;v=Math.min(0,v);}}return [x,v];}
 function nr110ImpactTargets(down,stagger,sign,seed){var v=Number.isFinite(seed)?Math.sin(seed*8.37)*.12:0;return down?[0,.18+v,-.60+v,.74-v,.38+v,-.62-v,-.46,-.77]:stagger?[sign*.045,-.16,-.20,.22,.16,-.18,-.25,-.20]:[0,0,0,0,0,0,0,0];}
+/* NR128: bounded visual balance and directional hit recovery, no change to damage or save format. */
+function nr128Impact(fig,ang,heavy){if(!fig||!fig.userData||!Number.isFinite(ang)||!Number.isFinite(fig.rotation.y))return;var u=fig.userData,d=ang-fig.rotation.y;u.nr128Impact={side:Math.sin(d),fore:Math.cos(d),strength:heavy?1:.65};}
+function nr128Targets(base,impact){if(!impact)return base;var s=clamp(impact.side,-1,1)*impact.strength,f=clamp(impact.fore,-1,1)*impact.strength;return [s*.24,-f*.23,-.2+s*.16,.22+s*.16,.16-f*.12,-.18-f*.12,-.25,-.20];}
+function nr128BalanceTick(o,dt,before,after,run,grounded){var b=o.nr128Balance||0;dt=clamp(Number.isFinite(dt)?dt:0,0,.05);b=Math.max(0,b-dt);if(!grounded){o.nr128Balance=0;return 0;}if(b<=0&&run&&before>125&&after<before*.32){b=.23;}o.nr128Balance=b;return b;}
+function nr128RecoveryPose(u,t,dur){var k=nr103Smooth01(clamp(t/dur,0,1));u.body.rotation.x-=.45*k;u.body.rotation.z*=1-k;u.body.position.y-=3.1*k;u.legL.hip.rotation.x-=.40*k;u.legR.hip.rotation.x-=.25*k;u.legL.shin.rotation.x-=.82*k;u.legR.shin.rotation.x-=.62*k;u.armL.sh.rotation.x-=.65*k;u.armR.sh.rotation.x-=.48*k;u.armL.fore.rotation.x+=.28*k;u.armR.fore.rotation.x+=.25*k;}
+function nr128Visual(fig,dt,protectedPose){var u=fig.userData,down=Math.abs(fig.rotation.z)>1.1&&!u.cmbSeat,was=u.nr128WasDown;u.nr128WasDown=down;if(down||u.cmbSeat){u.nr128GetUp=0;return false;}if(was&&!down)u.nr128GetUp=.30;var t=u.nr128GetUp||0;u.nr128GetUp=Math.max(0,t-dt);if(protectedPose){if(t>0&&(u.atkT>0||u.blk||u.teleT>0||(u.fa&&u.fa.w>.003)))u.nr128GetUp=0;return false;}if(t>0){nr128RecoveryPose(u,t,.30);return true;}if(typeof player!=='undefined'&&player&&fig===player.fig&&footMode&&footMode.nr128Balance>0&&!nr127Air()){var k=Math.sin(Math.PI*clamp(footMode.nr128Balance/.23,0,1));u.body.rotation.x-=.24*k;u.body.position.y-=.8*k;u.armL.sh.rotation.x-=.45*k;u.armR.sh.rotation.x-=.35*k;u.legL.shin.rotation.x-=.25*k;u.legR.shin.rotation.x-=.20*k;return true;}return false;}
 function nr41JointPose(fig,dt){var u=fig&&fig.userData;if(!u||!u.body||!u.armL||!u.legL)return;var down=Math.abs(fig.rotation.z)>1.1&&!u.cmbSeat,stagger=u.stagT>0&&!u.blk&&!u.cmbSeat,st=u.nr41Joint;if(!down&&!stagger&&!st)return;if(!st){st=u.nr41Joint={p:[0,0,0,0,0,0,0,0],v:[0,0,0,0,0,0,0,0],down:false,hit:false};}var sign=fig.rotation.z<0?-1:1;if(down&&!st.down){st.p[0]=-sign*1.25;st.v[0]=sign*1.8;st.v[2]=-2;st.v[3]=2.4;st.v[4]=-2;st.v[5]=1.6;}if(stagger&&!st.hit&&!down){st.v[1]=-2.4;st.v[2]=-1.4;st.v[3]=1.2;}st.down=down;st.hit=stagger;
- var targets=nr110ImpactTargets(down,stagger,sign,u.seed),energy=0;for(var i=0;i<8;i++){var a=nr41Spring(st.p[i],st.v[i],targets[i],dt,-1.4,1.4);st.p[i]=a[0];st.v[i]=a[1];energy+=Math.abs(a[0])+Math.abs(a[1]);}if(!down&&!stagger&&energy<.025){delete u.nr41Joint;return;}if(u.cmbSeat||(!down&&(u.blk||u.atkT>0||u.teleT>0)))return;var p=st.p;u.body.rotation.z+=p[0];st.lastZ=u.body.rotation.z;st.lastOffset=p[0];u.body.rotation.x+=p[1];u.armL.sh.rotation.x+=p[2];u.armR.sh.rotation.x+=p[3];u.legL.hip.rotation.x+=p[4];u.legR.hip.rotation.x+=p[5];u.legL.shin.rotation.x+=p[6];u.legR.shin.rotation.x+=p[7];u.armL.fore.rotation.x+=clamp(-p[2]*.50,-.45,.45);u.armR.fore.rotation.x+=clamp(-p[3]*.50,-.45,.45);}
+ var targets=nr110ImpactTargets(down,stagger,sign,u.seed),energy=0;if(stagger&&!down)targets=nr128Targets(targets,u.nr128Impact);for(var i=0;i<8;i++){var a=nr41Spring(st.p[i],st.v[i],targets[i],dt,-1.4,1.4);st.p[i]=a[0];st.v[i]=a[1];energy+=Math.abs(a[0])+Math.abs(a[1]);}if(!down&&!stagger&&energy<.025){delete u.nr41Joint;delete u.nr128Impact;return;}if(u.cmbSeat||(!down&&(u.blk||u.atkT>0||u.teleT>0)))return;var p=st.p;u.body.rotation.z+=p[0];st.lastZ=u.body.rotation.z;st.lastOffset=p[0];u.body.rotation.x+=p[1];u.armL.sh.rotation.x+=p[2];u.armR.sh.rotation.x+=p[3];u.legL.hip.rotation.x+=p[4];u.legR.hip.rotation.x+=p[5];u.legL.shin.rotation.x+=p[6];u.legR.shin.rotation.x+=p[7];u.armL.fore.rotation.x+=clamp(-p[2]*.50,-.45,.45);u.armR.fore.rotation.x+=clamp(-p[3]*.50,-.45,.45);}
 function nr80HeadLook(fig,dt,sp,protectedPose){var u=fig.userData,sets=[u.cmbOn&&u.cmb,u.glbOn&&u.glb,u.hmOn&&u.hm];var g=sets[2]||sets[1]||sets[0],head=g&&g.pivots&&g.pivots.Head;if(!head)return;
  if(!head.userData.nr80Neutral)head.userData.nr80Neutral=[head.rotation.x,head.rotation.y,head.rotation.z];var n=head.userData.nr80Neutral;
  var motion=u.nr94Anim,desired=protectedPose?0:clamp((motion&&Number.isFinite(motion.turn)?motion.turn:0)*.035,-.34,.34),idle=!protectedPose&&sp<3?Math.sin(gameT*.52+u.seed)*.12:0,t=u.nr94Talk;if(!protectedPose&&sp<8&&t&&t.until>gameT&&t.other&&t.other!==fig&&t.other.visible){var dx=t.other.position.x-fig.position.x,dz=t.other.position.z-fig.position.z;if(Math.hypot(dx,dz)>2){desired=clamp(nr94Angle(Math.atan2(-dx,-dz)-fig.rotation.y),-.48,.48);idle=0;}}
@@ -5411,7 +5417,7 @@ function animateFigure(fig,dt,speed,run,dive,ambient){
   if(u.stagT>0&&!atk&&!u.blk&&!u.cmbSeat&&Math.abs(fig.rotation.z)<.2&&!(u.fa&&u.fa.w>.003)){var rr30=nr30Recoil(u.stagT);u.body.rotation.x-=rr30.pitch;u.body.rotation.z+=rr30.roll;u.body.position.y-=rr30.drop;u.legL.shin.rotation.x-=rr30.knee;u.legR.shin.rotation.x-=rr30.knee*.65;u.armL.sh.rotation.x-=rr30.knee;u.armR.sh.rotation.x-=rr30.knee*.7;}
 
  try{if(window.__FA86&&__FA86.hook)__FA86.hook(fig,dt);}catch(e){} /* v30.86: recorded fight-animation clips overwrite the pose values above, before the body syncs below copy them onto the modelled bodies */
- if(u.nr122ShotT>0){u.nr122ShotT=Math.max(0,u.nr122ShotT-dt);if(!u.cmbSeat&&Math.abs(fig.rotation.z)<.2&&!(u.stagT>0)){var recoil=Math.sin(Math.PI*Math.min(1,u.nr122ShotT/.26));u.armR.sh.rotation.x=-1.35-.35*recoil;u.armR.fore.rotation.x=-.15;u.armL.sh.rotation.x=-.85;u.armL.fore.rotation.x=-.65;u.body.rotation.x-=.10*recoil;gait=null;nr94Protected=true;}}nr41JointPose(fig,dt);if(u.fa&&u.fa.w>.003)gait=null;u.nr93Step=gait;
+ if(u.nr122ShotT>0){u.nr122ShotT=Math.max(0,u.nr122ShotT-dt);if(!u.cmbSeat&&Math.abs(fig.rotation.z)<.2&&!(u.stagT>0)){var recoil=Math.sin(Math.PI*Math.min(1,u.nr122ShotT/.26));u.armR.sh.rotation.x=-1.35-.35*recoil;u.armR.fore.rotation.x=-.15;u.armL.sh.rotation.x=-.85;u.armL.fore.rotation.x=-.65;u.body.rotation.x-=.10*recoil;gait=null;nr94Protected=true;}}nr41JointPose(fig,dt);if(typeof player!=='undefined'&&player&&fig===player.fig&&footMode&&!nr94Protected&&nr127Pose(u,footMode.nr127Jump)){gait=null;nr94Protected=true;}if(nr128Visual(fig,dt,nr94Protected)){gait=null;nr94Protected=true;}if(u.fa&&u.fa.w>.003)gait=null;u.nr93Step=gait;
  if(u.glbOn)tsSyncPose(fig,gait); /* v30.5: route the same pose onto the GLB pivots (player + tracksuit only) */
   if(u.cmbOn)cmSyncPose(fig,gait);u.nr110Protected=nr94Protected;if(!u.hmOn)nr80HeadLook(fig,dt,sp,nr94Protected); /* v30.15: the same pose values onto the modelled body (every other figure) */
 }
@@ -7037,8 +7043,8 @@ function daleNeutralInputs(){
  Object.keys(input.keys).forEach(function(k){input.keys[k]=false;});
  input.steer=0;input.throttle=0;input.brake=false;input.hb=false;input.sL=false;input.sR=false;
  stickVec.x=0;stickVec.y=0;
- if(footMode){footMode.vx=0;footMode.vz=0;}
- ['gasBtn','brakeBtn','hbBtn','steerL','steerR','sprintBtn','attackBtn'].forEach(function(id){var e=$(id);if(e)e.classList.remove('held');});
+ if(footMode){footMode.vx=0;footMode.vz=0;if(footMode.nr127Jump){footMode.nr127Jump=null;if(typeof player!=='undefined'&&player&&player.fig&&!NR43.climb)player.fig.position.y=0;}}
+  ['gasBtn','brakeBtn','hbBtn','steerL','steerR','sprintBtn','attackBtn'].forEach(function(id){var e=$(id);if(e)e.classList.remove('held');});
  var k=$('stickKnob');if(k)k.style.transform='translate(-50%, -50%)';
  if(typeof combatClearInputs==='function')combatClearInputs();
 }
@@ -7083,7 +7089,7 @@ function daleInputAllowed(){return !!(!(typeof NR215!=='undefined'&&NR215.active
  $('drawerBtn').onclick=function(){document.body.classList.toggle('drawer-open');};
  $('exitCarBtn').onclick=function(){if(!daleInputAllowed()||footMode)return;if(speedNow()>15){toast('Too fast to get out');return;}var spot=nr32ExitSpot(player.x,player.z,player.h,footBlocked);if(!spot){toast('No room to get out here');return;}enterFoot(spot.x,spot.z,'roam');toast('On foot — walk back to the car to get in');};
  window.addEventListener('keydown',function(e){if(!daleInputAllowed()||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target&&e.target.tagName||'')||(e.target&&e.target.isContentEditable))return;if(e.repeat&&/^[efhq]$/i.test(e.key))return;input.keys[e.key.toLowerCase()]=true;if(e.key===' ')input.keys.space=true;if(['arrowup','arrowdown','arrowleft','arrowright',' '].indexOf(e.key)>=0)e.preventDefault();
-   if(e.key===' '&&!e.repeat&&typeof combatPressDodge==='function')combatPressDodge(); /* F3: Space = dodge — combatPressDodge self-gates to ON FOOT only; in a car it returns at once and the key still reaches the driving block as handbrake (input.keys.space above, driving code untouched) */
+   if(e.key===' '&&!e.repeat&&footMode){if(document.body.classList.contains('nr30-fight'))combatPressDodge();else nr127JumpStart();}if(e.key.toLowerCase()==='j'&&!e.repeat&&footMode)nr127JumpStart(); /* F3: Space = dodge — combatPressDodge self-gates to ON FOOT only; in a car it returns at once and the key still reaches the driving block as handbrake (input.keys.space above, driving code untouched) */
    if((e.key==='f'||e.key==='F')&&S&&S.playing){if(!footMode){var eb=$('exitCarBtn');if(eb)eb.click();}else tryAttack();}
    /* E = Enter/Exit vehicle (Stage A §4): unified with the F exit path —
       while driving it routes through the SAME exitCarBtn handler (speed
@@ -7095,8 +7101,8 @@ function daleInputAllowed(){return !!(!(typeof NR215!=='undefined'&&NR215.active
       instead of waiting for the walker's next proximity tick. */
    if((e.key==='e'||e.key==='E')&&S&&S.playing&&!S.paused){
      if(!footMode){var eb2=$('exitCarBtn');if(eb2)eb2.click();}
-     else if(carPark&&daleCarAvailable()){
-       var eDist=dist2(footMode.x,footMode.z,carPark.x,carPark.z);
+     else if(carPark&&daleCarAvailable()&&!nr127Air()){
+        var eDist=dist2(footMode.x,footMode.z,carPark.x,carPark.z);
        var eLock=(footMode.reason!=='roam'||(footMode.leftCar&&footMode.exitT>.8));
        if(eDist<30&&eLock){if(footMode.reason==='roam')nrVehicleBegin('in',footMode.x,footMode.z);footMode=null;carPark=null;player.fig.visible=false;player.x=player.mesh.position.x;player.z=player.mesh.position.z;toast('Back in the car');}
        else if(eDist<80)toast('Walk right up to the car to get in');
@@ -7453,7 +7459,7 @@ function s2ApplyHit(h,w,prof,ci){
  sfxHit(ci,S.weapon);nr33Impact(p.x,p.z,ci===2||combat.f5Heavy?'heavy':'hit');
  combat.hitStopT=COMBAT.hitStop[ci];combat.hitStopPair={a:null,b:p};
  var ang=Math.atan2(p.x-player.x,p.z-player.z);
- combatKnockSlide(p,ang,w.knock*prof.knock); /* same collision-checked slide — never through a wall */
+ nr128Impact(p.mesh,ang,ci===2||combat.f5Heavy);combatKnockSlide(p,ang,w.knock*prof.knock); /* same collision-checked slide — never through a wall */
  if(p.mesh&&p.mesh.userData)p.mesh.userData.stagT=prof.stag;
  addHeat(w.heat);
  if(kind==='civ'){
@@ -7844,9 +7850,7 @@ function combatBlockChip(defBlocking,defX,defZ,defFace,atkX,atkZ,heavy,defLow,ch
 function combatMoveVec(){
  /* the walker's own input mapping (stick + WASD/arrows), read-only —
     used for the dodge direction so a dodge goes where you'd walk */
- var mx=stickVec.x,mz=stickVec.y;
- if(input.keys.w||input.keys.arrowup)mz=-1;if(input.keys.s||input.keys.arrowdown)mz=1;
- if(input.keys.a||input.keys.arrowleft)mx=-1;if(input.keys.d||input.keys.arrowright)mx=1;
+ var nr127Input=nr127MoveInput(),mx=nr127Input.x,mz=nr127Input.z;
  var ml=Math.sqrt(mx*mx+mz*mz);if(ml>1){mx/=ml;mz/=ml;ml=1;}
  return {x:mx,z:mz};
 }
@@ -7856,7 +7860,7 @@ function combatPressDodge(){
     and out of block; NEVER out of startup/contact, hitstun or knockdown.
     On foot only — this is never called from the driving input path, so
     Space keeps its handbrake job in the car. */
- if(!daleInputAllowed()||!footMode)return false;
+ if(!daleInputAllowed()||!footMode||nr127Air()||NR43.climb)return false;
  if(typeof phoneOpen!=='undefined'&&phoneOpen)return false;
  if(combat.hitStopT>0||combat.dodgeT>0||combat.dodgeCdT>0)return false;
  if(pReact.staggerT>0||pReact.kdT>0)return false; /* no cancelling hitstun/knockdown */
@@ -8084,7 +8088,7 @@ function combatPlayerHit(attackerO,heavy,dmg){
  nr33Impact(footMode.x,footMode.z,heavy?'heavy':'hit');
   if(pReact.stunImmuneT>0)return dmg; /* damage lands; no stagger/knockback/knockdown */
  var ang=Math.atan2(footMode.x-attackerO.x,footMode.z-attackerO.z);
- combatKnockSlidePlayer(ang,heavy?COMBAT.enemyKnock.heavy:COMBAT.enemyKnock.light);
+ nr128Impact(player.fig,ang,heavy);combatKnockSlidePlayer(ang,heavy?COMBAT.enemyKnock.heavy:COMBAT.enemyKnock.light);
  pReact.staggerT=heavy?COMBAT.enemyStag.heavy:COMBAT.enemyStag.light;
  if(player.fig)player.fig.userData.stagT=pReact.staggerT;
  pReact.stagGapT=0;pReact.stunN=(pReact.stunN||0)+1;
@@ -8142,7 +8146,7 @@ function combatApplyHit(h,f5Factor){
  if(ci===2)shake=Math.max(shake,COMBAT.shakeFin); /* finisher only */
  var ang=Math.atan2(o.x-player.x,o.z-player.z);
  var immune=o.stunImmuneT>0;
- if(!immune)combatKnockSlide(o,ang,blocked?(f5Hv?F5.heavyBlockPush:(ci===2?COMBAT.blockKnock.heavy:COMBAT.blockKnock.light)):w.knock*prof.knock); /* F5: blocked charged heavy pushes 18u (shipped heavy 12) */
+ if(!immune&&!blocked)nr128Impact(o.mesh,ang,f5Hv||ci===2);if(!immune)combatKnockSlide(o,ang,blocked?(f5Hv?F5.heavyBlockPush:(ci===2?COMBAT.blockKnock.heavy:COMBAT.blockKnock.light)):w.knock*prof.knock); /* F5: blocked charged heavy pushes 18u (shipped heavy 12) */
  if(blocked&&f5Hv)o.blockStunT=F5.heavyBlockStun; /* F5: 0.45s blockstun from a blocked charged heavy */
  else if(blocked&&ci===2)o.blockStunT=COMBAT.blockStunHeavy;
  if(blocked&&f5GuardBreak(stamBeforeE,o.stam)){f5ApplyStagger(o,F5.guardBreakStagger);feedPush('GUARD BREAK!','good',2400);} /* F5: a blocked hit that empties the blocker's stamina breaks the guard (any hit; heavies are the best tool) */
@@ -8201,7 +8205,7 @@ function combatResolveContact(){
  }
 }
 function combatPressAttack(){
- if(!daleInputAllowed()||!footMode)return;
+ if(!daleInputAllowed()||!footMode||nr127Air()||NR43.climb)return;
  if(pReact.staggerT>0||pReact.kdT>0)return; /* F2: you can't swing while staggered or downed */
  if(combat.blockStunT>0||combat.dodgeT>0)return; /* F3: blockstun holds your arms; a dodge step can't be swung out of */
  if(combat.f5Grab||combat.f5GrabRecoverT>0)return; /* F5: a grab (or its whiff recovery) owns the arms */
@@ -8272,7 +8276,7 @@ function updateCombatF1(dt){
      machine idle + not downed + not mid-dodge. The dodge step moves the
      player through the same collision-checked slide as knockback, so a
      dodge can never pass through a wall or another character. --- */
-  combat.blocking=combat.blockHeld&&combat.phase==='idle'&&!combat.f5Charge&&pReact.kdT<=0&&pReact.staggerT<=0&&combat.dodgeT<=0&&!combat.f5Grab; /* F5: no blocking mid-charge (a charge is a committed wind-up, not a guard) */
+  combat.blocking=!nr127Air()&&!NR43.climb&&combat.blockHeld&&combat.phase==='idle'&&!combat.f5Charge&&pReact.kdT<=0&&pReact.staggerT<=0&&combat.dodgeT<=0&&!combat.f5Grab; /* F5: no blocking mid-charge (a charge is a committed wind-up, not a guard) */
   if(player.fig)player.fig.userData.blk=combat.blocking; /* block pose hook for animateFigure (presentation only) */
   /* F5: block AGE (the parry clock), the counter window, the combo timer
      and the grapple timers all tick here, beside the shipped timers */
@@ -10770,7 +10774,7 @@ function nr43World(before,dt,r){if(!before||dt<=0)return;var list=nr43List(r);li
 function nr43PointIn(a,x,z,pad){var dx=x-a.x,dz=z-a.z;return Math.abs(dx*a.rx+dz*a.rz)<a.hw+pad&&Math.abs(dx*a.fx+dz*a.fz)<a.hl+pad;}
 function nr43FootCars(){return (NR43.walkList||nr43List(null)).filter(function(a){return a.kind!=='barrier';});}
 function nr43WalkBlock(x,z,ox,oz){return (NR43.walkList||nr43List(null)).some(function(a){return nr43PointIn(a,x,z,2.5)&&!nr43PointIn(a,ox,oz,2.5);});}
-function nr43ClimbPlan(){if(!footMode||!daleInputAllowed()||NR43.climb||document.body.classList.contains('nr30-fight'))return null;var all=NR43.walkList||nr43List(null),best=null,bd=15;
+function nr43ClimbPlan(){if(!footMode||!daleInputAllowed()||nr127Air()||NR43.climb||document.body.classList.contains('nr30-fight'))return null;var all=NR43.walkList||nr43List(null),best=null,bd=15;
  all.filter(function(a){return a.kind!=='barrier';}).forEach(function(a){var m=NR43.state.get(a.id),stationary=nr43Park(a)||(a.kind==='traffic'&&!(a.obj.spd>2)&&!a.obj.nr36Crew&&!(a.obj.chaseT>0));if(!stationary||a.spec.body==='van'||m&&Math.hypot(m.pushX||0,m.pushZ||0)>4)return;var dx=footMode.x-a.x,dz=footMode.z-a.z,l=dx*a.fx+dz*a.fz,w=dx*a.rx+dz*a.rz,side=Math.abs(w)/a.hw>=Math.abs(l)/a.hl;var ax=side?a.rx:a.fx,az=side?a.rz:a.fz,sg=(side?w:l)<0?-1:1,extent=side?a.hw:a.hl,ex=a.x-ax*sg*(extent+9),ez=a.z-az*sg*(extent+9),dist=Math.hypot(dx,dz)-extent;
  if(dist>bd||Math.hypot(dx,dz)>extent+19||footBlocked(ex,ez)||all.some(function(b){return b!==a&&nr43PointIn(b,ex,ez,4);}))return;for(var i=1;i<=5;i++){var t=i/5;var px=footMode.x+(ex-footMode.x)*t,pz=footMode.z+(ez-footMode.z)*t;if(footBlocked(px,pz)||all.some(function(b){return b!==a&&nr43PointIn(b,px,pz,2.5);}))return;}
  bd=dist;best={id:a.id,x:a.x,z:a.z,sx:footMode.x,sz:footMode.z,ex:ex,ez:ez,roof:a.spec.body==='suv'?22:16,clock:0,foot:footMode,day:S.day};});return best;}
@@ -10812,7 +10816,7 @@ function loop(ms){
   policeSeqTick(dt); /* POLICE STAGE 1: the arrest sequence advances on real dt while the world holds */
   if(gdt>0){
    if(nrVehicleAnim)daleNeutralInputs();
-   var nr43Before=nr43Snapshot(null);NR43.walkList=Array.from(nr43Before.values());try{updateGame(gdt,dt);}finally{NR43.walkList=null;}if(S&&S.playing&&!custody&&!arrestSeq)nr43World(nr43Before,gdt,null);nr62Scene(gdt,footMode||player,traffic,!custody&&!arrestSeq,!!footMode&&!nrVehicleAnim&&!NR43.climb);if(!custody&&!arrestSeq)nr11Ambient(gdt,footMode||player);
+   var nr43Before=nr43Snapshot(null);NR43.walkList=Array.from(nr43Before.values());try{updateGame(gdt,dt);}finally{NR43.walkList=null;}if(S&&S.playing&&!custody&&!arrestSeq)nr43World(nr43Before,gdt,null);nr62Scene(gdt,footMode||player,traffic,!custody&&!arrestSeq,!!footMode&&!nrVehicleAnim&&!NR43.climb&&!nr127Air());if(!custody&&!arrestSeq)nr11Ambient(gdt,footMode||player);
   }
    nrSafeWorld("post-update");
   /* camera follows foot or car */
@@ -10936,6 +10940,16 @@ function nr44Stall(p,dt,moved,trying){if(p.nr44Yield){p.nr44Stall=0;return;}if(!
  var r=p.__ls27;if(r&&r.state==='TRAVELLING'&&!r.suspended&&!nr70Owned(p)){r.nr70Failed=r.anchor;r.nr70Retry=gameT+25;if(r.anchor){r.anchor.occ=Math.max(0,r.anchor.occ-1);r.anchor=null;}r.state='IDLE';r.decideAt=gameT+1+Math.random()*2;p.tx=p.x;p.tz=p.z;}
  else if(!p.__en37&&!(p.__cv36&&p.__cv36.convo)&&!(p.s2FleeT>0)&&!(p.diveT>0)){p.waitT=0;p.tx=p.x;p.tz=p.z;}}
 
+/* NR127: shared on-foot movement and grounded jump. No new engine or persisted fields. */
+function nr127Air(){return !!(footMode&&footMode.nr127Jump&&footMode.nr127Jump.y>0);}
+function nr127Owned(){return !!(combat.f5Grab||combat.dodgeT>0||(typeof V2F!=='undefined'&&(V2F.hold||V2F.fin)));}
+function nr127MoveInput(){var k=input.keys,x=stickVec.x,z=stickVec.y,kx=(k.d||k.arrowright?1:0)-(k.a||k.arrowleft?1:0),kz=(k.s||k.arrowdown?1:0)-(k.w||k.arrowup?1:0);if(k.a||k.d||k.w||k.s||k.arrowup||k.arrowdown||k.arrowleft||k.arrowright){x=kx;z=kz;if(window.__NR127Camera){var r=window.__NR127Camera(x,z);x=r.x;z=r.z;}}var m=Math.hypot(x,z);if(!Number.isFinite(m))return {x:0,z:0};return {x:x/Math.max(1,m),z:z/Math.max(1,m)};}
+function nr127JumpAllowed(){return !!(footMode&&daleInputAllowed()&&!document.hidden&&S.hp>0&&!NR43.climb&&!NR98.active&&!(typeof NR41Scene!=='undefined'&&NR41Scene.active)&&!(window.__DALE_RACE&&window.__DALE_RACE.active())&&!nr127Owned()&&combat.phase==='idle'&&!combat.f5Charge&&!combat.blockHeld&&!combat.blocking&&!(combat.hitStopT>0)&&!(combat.blockStunT>0)&&!(combat.f5GrabRecoverT>0)&&!(pReact.staggerT>0)&&!(pReact.kdT>0)&&!nr127Air()&&!(footMode.nr127Jump&&footMode.nr127Jump.land>0));}
+function nr127JumpStart(){if(!nr127JumpAllowed())return false;footMode.nr127Jump={y:.01,v:48,t:0,land:0};return true;}
+function nr127JumpStep(j,dt,cancel){if(!j)return 0;dt=clamp(Number.isFinite(dt)?dt:0,0,.05);if(cancel){j.y=0;j.v=0;j.land=0;return 0;}if(j.y>0){j.t+=dt;j.y+=j.v*dt-68*dt*dt;j.v-=136*dt;if(j.y<=0){j.y=0;j.v=0;j.land=.19;}}else j.land=Math.max(0,j.land-dt);return Math.max(0,j.y);}
+function nr127FootStep(o,dt,clear){var n=Math.max(1,Math.ceil(Math.hypot(o.vx,o.vz)*dt/3)),h=dt/n;for(var i=0;i<n;i++){var x=clamp(o.x+o.vx*h,-9480,8480),z=clamp(o.z+o.vz*h,-6480,15480);if(clear(o.x,o.z,x,z)){o.x=x;o.z=z;continue;}var firstX=Math.abs(o.vx)>=Math.abs(o.vz);for(var k=0;k<2;k++){if((k===0)===firstX){if(clear(o.x,o.z,x,o.z))o.x=x;else o.vx=0;}else{if(clear(o.x,o.z,o.x,z))o.z=z;else o.vz=0;}}}}
+function nr127Pose(u,j){var air=j&&j.y>0,land=j&&j.land>0;if(!air&&!land)return false;var k=air?nr103Smooth01(clamp(j.t/.12,0,1)):Math.sin(Math.PI*clamp(j.land/.19,0,1));var fall=air?nr103Smooth01(clamp(-j.v/48,0,1)):1;u.body.rotation.x=-.18*k;u.body.rotation.z=0;u.body.position.y=land?-2.3*k:0;u.legL.hip.rotation.x=-k*(.72*(1-fall)+.24*fall);u.legR.hip.rotation.x=k*(.28*(1-fall)-.20*fall);u.legL.shin.rotation.x=-k*(.95*(1-fall)+.45*fall);u.legR.shin.rotation.x=-k*(.68*(1-fall)+.42*fall);u.armL.sh.rotation.x=-.8*k;u.armR.sh.rotation.x=.5*k;u.armL.fore.rotation.x=.5*k;u.armR.fore.rotation.x=.5*k;return true;}
+
 function updateGame(dt,realDt){
  S.clock-=dt;
  if(S.clock<=0){endDay();return;}
@@ -10949,9 +10963,7 @@ function updateGame(dt,realDt){
  /* ---------- FOOT MODE ---------- */
  if(footMode){
    if(!carPark)carPark={x:player.mesh.position.x,z:player.mesh.position.z};
-   var mx=stickVec.x,mz=stickVec.y;
-   if(input.keys.w||input.keys.arrowup)mz=-1;if(input.keys.s||input.keys.arrowdown)mz=1;
-   if(input.keys.a||input.keys.arrowleft)mx=-1;if(input.keys.d||input.keys.arrowright)mx=1;
+   var nr127Input=nr127MoveInput(),mx=nr127Input.x,mz=nr127Input.z;
    var ml=Math.sqrt(mx*mx+mz*mz);if(ml>1){mx/=ml;mz/=ml;ml=1;}
    if(typeof pReact!=='undefined'&&(pReact.staggerT>0||pReact.kdT>0)){mx=0;mz=0;ml=0;} /* F2: staggered/downed = no movement input (combat layer on top of the walker; its constants below are untouched) */
    if(typeof combat!=='undefined'&&combat.blocking){mx*=COMBAT.blockMoveFrac;mz*=COMBAT.blockMoveFrac;ml=Math.sqrt(mx*mx+mz*mz);} /* F3: blocking slows the INPUT vector (combat layer again — walker constants and stamina never touch movement speed) */
@@ -10970,25 +10982,21 @@ function updateGame(dt,realDt){
    if(!Number.isFinite(footMode.vx)||!Number.isFinite(footMode.vz)){footMode.vx=0;footMode.vz=0;}if(!Number.isFinite(footMode.h))footMode.h=player.fig.rotation.y||0;
     if(!Number.isFinite(mx)||!Number.isFinite(mz)){mx=mz=0;}ml=Math.hypot(mx,mz);if(ml>1){mx/=ml;mz/=ml;ml=1;}
     if(pReact.staggerT>0||pReact.kdT>0||combat.hitStopT>0){mx=mz=ml=0;footMode.vx=footMode.vz=0;}
-   if(combat.dodgeT>0||nrVehicleAnim){mx=mz=ml=0;footMode.vx=footMode.vz=0;} /* NR71: dodge owns movement; no second walking displacement */
-   var fspd=(S.injured?55:80)*((input.throttle&&!(typeof combat!=='undefined'&&combat.f5Charge))?1.5:1); /* F5: no sprint while charging — with the 40% input scale above, charge movement is 40% of walk speed; every other state is the shipped v21 line */
-   var fk=nr30WalkRate(mx,mz,ml,footMode.vx,footMode.vz,fspd),fb=1-Math.exp(-fk*dt);
+   if(nr127Owned()||nrVehicleAnim||NR43.climb){mx=mz=ml=0;footMode.vx=footMode.vz=0;} /* NR71: dodge owns movement; no second walking displacement */
+   var nr127Run=!!(input.throttle||input.keys.shift)&&!combat.f5Charge&&!combat.blocking&&combat.phase==='idle';var fspd=(S.injured?55:80)*(nr127Run?1.5:1);if(combat.phase==='startup'||combat.phase==='contact')fspd*=.42;else if(combat.phase==='recovery')fspd*=.72;if(footMode.nr127Jump&&footMode.nr127Jump.land>0)fspd*=.76; /* F5: no sprint while charging — with the 40% input scale above, charge movement is 40% of walk speed; every other state is the shipped v21 line */
+   var fk=nr127Air()?3.5:nr30WalkRate(mx,mz,ml,footMode.vx,footMode.vz,fspd),fb=1-Math.exp(-fk*dt);
    footMode.vx+=(mx*fspd-footMode.vx)*fb;
    footMode.vz+=(mz*fspd-footMode.vz)*fb;
    if(ml<=.1&&Math.abs(footMode.vx)<2.5&&Math.abs(footMode.vz)<2.5){footMode.vx=0;footMode.vz=0;}
    var nr43FX=footMode.x,nr43FZ=footMode.z; if(NR43.climb){footMode.vx=footMode.vz=0;}
-   var fWasIn=footBlocked(footMode.x,footMode.z);
-   var fnx=clamp(footMode.x+footMode.vx*dt,-9480,8480); /* v30.17: was the PRE-R1 rect (±1270/±970) — the invisible wall on foot; now the shared perimeter rectangle (drive clamp matches) */
-   if(nr890WalkClear(footMode.x,footMode.z,fnx,footMode.z))footMode.x=fnx;else footMode.vx=0;
-   var fnz=clamp(footMode.z+footMode.vz*dt,-6480,15480); /* v30.17: see fnx */
-   if(nr890WalkClear(footMode.x,footMode.z,footMode.x,fnz))footMode.z=fnz;else footMode.vz=0;
+   var nr128Before=Math.hypot(footMode.vx,footMode.vz);nr127FootStep(footMode,dt,nr890WalkClear);
    player.x=footMode.x;player.z=footMode.z;
-   player.fig.position.set(footMode.x,0,footMode.z);
-   var fSpdNow=Math.hypot(footMode.x-nr43FX,footMode.z-nr43FZ)/Math.max(dt,.001);
-   if(ml>.1){var fhT=Math.atan2(mx,mz)+Math.PI,fhD=fhT-footMode.h;
+   var nr127Y=nr127JumpStep(footMode.nr127Jump,dt,pReact.staggerT>0||pReact.kdT>0||nrVehicleAnim||NR43.climb||nr127Owned());player.fig.position.set(footMode.x,nr127Y,footMode.z);
+    var fSpdNow=Math.hypot(footMode.x-nr43FX,footMode.z-nr43FZ)/Math.max(dt,.001);nr128BalanceTick(footMode,dt,nr128Before,fSpdNow,nr127Run&&ml>.5,!nr127Air()&&!nr127Owned()&&!NR43.climb&&!nrVehicleAnim&&combat.phase==='idle'&&!(pReact.staggerT>0)&&!(pReact.kdT>0));
+   if(ml>.1&&fSpdNow>2&&!nr127Owned()&&combat.phase!=='startup'&&combat.phase!=='contact'){var fhT=Math.atan2(footMode.x-nr43FX,footMode.z-nr43FZ)+Math.PI,fhD=fhT-footMode.h;
      while(fhD>Math.PI)fhD-=2*Math.PI;while(fhD<-Math.PI)fhD+=2*Math.PI;
      var turn45=nr45TurnRate(fSpdNow,fspd,document.body.classList.contains('nr30-fight'));footMode.h+=clamp(fhD,-turn45*dt,turn45*dt);player.fig.rotation.y=footMode.h;}
-   animateFigure(player.fig,dt,fSpdNow,!!input.throttle&&fSpdNow>60,false);
+   animateFigure(player.fig,dt,fSpdNow,nr127Run&&fSpdNow>60,false);
    nr43ClimbTick(dt);
    /* mates follow */
    crew.forEach(function(c,i){if(c.withYou&&c.mode==='follow'){var q=c.nr890Walk||(c.nr890Walk={});q.x=c.fig.position.x;q.z=c.fig.position.z;var h=footMode.h,lat=(i%2?1:-1)*(14+Math.floor(i/2)*10),back=20+Math.floor(i/2)*14;var tx=footMode.x+Math.sin(h)*back+Math.cos(h)*lat,tz=footMode.z+Math.cos(h)*back-Math.sin(h)*lat;nr890Follow(q,c.fig,tx,tz,Math.min(210,65+Math.hypot(tx-q.x,tz-q.z)*2),dt,7);}});
@@ -11000,7 +11008,7 @@ function updateGame(dt,realDt){
    }
    var nearCar=dist2(footMode.x,footMode.z,carPark.x,carPark.z)<30&&(footMode.reason!=='roam'||(footMode.leftCar&&footMode.exitT>.8));
    var nearSafe=dist2(footMode.x,footMode.z,SAFE.x,SAFE.z)<80;
-   if(!nrVehicleAnim&&!NR43.climb&&(((nearCar&&daleCarAvailable())&&!(typeof mlTapOnly==='function'&&mlTapOnly()))||(nearSafe&&footMode.reason==='station'&&daleCarAvailable()))){
+   if(!nrVehicleAnim&&!NR43.climb&&!nr127Air()&&(((nearCar&&daleCarAvailable())&&!(typeof mlTapOnly==='function'&&mlTapOnly()))||(nearSafe&&footMode.reason==='station'&&daleCarAvailable()))){
      if(footMode.reason==='station'&&nearSafe&&!nearCar){player.mesh.position.set(footMode.x+24,0,footMode.z);}
      if(nearCar&&footMode.reason==='roam')nrVehicleBegin('in',footMode.x,footMode.z);
      footMode=null;carPark=null;player.fig.visible=false;
@@ -24166,7 +24174,8 @@ var chaseCamEnabled=true; /* v30.54 trial flag (default ON) */
   }catch(e){return false;}
  }
  function orbF60(){try{var w=window.__IF60;return (w&&w.footOrbit)?w.footOrbit():0;}catch(e){return 0;}} /* v30.60: __IF60 foot-orbit offset for the rotation below */
- function footFacingH(){ /* the character's facing in footMode.h space:
+ window.__NR127Camera=function(x,z){if(!ccFootActiveNow())return {x:x,z:z};var a=(CC.smHF===null?footFacingH():CC.smHF)+orbF60();return {x:z*Math.sin(a)+x*Math.cos(a),z:z*Math.cos(a)-x*Math.sin(a)};};
+  function footFacingH(){ /* the character's facing in footMode.h space:
     footMode.h once the walker has run; before its first tick the walker
     itself initialises from player.fig.rotation.y — read the same source */
   try{
@@ -24213,7 +24222,7 @@ var chaseCamEnabled=true; /* v30.54 trial flag (default ON) */
      else CC.smHF+=angDelta(CC.smHF,targetHF)*(1-Math.exp(-CC.headRate*dt));
      var sFx=Math.sin(CC.smHF),cFx=Math.cos(CC.smHF);
      tp={x:footMode.x+sFx*CC.distF,y:CC.hF,z:footMode.z+cFx*CC.distF};
-     tl={x:footMode.x-sFx*CC.lookAheadF,y:CC.lookYF,z:footMode.z-cFx*CC.lookAheadF};
+     tl={x:footMode.x-sFx*CC.lookAheadF,y:CC.lookYF,z:footMode.z-cFx*CC.lookAheadF};var jh=footMode.nr127Jump?Math.max(0,footMode.nr127Jump.y):0;tp.y+=jh*.35;tl.y+=jh*.55;
      if(!CC.lastTpF)CC.lastTpF={x:0,y:0,z:0};
      CC.lastTpF.x=tp.x;CC.lastTpF.y=tp.y;CC.lastTpF.z=tp.z;
      if(!CC.lastFoot)CC.lastFoot={x:0,z:0};
@@ -37446,7 +37455,7 @@ var NR11={venue:null,house:null,rooms:new Map(),near:null,nextScan:0,button:null
 function nr11VenueKind(kind){return ['market','shop','food','barber','pub','public'].includes(kind)?kind:null;}
 function nr11Door(p){var m=p&&p.fascia&&p.fascia.mount;if(!m)return null;var h=m.rotation.y;return {x:p.x+m.position.x+Math.sin(h)*7,z:p.z+m.position.z+Math.cos(h)*7};}
 function nr11Nearest(ref,places,max){var best=null,bd=max;Object.keys(places).forEach(function(k){var p=places[k],kind=nr11VenueKind(p.fascia&&p.fascia.kind);if(!kind||/school|fireground|police|church/i.test(p.name))return;var d=nr11Door(p);if(!d)return;var n=Math.hypot(ref.x-d.x,ref.z-d.z);if(n<bd){best={key:k,name:p.name,kind:kind,door:d};bd=n;}});return best;}
-function nr11CanEnter(){return !!(S&&S.playing&&!S.paused&&footMode&&footMode.reason==='roam'&&!custody&&!arrestSeq&&!phoneOpen&&!nrVehicleAnim&&!race&&!document.hidden&&!document.querySelector('.screen.on')&&(!window.__DALE_RACE||!window.__DALE_RACE.active())&&police.mode!=='chase'&&!(combat&&combat.phase!=='idle'));}
+function nr11CanEnter(){return !!(S&&S.playing&&!S.paused&&footMode&&footMode.reason==='roam'&&!nr127Air()&&!NR43.climb&&!custody&&!arrestSeq&&!phoneOpen&&!nrVehicleAnim&&!race&&!document.hidden&&!document.querySelector('.screen.on')&&(!window.__DALE_RACE||!window.__DALE_RACE.active())&&police.mode!=='chase'&&!(combat&&combat.phase!=='idle'));}
 /* NR43Indoor: shared lightweight venue occupants; never allocate a second renderer or load a GLB. */
 var NR43Indoor={people:null,room:null,venue:null,solids:null,nextGreeting:0,lastGreeting:null,greeted:0,visits:0,errors:0};
 function nr43GreetingText(memory){return memory>=1?'Local: Alright, good to see you again.':memory<=-1?'Local: Keep it quiet round here, yeah?':'Local: Alright, mate.';}
@@ -38030,7 +38039,7 @@ function v2NoteHit(o,heavy){if(!o)return;var now=V2F.clock;o.v2Hits=(o.v2Hits||[
 /* NR121/122: shared collision and lifecycle guards for the shipped v2 layer. */
 function nr122Live(o){return !!(o&&!o.down&&o.hp>0&&o.mesh&&o.mesh.parent&&o.mesh.visible!==false&&Number.isFinite(o.x)&&Number.isFinite(o.z)&&(rival===o||fighters.indexOf(o)>=0));}
 function nr122Reach(o,range){return !!(footMode&&nr122Live(o)&&Math.hypot(o.x-footMode.x,o.z-footMode.z)<=range&&combatLOS(footMode.x,footMode.z,o.x,o.z));}
-function nr122CanFight(){return !!(footMode&&v2Playing()&&daleInputAllowed()&&!document.hidden&&S.hp>0&&!(pReact.staggerT>0)&&!(pReact.kdT>0));}
+function nr122CanFight(){return !!(footMode&&v2Playing()&&daleInputAllowed()&&!nr127Air()&&!NR43.climb&&!document.hidden&&S.hp>0&&!(pReact.staggerT>0)&&!(pReact.kdT>0));}
 function nr122Step(x,z,tx,tz,limit,blocked){var d=Math.hypot(tx-x,tz-z);if(!Number.isFinite(d)||!Number.isFinite(limit)||limit<0)return null;if(d<.01)return {x:x,z:z};var m=Math.min(d,limit),n=Math.max(1,Math.ceil(m/2));for(var i=1;i<=n;i++){var q=m*i/n/d,px=x+(tx-x)*q,pz=z+(tz-z)*q;if(blocked(px,pz))return null;}return {x:x+(tx-x)*m/d,z:z+(tz-z)*m/d};}
 function nr122HoldStep(o,dt){if(!nr122Reach(o,F5.grappleRange+8))return false;var a=combatFaceAng(),tx=footMode.x+Math.sin(a)*15,tz=footMode.z+Math.cos(a)*15,cars=NR43.walkList||nr43List(null),others=combatHostiles();function blocked(x,z){return !nr890Bound(x,z)||footBlocked(x,z)||(Math.hypot(x-footMode.x,z-footMode.z)<10&&Math.hypot(x-footMode.x,z-footMode.z)<Math.hypot(o.x-footMode.x,o.z-footMode.z))||cars.some(function(c){return nr43PointIn(c,x,z,2.5);})||others.some(function(h){return h.o!==o&&Math.hypot(h.o.x-x,h.o.z-z)<15;});}if(blocked(tx,tz))return false;var p=nr122Step(o.x,o.z,tx,tz,Math.min(.05,Math.max(0,dt))*125,blocked);if(!p)return false;o.x=p.x;o.z=p.z;o.mesh.position.x=p.x;o.mesh.position.z=p.z;return true;}
 function nr122StarsClear(o){if(o&&o.v2Stars){var sp=o.v2Stars;scene.remove(sp);if(sp.material.map)sp.material.map.dispose();sp.material.dispose();o.v2Stars=null;}if(o){o.v2DazeT=0;o.v2Hits=[];o.v2DazeCd=0;V2F.stars.delete(o);}}
@@ -38042,7 +38051,7 @@ function v2HoldAct(kind){var hd=V2F.hold;if(!hd)return;var o=hd.o;if(!nr122CanFi
  if(kind==='throw'){v2HoldEnd();o.staggerT=Math.max(o.staggerT||0,.3);v2ThrowOrig(o);return;}
  if(kind==='knee'){if(hd.kneeCd>0)return;hd.kneeCd=.28;hd.knees++;V2F.stats.knees++;var dmg=WEAPONS.fists.dmg*1.15*(1+f5ComboScale('fists',combat.comboCount||0));o.hp=Math.max(1,o.hp-dmg);f5HitScale();sfxHit(1,'fists');nr33Impact(o.x,o.z,'hit');combat.hitStopT=COMBAT.hitStop[1];combat.hitStopPair={a:null,b:o};if(player.fig)player.fig.userData.atkT=.3;v2Shake(1.6);v2FightBuzz('heavy');v2Pop(o.x,o.z,'OOF!','#ffd84a',24);v2NoteHit(o,false);
   if(hd.knees>=2){f5ApplyStagger(o,.7);v2HoldEnd();feedPush('KNEE, KNEE!','good',1800);}else{hd.t=Math.max(hd.t,1.0);}updateHUD();return;}
- if(kind==='shove'){V2F.stats.shoves++;v2HoldEnd();o.hp=Math.max(1,o.hp-4);combatKnockSlide(o,ang,46);f5ApplyStagger(o,.8);nr62Effect('grab');v2Shake(1.4);v2FightBuzz('hit');v2Pop(o.x,o.z,'SHOVE!','#9fe0ff',24);feedPush('SHOVED!','good',1600);updateHUD();return;}
+ if(kind==='shove'){V2F.stats.shoves++;v2HoldEnd();o.hp=Math.max(1,o.hp-4);nr128Impact(o.mesh,ang,true);combatKnockSlide(o,ang,46);f5ApplyStagger(o,.8);nr62Effect('grab');v2Shake(1.4);v2FightBuzz('hit');v2Pop(o.x,o.z,'SHOVE!','#9fe0ff',24);feedPush('SHOVED!','good',1600);updateHUD();return;}
  if(kind==='finish'){if(!(o.v2DazeT>0)){feedPush('Daze him first — keep the hits coming','bad',1800);return;}V2F.stats.finishers++;v2HoldEnd();v2Finisher(o);}
 }
 function v2ThrowOrig(o){/* the shipped throw, through the original resolver (kept as the default) */
@@ -38287,7 +38296,7 @@ try{
 /* NR122.1 — single-use, cheat-only arcade weapon. Never changes shared melee settings. */
 var pistolPending=false,shotLockUntil=0;
 function pistolConsume(state){if(!state||state.weapon!=='pistol'||!state.ownedWeapons||!state.ownedWeapons.pistol)return false;delete state.ownedWeapons.pistol;state.ownedWeapons.fists=true;state.weapon='fists';return true;}
-function pistolCanFire(){return !!(S&&S.weapon==='pistol'&&S.ownedWeapons&&S.ownedWeapons.pistol&&S.hp>0&&daleInputAllowed()&&footMode&&!document.hidden&&!(window.__DALE_RACE&&window.__DALE_RACE.active())&&combat.phase==='idle'&&!combat.f5Grab&&!combat.f5Charge&&!(combat.f5GrabRecoverT>0)&&!(combat.dodgeT>0)&&!(combat.blockStunT>0)&&!(pReact.staggerT>0)&&!(pReact.kdT>0)&&!(typeof NR98!=='undefined'&&NR98.active));}
+function pistolCanFire(){return !!(S&&S.weapon==='pistol'&&S.ownedWeapons&&S.ownedWeapons.pistol&&S.hp>0&&daleInputAllowed()&&footMode&&!nr127Air()&&!NR43.climb&&!document.hidden&&!(window.__DALE_RACE&&window.__DALE_RACE.active())&&combat.phase==='idle'&&!combat.f5Grab&&!combat.f5Charge&&!(combat.f5GrabRecoverT>0)&&!(combat.dodgeT>0)&&!(combat.blockStunT>0)&&!(pReact.staggerT>0)&&!(pReact.kdT>0)&&!(typeof NR98!=='undefined'&&NR98.active));}
 function pistolTarget(list,x,z,face,valid){var best=null,score=Infinity;list.forEach(function(h){if(!h||!h.o||!valid(h))return;var dx=h.o.x-x,dz=h.o.z-z,d=Math.hypot(dx,dz);if(!Number.isFinite(d)||d>185)return;var a=Math.abs(combatAngDiff(Math.atan2(dx,dz),face));if(d>12&&a>.55)return;var k=d+a*45;if(k<score){score=k;best=h;}});return best;}
 function pistolFire(){
  if(!pistolCanFire()){if(S&&S.weapon==='pistol'&&!footMode)toast('Get out of the car to use the pistol');return false;}
@@ -38401,7 +38410,6 @@ function tick(){
 setInterval(tick,100);
 window.__NRStamina={version:'1.0',state:function(){return {pool:Math.round(pool*10)/10,winded:winded,throttle:(typeof input!=='undefined'&&input)?input.throttle:null,footSpeed:(typeof footMode!=='undefined'&&footMode)?Math.round(Math.hypot(footMode.vx||0,footMode.vz||0)*10)/10:null};}};
 })();}catch(e){console.error('NR stamina module failed',e);}
-
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -38613,7 +38621,7 @@ on($('h24InteractBtn'),'click',function(){var c=$('chip_ctx');if(c)c.click();});
   try{
    var gm=window.__h24GetInMode||'';
    if(gm==='steal'){if(window.__S3&&window.__S3.doSteal)window.__S3.doSteal();}
-   else if(gm==='own'&&footMode&&carPark&&daleCarAvailable()&&daleInputAllowed()&&dist2(footMode.x,footMode.z,carPark.x,carPark.z)<30&&(footMode.reason!=='roam'||(footMode.leftCar&&footMode.exitT>.8))){if(footMode.reason==='roam'&&window.__NRVehicleBegin)window.__NRVehicleBegin('in',footMode.x,footMode.z);footMode=null;carPark=null;player.fig.visible=false;player.x=player.mesh.position.x;player.z=player.mesh.position.z;toast('Back in the car');}
+   else if(gm==='own'&&footMode&&!nr127Air()&&!NR43.climb&&carPark&&daleCarAvailable()&&daleInputAllowed()&&dist2(footMode.x,footMode.z,carPark.x,carPark.z)<30&&(footMode.reason!=='roam'||(footMode.leftCar&&footMode.exitT>.8))){if(footMode.reason==='roam'&&window.__NRVehicleBegin)window.__NRVehicleBegin('in',footMode.x,footMode.z);footMode=null;carPark=null;player.fig.visible=false;player.x=player.mesh.position.x;player.z=player.mesh.position.z;toast('Back in the car');}
   }catch(e){}
  });}
 on($('h24MmWrap'),'click',function(){var w=$('mmWrap');if(w&&window.__daleMenu&&window.__daleMenu.isPlaying())w.click();});
@@ -39168,7 +39176,7 @@ body.driving #hud #hpDock:not(.lay-moved){left:50%;right:auto;bottom:calc(78px +
   enabled('h24PhoneBtn',phoneOk);enabled('nr30DrivePhone',phoneOk);
   enabled('h24InteractBtn',foot&&!steal&&!!ib&&ib.style.display==='flex');
   enabled('h24GetInBtn',foot&&!steal&&!!window.__h24GetInMode&&!!gb&&gb.style.display!=='none');
-  enabled('nr43ClimbBtn',foot&&mode==='walk'&&!!window.__NR43&&window.__NR43.canClimb());
+  var climbReady=foot&&mode==='walk'&&!!window.__NR43&&window.__NR43.canClimb();enabled('nr43ClimbBtn',foot&&mode==='walk'&&(climbReady||nr127JumpAllowed()));icon('nr43ClimbBtn','↗',climbReady?'Climb':'Jump');
   enabled('grabBtn',foot&&body.classList.contains('f5grab'));
   var target=by('lockBtn85');enabled('lockBtn85',foot&&!!target&&target.style.display!=='none');
   var radio=by('rd69Btn');enabled('rd69Btn',!foot&&!!radio&&radio.style.display!=='none');
@@ -39177,7 +39185,7 @@ body.driving #hud #hpDock:not(.lay-moved){left:50%;right:auto;bottom:calc(78px +
   icon('sprintBtn','➤','Run');icon('blockBtn','🛡','Block');icon('fk95KickBtn','🦵','Kick');icon('attackBtn','✊','Attack');
   // Respect held-input highlights and user action handlers; never reparent live controls.
  }
- by('nr43ClimbBtn').addEventListener('click',function(){if(active()&&window.__NR43)window.__NR43.climb();});
+ by('nr43ClimbBtn').addEventListener('click',function(){if(active()&&window.__NR43&&!window.__NR43.climb())nr127JumpStart();});
  window.addEventListener('keydown',function(e){if(!e.repeat&&e.key.toLowerCase()==='v'&&active()&&window.__NR43&&window.__NR43.climb())e.preventDefault();});
  modeBtn.addEventListener('click',function(){if(!active()||!wasFoot)return;if(mode==='fight'){if(body.classList.contains('f3fight'))return;manual=false;until=0;if(typeof combatClearInputs==='function')combatClearInputs();}else manual=true;render();});
  by('attackBtn').addEventListener('pointerdown',function(){if(active()&&wasFoot){until=performance.now()+4000;render();}},true);
@@ -39945,5 +39953,6 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
 
 </style>
 <script id="nr-v2-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"122.2",stage:"Group Fight Reliability"});</script>
+<script id="nr127-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"126.3",stage:"Movement and Combat Polish"});</script>
 </body>
 </html>
