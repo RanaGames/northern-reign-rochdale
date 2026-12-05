@@ -42,7 +42,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Northern Reign">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Northern Reign — v122.1 Combat Reliability</title>
+<title>Northern Reign — v126.2 Borough Personalities</title>
 <meta name="nr-build" content="13.2">
 <!-- NR v7.6: stability, checkpoint recovery and indexed race routes; single-file edition. -->
 <!-- NR v5.0: collision and pedestrian broad-phase optimization; single-file edition. -->
@@ -910,6 +910,7 @@ body.driving #hud #hpDock:not(.lay-moved){width:min(168px,22%);bottom:calc(74px 
 html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--sat,0px))!important;}
 </style>
 <style id="nr19-css">#nr19Campaign{margin:8px 0;padding:10px;background:#151d25;border:1px solid #aa93605e;border-radius:8px;text-align:left;color:#e6e4de;font:12px/1.4 system-ui}#nr19Campaign summary{color:#e7c58a;font-weight:750;cursor:pointer}#nr19Campaign article{margin-top:10px;padding:12px;border-radius:5px;border-left:3px solid #c6a16b;background:linear-gradient(135deg,#24313b,#151d25)}#nr19Campaign h3{margin:4px 0;font-size:19px;letter-spacing:.01em}#nr19Campaign small{color:#b9a47c;letter-spacing:.06em}#nr19Campaign p{margin:8px 0}#nr19Campaign [data-goal]{color:#f0d5a5;font-weight:650}#nr19Campaign button{display:block;width:100%;margin:6px 0}#nr19Campaign [hidden]{display:none!important}</style>
+<style id="nr126-css">#nr18Venue{max-height:calc(100% - 158px);overflow:auto;overscroll-behavior:contain;touch-action:pan-y}#nr18Venue button+button{margin-top:4px}#nr18Venue [data-notice]{margin-top:6px;color:#efd29a}#nr18Venue [hidden]{display:none!important}@media(max-height:430px){#nr18Venue{top:58px!important;max-height:calc(100% - 120px);padding:5px}#nr18Venue button{min-height:32px!important;font-size:11px!important}}</style>
 <style id="nr18-css">#nr18Journal{margin:8px 0;padding:10px;border:1px solid #7a85935c;border-radius:8px;background:#131e29;text-align:left;font:12px/1.4 system-ui;color:#e0e6e9}#nr18Journal summary{cursor:pointer;color:#e4c38b;font-size:13px;font-weight:700}#nr18Journal pre{white-space:pre-wrap;font:inherit;margin:8px 0}#nr18Journal button{margin:3px 0;width:100%}#nr18Venue{position:absolute;top:74px;right:14px;width:min(205px,40%);padding:7px;border:1px solid #9d947955;border-radius:8px;background:#111c24ed;color:#f2ead9;text-align:left;line-height:1.3}#nr18Venue p{margin:0 0 5px;font-size:11px}#nr18Venue button{width:100%;font-size:12px;min-height:36px}#nr18Venue[hidden]{display:none!important}</style>
 <style id="nr216-intro-css">
 #nr216Call[hidden]{display:none!important}#nr216Call{position:absolute;inset:0;z-index:100006;display:grid;place-items:center;background:rgba(9,13,18,.86);color:#f5f3ed;font:14px/1.5 system-ui,sans-serif;padding:14px;box-sizing:border-box;touch-action:manipulation}
@@ -7560,7 +7561,7 @@ function makeNameSprite(name,colorCss){
  g.lineWidth=8;g.strokeStyle='rgba(0,0,0,.85)';g.strokeText(name,128,28);g.fillStyle='#f2f4f6';g.fillText(name,128,28);
  var w=g.measureText(name).width;g.fillStyle=colorCss;g.fillRect(128-w/2,50,w,5);
  var t=new THREE.CanvasTexture(c);var s=new THREE.Sprite(new THREE.SpriteMaterial({map:t,depthTest:false,transparent:true}));
- s.scale.set(74,18.5,1);return s;
+ s.scale.set(12,3,1);return s;
 }
 function buildLeaders(){
  leaders=[];
@@ -10854,11 +10855,27 @@ function loop(ms){
 /* NR33: ease normal walking near its current destination; emergency movement unchanged. */
 function nr70xWalkTarget(remaining,variation,hour,wet){var peak=(hour>=7.5&&hour<10)||(hour>=16&&hour<18.5);return Math.min((22+variation)*(peak?1.12:hour>=21?.92:1)*(1+wet*.08),Math.max(0,remaining*3));}
 function nr120Notice(p,unit,active,dt,now){if(!active||!unit||!Number.isFinite(unit.x+unit.z)||!p.mesh||p.mesh.visible===false){p.nr120Watch=0;return false;}var d=Math.hypot(p.x-unit.x,p.z-unit.z);if(d>95){p.nr120Watch=0;return false;}if(p.nr120Watch>now)return true;if(d<65&&now>=(p.nr120WatchCd||0)){p.nr120Watch=now+1.1;p.nr120WatchCd=now+7;return true;}return false;}
+/* NR123–124: stable civilian temperaments, existing schedule and incident hooks. */
+var NR124_TRAITS=[{name:'Friendly',pace:.94,dwell:1.20,greet:.52,watch:2.4,spectate:true},{name:'Busy',pace:1.16,dwell:.76,greet:.08,watch:0,spectate:false},{name:'Curious',pace:1.02,dwell:1.12,greet:.34,watch:3.2,spectate:true},{name:'Reserved',pace:.86,dwell:.96,greet:.10,watch:1.6,spectate:false},{name:'Easygoing',pace:.91,dwell:1.25,greet:.27,watch:0,spectate:true}];
+function nr124Trait(p){var i=p&&p.__ls27&&p.__ls27.ix;if(!Number.isInteger(i)){var u=p&&p.mesh&&p.mesh.userData;i=u&&Number.isFinite(u.seed)?Math.floor(Math.abs(u.seed)*997):0;}return NR124_TRAITS[((i%5)+5)%5];}
+function nr124Dwell(p,seconds){return seconds*nr124Trait(p).dwell;}
+function nr124Pace(p,remaining,target){return Math.min(Math.max(0,remaining*3),target*nr124Trait(p).pace);}
+function nr124Greeting(memory,p){var t=nr124Trait(p).name;if(memory<=-1)return t==='Reserved'?'Local: Not looking for trouble.':'Local: Keep it quiet round here, yeah?';if(memory>=1)return t==='Busy'?'Local: Alright, mate. Gotta dash.':t==='Friendly'?'Local: Good to see you again, mate.':'Local: Alright, good to see you again.';return t==='Friendly'?'Local: You alright, mate?':t==='Curious'?'Local: Busy round here today, isn’t it?':t==='Reserved'?'Local: Alright.':t==='Busy'?'Local: Morning. Must get on.':'Local: How’s it going, mate?';}
+function nr124Incident(p,event,now,cars){
+ var car=event&&event.car,q=p.nr124Incident;
+ if(!car||event.session!==S||now>=event.until||!Number.isFinite(car.x+car.z)||!p.mesh||!p.mesh.visible||p.down||p.s2DownT>0||p.s2FleeT>0||p.diveT>0||nr70Owned(p)||p.nr46Home||p.kat59||p.leaderCar||(p.nr122Watch&&p.nr122Watch.until>now)||police.mode==='chase'||onRoad(p.x,p.z)||nr44Threat(p.x,p.z,cars)){if(q)q.until=0;return null;}
+ var d=Math.hypot(p.x-car.x,p.z-car.z),trait=nr124Trait(p);if(d>85||trait.watch<=0){if(q)q.until=0;return null;}
+ if(q&&q.session===event.session&&q.count===event.count)return q.until>now?q:null;
+ if(d>65||!combatLOS(p.x,p.z,car.x,car.z)||fighters.some(function(f){return f.mesh===p.mesh;}))return null;
+ q=p.nr124Incident={session:event.session,count:event.count,until:Math.min(event.until,now+trait.watch),x:p.x,z:p.z,cx:car.x,cz:car.z,retreat:false};
+ if(trait.name==='Reserved'&&d>1&&d<48){var dx=(p.x-car.x)/d,dz=(p.z-car.z)/d;for(var k of [12,7]){var x=p.x+dx*k,z=p.z+dz*k;if(!onRoad(x,z)&&nr44Clear(p.x,p.z,x,z,cars)){q.x=x;q.z=z;q.retreat=true;break;}}}
+ return q;
+}
 function nr33PedPace(p,remaining,dt){
  var seed=p.mesh&&p.mesh.userData&&p.mesh.userData.seed;
  var variation=Number.isFinite(seed)?Math.sin(seed*2.31)*2.5:0;
   var h70=nr15WorldHour(S&&S.clock),wet70=clamp(Number(NR13&&NR13.wet)||0,0,1);
-  var target=nr70xWalkTarget(remaining,variation,h70,wet70);
+  var target=nr124Pace(p,remaining,nr70xWalkTarget(remaining,variation,h70,wet70));
  var prev=Number.isFinite(p.nr33Pace)?p.nr33Pace:0;
  p.nr33Pace=prev+(target-prev)*(1-Math.exp(-Math.max(0,dt)*7));
  return p.nr33Pace;
@@ -10954,7 +10971,7 @@ function updateGame(dt,realDt){
     if(!Number.isFinite(mx)||!Number.isFinite(mz)){mx=mz=0;}ml=Math.hypot(mx,mz);if(ml>1){mx/=ml;mz/=ml;ml=1;}
     if(pReact.staggerT>0||pReact.kdT>0||combat.hitStopT>0){mx=mz=ml=0;footMode.vx=footMode.vz=0;}
    if(combat.dodgeT>0||nrVehicleAnim){mx=mz=ml=0;footMode.vx=footMode.vz=0;} /* NR71: dodge owns movement; no second walking displacement */
-   var fspd=(S.injured?95:150)*((input.throttle&&!(typeof combat!=='undefined'&&combat.f5Charge))?1.45:1); /* F5: no sprint while charging — with the 40% input scale above, charge movement is 40% of walk speed; every other state is the shipped v21 line */
+   var fspd=(S.injured?55:80)*((input.throttle&&!(typeof combat!=='undefined'&&combat.f5Charge))?1.5:1); /* F5: no sprint while charging — with the 40% input scale above, charge movement is 40% of walk speed; every other state is the shipped v21 line */
    var fk=nr30WalkRate(mx,mz,ml,footMode.vx,footMode.vz,fspd),fb=1-Math.exp(-fk*dt);
    footMode.vx+=(mx*fspd-footMode.vx)*fb;
    footMode.vz+=(mz*fspd-footMode.vz)*fb;
@@ -11377,12 +11394,13 @@ function updateGame(dt,realDt){
    var nx=p.x,nz=p.z,pace=0,diving=p.diveT>0,fleeing=p.s2FleeT>0;
    if(!diving&&!fleeing&&p.nr44TalkUntil>gameT&&NR38.state==='community'&&NR38.civilian===p){p.nr33Pace=0;p.waitT=Math.max(p.waitT,3);p.mesh.rotation.y=Math.atan2(NR38.x-p.x,NR38.z-p.z)+Math.PI;p.mesh.position.set(p.x,0,p.z);animateFigure(p.mesh,dt,0,false,false,true);return;}
    if(!diving&&!fleeing&&!nr70Owned(p)&&!onRoad(p.x,p.z)&&!nr44Threat(p.x,p.z,localCars)&&!fighters.some(function(f){return f.mesh===p.mesh;})&&nr120Notice(p,police,police.mode==='chase',dt,gameT)){p.nr33Pace=0;p.waitT=Math.max(p.waitT,.25);var watchYaw=Math.atan2(police.x-p.x,police.z-p.z)+Math.PI,watchErr=nr94Angle(watchYaw-p.mesh.rotation.y);p.mesh.rotation.y+=clamp(watchErr,-dt*4,dt*4);animateFigure(p.mesh,dt,0,false,false,true);return;}
-    if(diving){p.nr33Pace=0;var diveStep=Math.min(dt,p.diveT);p.diveT=Math.max(0,p.diveT-dt);nx+=p.dx*diveStep;nz+=p.dz*diveStep;}
+    var reaction124=nr124Incident(p,NR48Event,gameT,localCars);
+     if(diving){p.nr33Pace=0;var diveStep=Math.min(dt,p.diveT);p.diveT=Math.max(0,p.diveT-dt);nx+=p.dx*diveStep;nz+=p.dz*diveStep;}
    else{
      if(fleeing){p.s2FleeT=Math.max(0,p.s2FleeT-dt);pace=165;}
      else{if(p.waitT<0&&!nr46GuestTarget(p)){p.waitT=2+Math.random()*3;var w=nr44Wander(p,localCars);p.tx=w.x;p.tz=w.z;}pace=22;}
       var watch122=!fleeing&&p.nr122Watch&&p.nr122Watch.until>gameT&&!nr70Owned(p)&&!nr44Threat(p.x,p.z,localCars)?p.nr122Watch:null;
-      var dx=(watch122?watch122.x:p.tx)-p.x,dz=(watch122?watch122.z:p.tz)-p.z,remaining=Math.hypot(dx,dz);
+      var aim124=watch122||reaction124;var dx=(aim124?aim124.x:p.tx)-p.x,dz=(aim124?aim124.z:p.tz)-p.z,remaining=Math.hypot(dx,dz);
      if(fleeing)p.nr33Pace=0;else if(remaining>.1)pace=nr33PedPace(p,remaining,dt);else p.nr33Pace=0;
       if(remaining>.1){var step=Math.min(remaining,pace*dt);nx+=dx/remaining*step;nz+=dz/remaining*step;}
    }
@@ -11391,11 +11409,11 @@ function updateGame(dt,realDt){
    /* Route every walking step through the same clearance rules, even far away. */
    var safe=nr44Move(p,nx,nz,dt,localCars,diving||fleeing);p.x=safe.x;p.z=safe.z;
    var mx=p.x-oldX,mz=p.z-oldZ,moved=Math.hypot(mx,mz);
-   nr44Stall(p,dt,moved,Math.hypot(nx-oldX,nz-oldZ)>.05);
+   nr44Stall(p,dt,moved,!reaction124&&Math.hypot(nx-oldX,nz-oldZ)>.05);
    if(moved>.01){var targetYaw=Math.atan2(mx,mz)+Math.PI,delta=targetYaw-p.mesh.rotation.y;delta=Math.atan2(Math.sin(delta),Math.cos(delta));var turnRate=(diving||fleeing)?14:8.5;p.mesh.rotation.y+=clamp(delta,-turnRate*dt,turnRate*dt);}
    p.mesh.position.set(p.x,0,p.z);
    if(!fleeing&&!diving&&moved<.15){var look122=p.nr122Watch;if(look122&&look122.until>gameT&&!nr70Owned(p)){var yaw122=Math.atan2(look122.cx-p.x,look122.cz-p.z)+Math.PI;p.mesh.rotation.y+=clamp(nr94Angle(yaw122-p.mesh.rotation.y),-dt*5,dt*5);}else nr94FaceTalk(p,dt);var event80=NR48Event.car;
-    if(event80&&!nr70Owned(p)&&!onRoad(p.x,p.z)&&dist2(p.x,p.z,event80.x,event80.z)<65){var look80=Math.atan2(event80.x-p.x,event80.z-p.z)+Math.PI,err80=Math.atan2(Math.sin(look80-p.mesh.rotation.y),Math.cos(look80-p.mesh.rotation.y));p.mesh.rotation.y+=clamp(err80,-dt*3,dt*3);}}
+    if(reaction124&&!reaction124.retreat&&event80&&!nr70Owned(p)&&!onRoad(p.x,p.z)&&dist2(p.x,p.z,event80.x,event80.z)<65){var look80=Math.atan2(event80.x-p.x,event80.z-p.z)+Math.PI,err80=Math.atan2(Math.sin(look80-p.mesh.rotation.y),Math.cos(look80-p.mesh.rotation.y));p.mesh.rotation.y+=clamp(err80,-dt*3,dt*3);}}
 
    animateFigure(p.mesh,dt,dt>0?moved/dt:0,fleeing,diving,true);if(!fleeing&&!diving&&moved<.15&&!nr70Owned(p))nr46GuestIdle(p,dt);
  });
@@ -11544,7 +11562,7 @@ function updatePolice(dt){
       other wander state runs the shipped patrol path, unchanged. */
    var aiW=police.ai;
    if(aiW&&aiW.state==='INVESTIGATE'){
-     var iArr=policeNavMove(police,dt,aiW.lkp.x,aiW.lkp.z,150);
+     var iArr=policeNavMove(police,dt,aiW.lkp.x,aiW.lkp.z,100);
      if(iArr<42){aiW.invLookT+=dt;aiW.nav='investigating — looking round';}
    } else if(aiW&&aiW.state==='SUSPICIOUS'){
      var sa=Math.atan2(player.x-police.x,player.z-police.z);aiW.hdg=sa;police.mesh.rotation.y=sa+Math.PI;aiW.nav='watching the player';
@@ -11567,7 +11585,7 @@ function updatePolice(dt){
  }
  if(police.mode==='pullover'){
    var a2=Math.atan2(player.x-police.x,player.z-police.z);
-   if(d>46)policeNavMove(police,dt,player.x,player.z,150);
+   if(d>46)policeNavMove(police,dt,player.x,player.z,100);
    else{police.ai.nrSpeed=0;police.mesh.rotation.y=a2+Math.PI;police.ai.hdg=a2;}
    police.mesh.userData.lights.visible=(gameT*2)%1<.6;
    if(pullOver&&(footMode||(pullOver.car&&pullOver.car!==S.car))){pullOver=null;police.mode='wander';policeSetState(police,'RETURN','traffic stop vehicle no longer active');}
@@ -16400,18 +16418,18 @@ window.__LEADERCAR={state:function(){return {mode:LC.mode,phase:S.leaderCar?S.le
   dest=lsDestFor(r,kind);
   if(dest&&dist2(r.p.x,r.p.z,dest.x,dest.z)>3200)dest=null; /* sanity cap: no cross-map hikes at 22 u/s */
   if(!dest){ /* idle in place */
-   r.state='WAITING';r.until=now+lsRange(LS_WAIT.idle);
+   r.state='WAITING';r.until=now+nr124Dwell(r.p,lsRange(LS_WAIT.idle));
    r.p.tx=r.p.x;r.p.tz=r.p.z;return;
   }
   r.anchor=dest;dest.occ++;
   var d=dist2(r.p.x,r.p.z,dest.x,dest.z);
   if(d<(dest.venue?10:20)){ /* already there: settle straight into the activity */
    r.state=(kind==='gather')?'SOCIALISING':'WAITING';
-   r.until=now+lsRange(LS_WAIT[kind]||LS_WAIT.roam);
+   r.until=now+nr124Dwell(r.p,lsRange(LS_WAIT[kind]||LS_WAIT.roam));
    r.p.tx=r.p.x;r.p.tz=r.p.z;
   }else{
    r.state='TRAVELLING';r.travelStart=now;
-   r.travelBudget=d/22*2.5+25; /* shipped walker speed is 22 u/s */
+   r.travelBudget=d/(22*nr124Trait(r.p).pace)*2.5+25; /* shipped walker speed is 22 u/s */
    r.p.tx=dest.x;r.p.tz=dest.z;
   }
  }
@@ -16439,6 +16457,7 @@ window.__LEADERCAR={state:function(){return {mode:LC.mode,phase:S.leaderCar?S.le
     if(r.suspended){r.suspended=false;r.state='IDLE';r.until=0;r.decideAt=0;}
     // Preserve the conversational routine state: those controllers require WAITING/SOCIALISING.
     if(nr70Owned(p))continue;
+     if(p.nr124Incident&&p.nr124Incident.session===S&&p.nr124Incident.until>now&&NR48Event.car&&NR48Event.count===p.nr124Incident.count){p.waitT=Math.max(p.waitT,4);continue;}
     if(p.nr46Home&&nr46GuestTarget(p)){if(r.anchor){r.anchor.occ=Math.max(0,r.anchor.occ-1);r.anchor=null;}r.state='IDLE';r.decideAt=now+1;continue;}
     /* distance tiers: decisions cheapen with distance from the player */
     var dp=dist2(player.x,player.z,p.x,p.z);
@@ -16451,7 +16470,7 @@ window.__LEADERCAR={state:function(){return {mode:LC.mode,phase:S.leaderCar?S.le
      var dd=dist2(p.x,p.z,r.anchor.x,r.anchor.z);
      if(dd<(r.anchor.venue?10:20)){
       r.state=(r.act==='gather')?'SOCIALISING':'WAITING';
-      r.until=now+lsRange(LS_WAIT[r.act]||LS_WAIT.roam);
+      r.until=now+nr124Dwell(p,lsRange(LS_WAIT[r.act]||LS_WAIT.roam));
       p.tx=p.x;p.tz=p.z;
      }else if(now-r.travelStart>r.travelBudget){
       LS.failedDest++; /* blocked / unreachable: abandon, never loop on it */
@@ -26542,7 +26561,7 @@ function nr100OfficerView(dx,dz,yaw){var d=Math.hypot(dx,dz);if(!Number.isFinite
 function nr890OfficerSense(O,dt){O.nr890SenseT=(O.nr890SenseT||0)-dt;if(O.nr890SenseT>0)return !!O.nr890Seen;O.nr890SenseT=.16;var dx=player.x-O.x,dz=player.z-O.z;O.nr890Seen=nr100OfficerView(dx,dz,O.fig.rotation.y)&&combatLOS(O.x,O.z,player.x,player.z);if(O.nr890Seen){O.nr890SeenT=gameT;var a=police.ai;nr120RecordSight(a,player.x,player.z,gameT);if(a.state==='SEARCH')policeSetState(police,'PURSUE','foot officer sighting');}return O.nr890Seen;}
 /* Foot search uses a finite pattern around the reported position, not the player's hidden coordinates. */
 function nr90SearchPoints(x,z,heading,radius){radius=clamp(Number(radius)||64,48,160);var pts=[];function add(px,pz){if(nr890Bound(px,pz)&&!footBlocked(px,pz)&&!pts.some(function(p){return Math.hypot(p.x-px,p.z-pz)<18;}))pts.push({x:px,z:pz});}add(x,z);for(var i of [0,1,-1,2,-2,3,-3,4]){var a=heading+i*Math.PI/4;add(x+Math.sin(a)*radius,z+Math.cos(a)*radius);}add(x+Math.sin(heading)*Math.min(205,radius*1.75),z+Math.cos(heading)*Math.min(205,radius*1.75));return pts;}
-function nr90FootSearch(O,ai,dt){var q=O.nr90Search;if(!q||Math.hypot(q.x-ai.lkp.x,q.z-ai.lkp.z)>22){q=O.nr90Search={x:ai.lkp.x,z:ai.lkp.z,points:nr90SearchPoints(ai.lkp.x,ai.lkp.z,Number.isFinite(ai.nr100LastHeading)?ai.nr100LastHeading:(O.fig.rotation.y||0)-Math.PI),i:0,t:0,ring:0};}if(q.i>=q.points.length&&q.ring<2){q.ring++;q.i=0;q.t=0;q.points=nr90SearchPoints(q.x,q.z,(Number.isFinite(ai.nr100LastHeading)?ai.nr100LastHeading:0)+q.ring*.65,64+q.ring*44);}if(q.i>=q.points.length){animateFigure(O.fig,dt,0,false,false,true);O.fig.rotation.y+=dt*.8;return;}var p=q.points[q.i];q.t+=dt;var d=p62OfficerMove(p.x,p.z,150,dt);if(d<8||q.t>4){q.i++;q.t=0;O.nr90Bypass=null;O.nr90Stuck=0;}}
+function nr90FootSearch(O,ai,dt){var q=O.nr90Search;if(!q||Math.hypot(q.x-ai.lkp.x,q.z-ai.lkp.z)>22){q=O.nr90Search={x:ai.lkp.x,z:ai.lkp.z,points:nr90SearchPoints(ai.lkp.x,ai.lkp.z,Number.isFinite(ai.nr100LastHeading)?ai.nr100LastHeading:(O.fig.rotation.y||0)-Math.PI),i:0,t:0,ring:0};}if(q.i>=q.points.length&&q.ring<2){q.ring++;q.i=0;q.t=0;q.points=nr90SearchPoints(q.x,q.z,(Number.isFinite(ai.nr100LastHeading)?ai.nr100LastHeading:0)+q.ring*.65,64+q.ring*44);}if(q.i>=q.points.length){animateFigure(O.fig,dt,0,false,false,true);O.fig.rotation.y+=dt*.8;return;}var p=q.points[q.i];q.t+=dt;var d=p62OfficerMove(p.x,p.z,100,dt);if(d<8||q.t>4){q.i++;q.t=0;O.nr90Bypass=null;O.nr90Stuck=0;}}
 function nr120LocalSearch(seen,now,last,d){return !seen&&Number.isFinite(last)&&now-last>1.25&&Number.isFinite(d)&&d<28;}
 function p62OfficerTick(dt){
  try{
@@ -26564,14 +26583,14 @@ function p62OfficerTick(dt){
   if(!footMode){
    /* player back in a car: return to the car, vehicle pursuit resumes */
    O.nr41ReturnT=(O.returning?O.nr41ReturnT||0:0)+dt;O.returning=true;
-   var dr=p62OfficerMove(police.x,police.z,208,dt);
+   var dr=p62OfficerMove(police.x,police.z,112,dt);
    if(dr<30||O.nr41ReturnT>=5)p62OfficerDespawn(2);
    return;
   }
   O.returning=false;O.nr41ReturnT=0;
   nr890OfficerSense(O,dt);st=police.ai.state;
   if(st==='PURSUE'){
-    var a120=police.ai,d120=Math.hypot(O.x-a120.lkp.x,O.z-a120.lkp.z);if(nr120LocalSearch(O.nr890Seen,gameT,a120.lastSeenT,d120)||(O.nr90Search&&!O.nr890Seen&&gameT-a120.lastSeenT>1.25))nr90FootSearch(O,a120,dt);else{O.nr90Search=null;p62OfficerMove(a120.lkp.x,a120.lkp.z,208,dt);}
+    var a120=police.ai,d120=Math.hypot(O.x-a120.lkp.x,O.z-a120.lkp.z);if(nr120LocalSearch(O.nr890Seen,gameT,a120.lastSeenT,d120)||(O.nr90Search&&!O.nr890Seen&&gameT-a120.lastSeenT>1.25))nr90FootSearch(O,a120,dt);else{O.nr90Search=null;p62OfficerMove(a120.lkp.x,a120.lkp.z,112,dt);}
    /* catch: the shipped catch clock mirrored against the officer,
       fired through the SHIPPED arrest entry (eligibility frozen) */
    var dO=Math.sqrt((O.x-player.x)*(O.x-player.x)+(O.z-player.z)*(O.z-player.z));
@@ -30005,8 +30024,17 @@ if(!window.__ML70){ (function(){
     /* push him out of the footprint to the nearer side, then floor
        him with the shipped fields (s2ApplyHit's values, verbatim) */
     var side=hit.la>=0?1:-1;
-    p.x=player.x+F.rx*(F.hw+3)*side+F.fx*hit.lo;
-    p.z=player.z+F.rz*(F.hw+3)*side+F.fz*hit.lo;
+    var nx=player.x+F.rx*(F.hw+3)*side+F.fx*hit.lo;
+    var nz=player.z+F.rz*(F.hw+3)*side+F.fz*hit.lo;
+    if(footBlocked(nx,nz)){ /* landing spot inside a wall / off the map: try the other side, the front, the back, then further out — else leave him where he lies */
+     var alts=[[player.x-F.rx*(F.hw+3)*side+F.fx*hit.lo,player.z-F.rz*(F.hw+3)*side+F.fz*hit.lo],
+               [player.x+F.fx*(F.hl+3)+F.rx*4*side,player.z+F.fz*(F.hl+3)+F.rz*4*side],
+               [player.x-F.fx*(F.hl+3)+F.rx*4*side,player.z-F.fz*(F.hl+3)+F.rz*4*side],
+               [player.x+F.rx*(F.hw+9)*side+F.fx*hit.lo,player.z+F.rz*(F.hw+9)*side+F.fz*hit.lo]];
+     nx=null;
+     for(var ai=0;ai<alts.length;ai++){if(!footBlocked(alts[ai][0],alts[ai][1])){nx=alts[ai][0];nz=alts[ai][1];break;}}
+    }
+    if(nx!==null){p.x=nx;p.z=nz;}
     p.down=true;p.s2DownT=2.6;p.s2FleeT=0;
     ML.hits++;
     try{s2Witness(p.x,p.z);ML.witnessCalls++;}catch(e){}
@@ -37425,10 +37453,10 @@ function nr43GreetingText(memory){return memory>=1?'Local: Alright, good to see 
 function nr43StreetGreeting(recs,now){
  if(now<NR43Indoor.nextGreeting||!footMode||phoneOpen||custody||arrestSeq||race||NR98.active||police.mode==='chase'||(combat&&combat.phase!=='idle')||bubbleT>0||document.querySelector('.screen.on'))return;
  NR43Indoor.nextGreeting=now+4;
- var best=null,bd=22;for(var i=0;i<recs.length;i++){var r=recs[i],p=r.p;if(r.suspended||p.down||p.s2FleeT>0||p.diveT>0||p.s2DownT>0||p.nr43GreetUntil>now||!p.mesh.visible||nr70Owned(p)||r.state!=='WAITING')continue;var d=Math.hypot(p.x-footMode.x,p.z-footMode.z);if(d>5&&d<bd){best=p;bd=d;}}
+ var best=null,bd=22;for(var i=0;i<recs.length;i++){var r=recs[i],p=r.p;if(r.suspended||p.down||p.s2FleeT>0||p.diveT>0||p.s2DownT>0||p.nr43GreetUntil>now||!p.mesh||!p.mesh.visible||nr70Owned(p)||p.nr124Incident&&p.nr124Incident.until>now||p.nr122Watch&&p.nr122Watch.until>now||r.state!=='WAITING')continue;var d=Math.hypot(p.x-footMode.x,p.z-footMode.z);if(d>5&&d<bd&&combatLOS(p.x,p.z,footMode.x,footMode.z)){best=p;bd=d;}}
  if(!best)return;var area=areaOf(best.x,best.z),mem=area?npcMemory(area.id):0;
- if(!mem&&Math.random()>.18)return;
- best.nr43GreetUntil=now+90;NR43Indoor.nextGreeting=now+32;NR43Indoor.greeted++;NR43Indoor.lastGreeting=nr43GreetingText(mem);bubble(best.mesh,NR43Indoor.lastGreeting);
+ if(!mem&&Math.random()>nr124Trait(best).greet)return;
+ best.nr43GreetUntil=now+90;NR43Indoor.nextGreeting=now+32;NR43Indoor.greeted++;NR43Indoor.lastGreeting=nr124Greeting(mem,best);bubble(best.mesh,NR43Indoor.lastGreeting);
 }
 function nr43OccupantCount(kind,h,visitors){if(!nr15VenueOpen(kind,h))return 0;return Math.min(3,1+Math.max(1,Math.floor(Number(visitors)||0)));}
 function nr43FreeSpots(solids,candidates){return candidates.filter(function(p){return !nr98Blocked(p[0],p[1],solids)&&Math.hypot(p[0],p[1]-8.1)>2.5;});}
@@ -37482,10 +37510,10 @@ function nr11BuildRoom(kind){
 }
 function nr11Header(name,sub,back){var e=NR98.ui;if(!e)return;e.querySelector('.nr98Head strong').textContent=name;e.querySelector('.nr98Head span').textContent=sub;e.querySelector('#nr98Back').textContent=back;}
 function nr11Enter(){if(!nr11CanEnter())return false;var v=nr11Nearest(footMode,NR22.places,25);if(!v)return false;var q=NR98;try{nr98Build();if(!q.ui)nr98UI();var r=nr11BuildRoom(v.kind);NR11.house={room:q.room,solids:q.solids};NR11.venue=v;r.room.add(q.avatar);q.room=r.room;q.solids=r.solids;q.x=0;q.z=8.1;q.h=0;q.phase=0;q.nr131Refresh=true;q.active=true;S.paused=true;nr98Clear();daleNeutralInputs();combatClearInputs();nr91Off();nr92Clear();nr95Clear();nr62Quiet();document.body.classList.add('nr98-inside');q.ui.hidden=false;nr11Header(v.name,'ROCHDALE · INTERIOR','← Back to street');NR11.visited.add(v.key);nr17Remember("venues",v.key);return true;}catch(e){NR11.errors.push(String(e));if(NR11.venue)nr11ExitVenue();return false;}}
-function nr11ExitVenue(){var q=NR98;if(!NR11.venue)return false;nr43Detach();q.active=false;nr98Clear();if(NR11.house){NR11.house.room.add(q.avatar);q.room=NR11.house.room;q.solids=NR11.house.solids;}NR11.house=null;NR11.venue=null;document.body.classList.remove('nr98-inside');if(q.ui)q.ui.hidden=true;nr11Header('SAFE HOUSE','DEEPLISH · INTERIOR','← House menu');daleNeutralInputs();if(S&&S.playing)S.paused=false;return true;}
+function nr11ExitVenue(){var q=NR98;if(!NR11.venue)return false;nr43Detach();q.active=false;nr98Clear();if(NR11.house){NR11.house.room.add(q.avatar);q.room=NR11.house.room;q.solids=NR11.house.solids;}NR11.house=null;NR11.venue=null;NR126.venue=null;NR126.message='';document.body.classList.remove('nr98-inside');if(q.ui)q.ui.hidden=true;nr11Header('SAFE HOUSE','DEEPLISH · INTERIOR','← House menu');daleNeutralInputs();if(S&&S.playing)S.paused=false;return true;}
 function nr100VenueNear(q){var people=NR43Indoor.people||[],best=null,bd=2.8;for(var p of people){if(p.root.parent!==q.room)continue;var d=Math.hypot(p.root.position.x-q.x,p.root.position.z-q.z);if(d<bd){best=p;bd=d;}}return best;}
 function nr11VenueHint(q){var door=Math.hypot(q.x,q.z-8.5)<2.3,v=NR11.venue,p=nr100VenueNear(q),open=nr15VenueOpen(v.kind,nr15WorldHour(S.clock)),hint=door?'Entrance · return to the street':!open?'Closed for service · explore the interior':p&&p.role==='staff'?(['market','shop','food','pub'].includes(v.kind)?'Staff: Alright mate. Refreshments at the counter.':'Staff: Welcome in, mate.'):p?'Local: Alright, mate.':'Explore '+v.name.toLowerCase();return {hint:hint,action:door,label:'Back to street'};}
-function nr11Tick(now){if(now<NR11.nextScan)return;NR11.nextScan=now+250;var b=NR11.button;if(!b)return;var v=nr11CanEnter()?nr11Nearest(footMode,NR22.places,25):null;NR11.near=v;if(v){var label='Enter '+v.name;if(b.textContent!==label)b.textContent=label;b.style.display='block';}else b.style.display='none';}
+function nr11Tick(now){if(now<NR11.nextScan)return;NR11.nextScan=now+250;var b=NR11.button;if(!b)return;var v=nr11CanEnter()?nr11Nearest(footMode,NR22.places,25):null;NR11.near=v;if(v){var label='Enter '+v.name+' · '+(nr15VenueOpen(v.kind,nr15WorldHour(S.clock))?'Open':'Closed')+' '+nr126Hours(v.kind);if(b.textContent!==label)b.textContent=label;b.style.display='block';}else b.style.display='none';}
 function nr11Ambient(dt,ref){if(!ref||!nr62On()||!S||S.paused||document.hidden)return;NR11.ambAt-=dt;if(NR11.ambAt>0)return;NR11.ambAt=.72;var w=window.__daleP5&&window.__daleP5.info?window.__daleP5.info():null,wet=clamp(w&&w.wet||0,0,1),rain=clamp(w&&w.rain||0,0,1),speed=Math.hypot(ref.vx||0,ref.vz||0);if((wet>.18||rain>.1)&&!NR84SFX.loops.rain_on_pavement_loop){nr62Layer('noise',2100,1500,.69,.017+rain*.025,0,{gain:1,pan:0},.75);}if(speed>65&&!footMode){nr62Layer('noise',500,740,.68,Math.min(.022,speed*.00007),0,{gain:1,pan:0},.55);}}
 function nr11Init(){if(NR11.button)return;var b=document.createElement('button');b.id='nr11VenueBtn';b.className='btn gold';b.style.cssText='display:none;max-width:200px;font-size:13px;white-space:normal';b.onclick=nr11Enter;$('sideBtns').appendChild(b);NR11.button=b;}
 window.__NR11={version:'11.0',state:function(){return {venue:NR11.venue&&NR11.venue.key,templates:NR11.rooms.size,visited:NR11.visited.size,near:NR11.near&&NR11.near.key,errors:NR11.errors.slice(-10)};}};
@@ -37586,7 +37614,24 @@ function nr18Save(){try{if(window.__SAVE35&&typeof window.__SAVE35.saveNow==='fu
 function nr17Refreshment(cash,hp){if(!Number.isFinite(cash)||!Number.isFinite(hp)||cash<12||hp<=0||hp>=100)return null;return {cash:cash-12,hp:Math.min(100,hp+8)};}
 function nr18CanBuy(q){return !!(q.active&&NR11.venue&&S&&S.playing&&S.paused&&nr15VenueOpen(NR11.venue.kind,nr15WorldHour(S.clock))&&['market','shop','food','pub'].includes(NR11.venue.kind)&&Math.hypot(q.x,q.z-8.5)>2.3);}
 function nr18Buy(){if(!nr18CanBuy(NR98))return false;var tx=nr17Refreshment(S.cash,S.hp);if(!tx)return false;S.cash=tx.cash;S.hp=tx.hp;nr18Save();nr18VenueUI(NR98);return true;}
-function nr18VenueUI(q){if(!q.ui)return;var ui=NR18.venueUI;if(!ui){ui=document.createElement('aside');ui.id='nr18Venue';ui.hidden=true;ui.innerHTML='<p></p><button type="button">Refreshment · £12</button>';ui.querySelector('button').onclick=nr18Buy;q.ui.appendChild(ui);NR18.venueUI=ui;}var v=NR11.venue;ui.hidden=!q.active||!v;if(ui.hidden)return;var hours=nr15VenueHours(v.kind),open=nr15VenueOpen(v.kind,nr15WorldHour(S.clock)),text=(open?'Usual hours · open':'Closed for service · interior access remains available')+'\n'+String(hours[0]).padStart(2,'0')+':00–'+String(hours[1]).padStart(2,'0')+':00';var p=ui.querySelector('p');if(p.textContent!==text)p.textContent=text;var b=ui.querySelector('button'),can=['market','shop','food','pub'].includes(v.kind);b.hidden=!can;b.disabled=!nr18CanBuy(q)||!nr17Refreshment(S.cash,S.hp);var label=!open?'Counter closed':S.hp>=100?'Health full':S.cash<12?'Need £12':'Refreshment · £12 (+8 HP)';if(b.textContent!==label)b.textContent=label;}
+/* NR126 — business menus and contextual service, additive to NR18. */
+var NR126={session:null,venue:null,message:'',until:0,lastTalk:0};
+var NR126_MENUS={market:[['Refreshment',12,8],['Lunch deal',25,18]],shop:[['Refreshment',12,8],['Snack and drink',22,16]],food:[['Refreshment',12,8],['Hot meal',32,26]],pub:[['Soft drink',12,8],['Pub meal',30,24]]};
+function nr126Menu(v){if(!v)return [];var m=NR126_MENUS[v.kind]||[];if(/zeeshan/i.test(v.name||''))return [['Fish & chips',12,8],['Large fish & chips',32,26]];return m;}
+function nr126Hours(kind){var a=nr15VenueHours(kind);return String(a[0]).padStart(2,'0')+':00–'+String(a[1]).padStart(2,'0')+':00';}
+function nr126Counter(q,kind){if(!q||!Number.isFinite(q.x)||!Number.isFinite(q.z))return false;var r=kind==='market'||kind==='shop'?[8,5.8,3.5,1]:kind==='food'||kind==='pub'?[0,-7.4,9.5,1.15]:kind==='barber'?[-8,4,3.5,.9]:kind==='public'?[-8,5,4,.9]:null;if(!r)return false;var dx=Math.max(0,Math.abs(q.x-r[0])-r[2]),dz=Math.max(0,Math.abs(q.z-r[1])-r[3]);return Math.hypot(dx,dz)<=2.6&&Math.hypot(q.x,q.z-8.5)>2.3&&!nr98Blocked(q.x,q.z,q.solids||[]);}
+function nr126Transaction(cash,hp,item){if(!item||!Number.isFinite(cash)||!Number.isFinite(hp)||hp<=0||hp>=100||!Number.isFinite(item[1])||!Number.isFinite(item[2])||item[1]<=0||item[2]<=0||cash<item[1])return null;return {cash:cash-item[1],hp:Math.min(100,hp+item[2])};}
+function nr126Ready(q){return !!(q&&q.active&&NR11.venue&&S&&S.playing&&S.paused&&!custody&&!arrestSeq&&!document.hidden&&nr15VenueOpen(NR11.venue.kind,nr15WorldHour(S.clock)));}
+function nr126Notice(q,msg){NR126.session=S;NR126.venue=NR11.venue;NR126.message=msg;NR126.until=performance.now()+4500;nr18VenueUI(q);}
+function nr126Buy(){var q=NR98,v=NR11.venue,item=nr126Menu(v)[1];if(!nr126Ready(q)||!nr18CanBuy(q)||!nr126Counter(q,v.kind))return false;var tx=nr126Transaction(S.cash,S.hp,item);if(!tx)return false;var gained=tx.hp-S.hp;S.cash=tx.cash;S.hp=tx.hp;nr18Save();nr126Notice(q,item[0]+' · +'+gained+' HP · −£'+item[1]);return true;}
+function nr126Talk(){var q=NR98,v=NR11.venue;if(!nr126Ready(q)||performance.now()<NR126.lastTalk+900)return false;var p=nr100VenueNear(q),counter=nr126Counter(q,v.kind);if(!p&&!counter)return false;NR126.lastTalk=performance.now();var line=p&&p.role==='customer'?'Local: Alright mate. Just out and about today.':v.kind==='barber'?'Staff: Alright mate. We are open '+nr126Hours(v.kind)+'.':v.kind==='public'?'Staff: Welcome in. We are open '+nr126Hours(v.kind)+'.':'Staff: Alright mate. What can I get you?';if(p){var pos=p.root.position;p.root.rotation.y=Math.atan2(pos.x-q.x,pos.z-q.z);p.wait=Math.max(p.wait||0,3);}nr126Notice(q,line);return true;}
+function nr18VenueUI(q){if(!q.ui)return;var ui=NR18.venueUI;if(!ui){ui=document.createElement('aside');ui.id='nr18Venue';ui.hidden=true;ui.innerHTML='<p data-hours></p><p data-balance></p><button type="button" data-refresh>Refreshment · £12</button><button type="button" data-meal hidden></button><button type="button" data-talk hidden>Talk</button><p data-notice role="status" hidden></p>';ui.querySelector('[data-refresh]').onclick=function(){if(!nr126Ready(q))return;var hp=S.hp;if(nr18Buy())nr126Notice(q,'Purchased · +'+(S.hp-hp)+' HP · −£12');};ui.querySelector('[data-meal]').onclick=nr126Buy;ui.querySelector('[data-talk]').onclick=nr126Talk;q.ui.appendChild(ui);NR18.venueUI=ui;}
+ var v=NR11.venue;ui.hidden=!q.active||!v;if(ui.hidden){NR126.venue=null;NR126.message='';return;}if(NR126.session!==S||NR126.venue!==v){NR126.session=S;NR126.venue=v;NR126.message='';NR126.until=0;NR126.lastTalk=-Infinity;}
+ var open=nr15VenueOpen(v.kind,nr15WorldHour(S.clock)),menu=nr126Menu(v),counter=nr126Counter(q,v.kind),ready=nr126Ready(q),near=nr100VenueNear(q),set=function(el,text){if(el.textContent!==text)el.textContent=text;};set(ui.querySelector('[data-hours]'),(open?'OPEN':'CLOSED · explore only')+' · '+nr126Hours(v.kind));set(ui.querySelector('[data-balance]'),'£'+Math.floor(S.cash)+' · Health '+Math.round(S.hp)+'%');
+ var b=ui.querySelector('[data-refresh]');b.hidden=!menu.length;b.disabled=!ready||!nr18CanBuy(q)||!nr17Refreshment(S.cash,S.hp);if(menu.length)set(b,!open?'Counter closed':S.hp>=100?'Health full':S.cash<12?'Need £12':menu[0][0]+' · £12 (+8 HP)');
+ var meal=ui.querySelector('[data-meal]'),item=menu[1];meal.hidden=!item;meal.disabled=!ready||!nr18CanBuy(q)||!counter||!nr126Transaction(S.cash,S.hp,item);if(item)set(meal,!open?'Counter closed':!counter?'Approach counter for meals':S.hp>=100?'Health full':S.cash<item[1]?'Need £'+item[1]:item[0]+' · £'+item[1]+' (+'+item[2]+' HP)');
+ var talk=ui.querySelector('[data-talk]');talk.hidden=!open;talk.disabled=!ready||(!near&&!counter);set(talk,near&&near.role==='customer'?'Talk to customer':near||counter?'Talk to staff':'Approach staff or customer');var notice=ui.querySelector('[data-notice]');notice.hidden=!NR126.message||performance.now()>=NR126.until;if(!notice.hidden)set(notice,NR126.message);
+}
 function nr18Paint(){if(!NR18.panel||!S||!S.playing)return;var st=nr17State(),p=NR18.panel,all=Array.from(new Set(AREAS.map(function(a){return a.id;}))),hour=nr15WorldHour(S.clock),mins=Math.floor(hour*60);var text='Day '+S.day+' · '+String(Math.floor(mins/60)).padStart(2,'0')+':'+String(mins%60).padStart(2,'0')+'\nNeighbourhoods '+st.districts.length+'/'+all.length+' · Venues '+st.venues.length+'\n'+AREAS.filter(function(a,i){return st.districts.includes(a.id)&&AREAS.findIndex(function(b){return b.id===a.id;})===i;}).map(function(a){return a.name;}).join(' · ');
  var pre=p.querySelector('pre');if(pre.textContent!==text)pre.textContent=text;NR17_TASKS.forEach(function(t){var b=p.querySelector('[data-task="'+t.id+'"]'),done=st.claimed.includes(t.id),n=Math.min(st[t.field].length,t.count),msg=t.title+' · '+n+'/'+t.count+' · '+(done?'Claimed':n===t.count?'Claim £'+t.reward:'£'+t.reward);if(b.textContent!==msg)b.textContent=msg;b.disabled=done||n<t.count;});var motion=p.querySelector('[data-motion]'),m=S.ui&&S.ui.nr16Calm===1?'Reduced':'Standard';if(motion.textContent!=='Camera shake: '+m)motion.textContent='Camera shake: '+m;var d=p.querySelector('[data-diagnostic]'),c=renderer.domElement,info=c.width+' × '+c.height+' · '+(NRHot.avgFrame>0?Math.round(1000/NRHot.avgFrame)+' FPS':'sampling')+' · WebGL recoveries '+NRHot.losses+(NR18.error?' · add-on error: '+NR18.error:'');if(d.textContent!==info)d.textContent=info;}
 function nr18Tick(ms){if(ms<NR18.next)return;NR18.next=ms+500;try{if(!S||!S.playing)return;nr216Tick();nr19StoryTick();if(NR18.session!==S){NR18.session=S;NR18.lastArea=null;}if(!S.paused&&!NR98.active&&!custody&&!arrestSeq&&!(window.__DALE_RACE&&__DALE_RACE.active())){var ref=footMode||player;var area=areaOf(ref.x,ref.z);if(area&&area.id!==NR18.lastArea){NR18.lastArea=area.id;nr17Remember('districts',area.id);}}if(NR18.panel&&NR18.panel.open&&$('pauseScreen').classList.contains('on'))nr18Paint();}catch(e){NR18.error=String(e&&e.message||e);NR18.errors++;}}
@@ -38025,8 +38070,8 @@ function v2Ring(dt){
  var armed=S&&S.weapon&&S.weapon!=='fists';
  if(!live||armed){if(V2F.ring.length){if(armed)V2F.ring.forEach(function(r){try{s2Flee(r.p,footMode?footMode.x:r.p.x,footMode?footMode.z:r.p.z);bubble(r.p.mesh,'He\u2019s got a weapon! Leg it!');}catch(e){}});nr122RingClear();}return;}
  V2F.ringT-=dt;
- if(V2F.ringT<=0){V2F.ringT=1.2;V2F.ring=V2F.ring.filter(function(r){var p=r.p,ok=peds.indexOf(p)>=0&&nr890PedTarget(p)&&!p.s2FleeT&&!p.diveT&&!nr70Owned(p)&&dist2(c.x,c.z,p.x,p.z)<330;if(!ok&&p)delete p.nr122Watch;return ok;});
-  if(V2F.ring.length<7)peds.forEach(function(p){if(V2F.ring.length>=7||!nr890PedTarget(p)||p.s2FleeT>0||p.diveT>0||nr70Owned(p)||fighters.some(function(f){return f.mesh===p.mesh;})||V2F.ring.some(function(r){return r.p===p;}))return;var d=dist2(c.x,c.z,p.x,p.z);if(d<210&&d>40&&combatLOS(p.x,p.z,c.x,c.z)){V2F.ring.push({p:p,a:Math.atan2(p.x-c.x,p.z-c.z),r:78+Math.random()*22});}});}
+ if(V2F.ringT<=0){V2F.ringT=1.2;V2F.ring=V2F.ring.filter(function(r){var p=r.p,ok=peds.indexOf(p)>=0&&nr890PedTarget(p)&&!p.s2FleeT&&!p.diveT&&!nr70Owned(p)&&!fighters.some(function(f){return f.mesh===p.mesh;})&&dist2(c.x,c.z,p.x,p.z)<330;if(!ok&&p)delete p.nr122Watch;return ok;});
+  if(V2F.ring.length<7)peds.forEach(function(p){if(V2F.ring.length>=7||!nr124Trait(p).spectate||!nr890PedTarget(p)||p.s2FleeT>0||p.diveT>0||nr70Owned(p)||fighters.some(function(f){return f.mesh===p.mesh;})||V2F.ring.some(function(r){return r.p===p;}))return;var d=dist2(c.x,c.z,p.x,p.z);if(d<210&&d>40&&combatLOS(p.x,p.z,c.x,c.z)){V2F.ring.push({p:p,a:Math.atan2(p.x-c.x,p.z-c.z),r:78+Math.random()*22});}});}
  V2F.cheerT-=dt;
  V2F.ring.forEach(function(r){var p=r.p;if(!nr890PedTarget(p)||p.s2FleeT>0||p.diveT>0||nr70Owned(p)){if(p)delete p.nr122Watch;return;}if(p.nr122Watch&&p.nr122Watch.until>gameT+.15)return;var tx=c.x+Math.sin(r.a)*r.r,tz=c.z+Math.cos(r.a)*r.r;if(onRoad(tx,tz)||footBlocked(tx,tz)||!combatLOS(p.x,p.z,tx,tz)){tx=p.x;tz=p.z;}p.nr122Watch={x:tx,z:tz,cx:c.x,cz:c.z,until:gameT+.35};});
  if(V2F.cheerT<=0&&V2F.ring.length){V2F.cheerT=2.2+Math.random()*2;var r0=V2F.ring[(Math.random()*V2F.ring.length)|0];try{bubble(r0.p.mesh,V2_CHEERS[(Math.random()*V2_CHEERS.length)|0]);}catch(e){}}
@@ -38212,7 +38257,7 @@ function v2CamFix(){if(!S||!S.playing||typeof camera==='undefined')return;try{if
 /* time of day sets risk: after dark the lads who square up are rougher (+15% hp, +15% hits) */
 (function(){var orig=startCrashFight;startCrashFight=function(){var n0=fighters.length;var r=orig.apply(this,arguments);try{if(v2Night()){for(var i=n0;i<fighters.length;i++){var f=fighters[i];f.hp=Math.round(f.hp*1.15);f.maxHp=Math.round((f.maxHp||f.hp)*1.15);f.dmg=f.dmg*1.15;}feedPush('Night-time — this lot are rougher than usual.','',3000);}}catch(e){v2Err('nightFight',e);}return r;};})();
 /* Zeeshan's counter: the shipped refreshment button reads as a chippy order there */
-v2Tick('venueLabels',function(){try{var v=NR11.venue,b=document.querySelector('#nr18Venue button');if(!b||!v)return;var nm=String(v.name||v.key||'');if(/ZEESHAN/i.test(nm)&&!/chips/.test(b.textContent))b.textContent=b.textContent.replace('Refreshment','Fish & chips');}catch(e){}});
+v2Tick('venueLabels',function(){/* NR126 handles venue-specific labels in nr18VenueUI. */});
 
 /* ---- 13-dev.js ---- */
 /* #13 — dev/test bits hidden unless ?dev=1 (hidden, never deleted; html.nr-dev shows them).
@@ -38315,6 +38360,47 @@ if(!insertRow()){var n=0,iv=setInterval(function(){if(insertRow()||++n>40)clearI
 setInterval(function(){if(on&&S&&S.playing&&!(window.__DALE_RACE&&window.__DALE_RACE.active())){grant(pistolPending);pistolPending=false;}},1000);
 window.__NRCheat={version:'1.2',state:function(){return {on:on,owned:(S&&S.ownedWeapons)?Object.keys(S.ownedWeapons).filter(function(k){return S.ownedWeapons[k];}):null,weapon:S?S.weapon:null,pistol:{inWeapons:!!(typeof WEAPONS!=='undefined'&&WEAPONS.pistol),chain:!!(typeof COMBAT!=='undefined'&&COMBAT.chain&&COMBAT.chain.pistol),f5w:!!(typeof F5W!=='undefined'&&F5W.pistol)},ranges:(typeof COMBAT!=='undefined')?{hitRange:COMBAT.hitRange,stepInMax:COMBAT.stepInMax}:null,onFoot:!!footMode,car:(player&&player.mesh)?{x:player.mesh.position.x,z:player.mesh.position.z}:null,me:footMode?{x:footMode.x,z:footMode.z}:null};},apply:function(){return applyNow(false);},equip:function(k){if(S&&S.ownedWeapons&&S.ownedWeapons[k]){S.weapon=k;return S.weapon;}return null;}};
 })();}catch(e){console.error('NR cheat module failed',e);}
+
+/* ================= NR STAMINA — sprint stamina for the fixed foot speeds (additive layer, in-IIFE splice) =================
+   Speeds (in-place retune): run 80 u/s, injured 55, sprint x1.5 = 120; officers 100 approach / 112 pursue.
+   Stamina: 100 pool; sprinting drains 13/s (~7.7 s); regen 11/s after 1 s rest; empty = winded,
+   sprint locked (input.throttle held at 0 on foot) until the pool recovers to 30. Runtime only — no save keys. */
+try{(function(){
+var pool=100, winded=false, lastSprintMs=0, bar=null, fill=null;
+function ensureBar(){
+  if(bar)return;
+  bar=document.createElement('div');bar.id='nrStamBar';
+  bar.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:148px;width:min(220px,44vw);height:7px;border-radius:4px;background:rgba(10,14,18,.55);border:1px solid rgba(255,255,255,.25);z-index:60;display:none;pointer-events:none;';
+  fill=document.createElement('div');
+  fill.style.cssText='height:100%;width:100%;border-radius:4px;background:#7dd069;transition:width .12s linear;';
+  bar.appendChild(fill);document.body.appendChild(bar);
+}
+function tick(){
+  var inGame=!!(S&&S.playing&&footMode);
+  var moving=false,sprinting=false;
+  if(inGame){
+    var sp=Math.hypot(footMode.vx||0,footMode.vz||0);
+    moving=sp>25;
+    sprinting=moving&&input&&input.throttle>0;
+    if(sprinting&&!winded){
+      pool-=13*0.1; lastSprintMs=Date.now();
+      if(pool<=0){pool=0;winded=true;try{toast('Winded — catch your breath');}catch(e){}}
+    }
+    if(winded&&input)input.throttle=0;
+    if(!sprinting&&Date.now()-lastSprintMs>1000&&pool<100)pool=Math.min(100,pool+11*0.1);
+    if(winded&&pool>=30)winded=false;
+  }
+  ensureBar();
+  var show=inGame&&(pool<99.5||sprinting||winded);
+  bar.style.display=show?'block':'none';
+  if(show){
+    fill.style.width=pool.toFixed(1)+'%';
+    fill.style.background=winded?'#e04c3c':(pool<30?'#e8a13a':'#7dd069');
+  }
+}
+setInterval(tick,100);
+window.__NRStamina={version:'1.0',state:function(){return {pool:Math.round(pool*10)/10,winded:winded,throttle:(typeof input!=='undefined'&&input)?input.throttle:null,footSpeed:(typeof footMode!=='undefined'&&footMode)?Math.round(Math.hypot(footMode.vx||0,footMode.vz||0)*10)/10:null};}};
+})();}catch(e){console.error('NR stamina module failed',e);}
 
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
