@@ -38402,6 +38402,82 @@ setInterval(tick,100);
 window.__NRStamina={version:'1.0',state:function(){return {pool:Math.round(pool*10)/10,winded:winded,throttle:(typeof input!=='undefined'&&input)?input.throttle:null,footSpeed:(typeof footMode!=='undefined'&&footMode)?Math.round(Math.hypot(footMode.vx||0,footMode.vz||0)*10)/10:null};}};
 })();}catch(e){console.error('NR stamina module failed',e);}
 
+/* ================= NR FIXED HUD — one fixed on-foot button set (Fight / Grab / Jump / Switch Weapon) + equipped-weapon chip + jumping (additive layer, in-IIFE splice) ================= */
+try{(function(){
+var IDS={fight:'nrHudFight',grab:'nrHudGrab',jump:'nrHudJump',wep:'nrHudWep',chip:'nrHudChip',box:'nrHudBox'};
+var jy=0,jv=0,air=false,lastT=0,wrap=null;
+var ICONS={fists:'👊',bat:'🏏',knife:'🔪',pistol:'🔫'};
+function mkBtn(id,label){
+  var b=document.createElement('button');b.id=id;b.setAttribute('data-nrhud','1');b.textContent=label;
+  b.style.cssText='width:52px;height:52px;border-radius:50%;border:1px solid rgba(255,255,255,.35);background:rgba(12,16,20,.72);color:#f2f4f6;font:700 11px/1.05 "Barlow Condensed",sans-serif;letter-spacing:.4px;touch-action:none;pointer-events:auto;';
+  return b;
+}
+function ensureUI(){
+  if(document.getElementById(IDS.box))return;
+  var box=document.createElement('div');box.id=IDS.box;
+  box.style.cssText='position:fixed;right:12px;bottom:150px;display:none;flex-direction:column;align-items:center;gap:6px;z-index:61;pointer-events:none;';
+  var chip=document.createElement('button');chip.id=IDS.chip;chip.setAttribute('data-nrhud','1');
+  chip.style.cssText='min-width:64px;padding:6px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.35);background:rgba(12,16,20,.72);color:#f2f4f6;font:700 13px/1 "Barlow Condensed",sans-serif;pointer-events:auto;touch-action:none;';
+  chip.textContent='👊 Fists';
+  chip.onclick=function(){try{cycleWeapon();}catch(e){}};
+  var f=mkBtn(IDS.fight,'FIGHT'),g=mkBtn(IDS.grab,'GRAB'),j=mkBtn(IDS.jump,'JUMP'),w=mkBtn(IDS.wep,'WEAPON');
+  f.onclick=function(){
+    try{
+      if(!document.body.classList.contains('nr30-fight')){
+        var tgl=Array.prototype.slice.call(document.querySelectorAll('button')).filter(function(b){return !b.hasAttribute('data-nrhud')&&/fight/i.test(b.textContent||'');})[0];
+        if(tgl)tgl.click();
+      }
+      var a=document.getElementById('attackBtn'); if(a)a.click();
+    }catch(e){}
+  };
+  g.onclick=function(){try{var gb=document.getElementById('grabBtn'); if(gb)gb.click();}catch(e){}};
+  j.onclick=function(){doJump();};
+  w.onclick=function(){try{cycleWeapon();}catch(e){}};
+  box.appendChild(chip);box.appendChild(f);box.appendChild(g);box.appendChild(j);box.appendChild(w);
+  document.body.appendChild(box);
+}
+function doJump(){
+  if(air)return;
+  if(!S||!S.playing||S.paused||!footMode)return;
+  air=true;jv=26;
+}
+function ensureWrap(){
+  if(wrap&&wrap.parent===player.fig)return wrap;
+  if(!player||!player.fig)return null;
+  if(player.fig.userData.__jumpWrap){wrap=player.fig.userData.__jumpWrap;return wrap;}
+  var w=new THREE.Group();w.name='nrJumpWrap';
+  var kids=player.fig.children.slice();
+  for(var i=0;i<kids.length;i++)w.add(kids[i]);
+  player.fig.add(w);
+  player.fig.userData.__jumpWrap=w;wrap=w;
+  return w;
+}
+function tick(){
+  var inGame=!!(S&&S.playing&&footMode);
+  ensureUI();
+  var box=document.getElementById(IDS.box);
+  if(box)box.style.display=inGame?'flex':'none';
+  if(inGame){
+    var chip=document.getElementById(IDS.chip);
+    if(chip&&S.weapon&&WEAPONS&&WEAPONS[S.weapon])chip.textContent=(ICONS[S.weapon]||'🗡️')+' '+WEAPONS[S.weapon].name;
+    ensureWrap();
+  }
+  var now=performance.now(),dt=Math.min(.05,(now-(lastT||now))/1000);lastT=now;
+  if(wrap){
+    if(air||jy>0){
+      jv-=78*dt;jy+=jv*dt;
+      if(jy<=0){jy=0;air=false;jv=0;}
+      wrap.position.y=jy;
+    }else if(wrap.position.y!==0)wrap.position.y=0;
+  }
+}
+setInterval(tick,16);
+window.addEventListener('keydown',function(e){
+  if(e.code==='Space'&&S&&S.playing&&footMode){e.preventDefault();doJump();}
+});
+window.__NRHud={version:'1.0',state:function(){return {jumpY:Math.round(jy*100)/100,air:air,weapon:S?S.weapon:null,boxVisible:(function(){var b=document.getElementById(IDS.box);return b?b.style.display:null;})()};},jump:function(){doJump();}};
+})();}catch(e){console.error('NR fixed HUD module failed',e);}
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
