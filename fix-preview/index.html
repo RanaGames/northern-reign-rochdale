@@ -39813,9 +39813,15 @@ window.__NRGrade={
    frame, and skipped on protected poses (see NOTES.md).
 
    What this does NOT do: no speeds, physics, damage, action timings, camera
-   heights/tilts/views, or save keys change. It reads presentation state the
-   game already computes and nudges only how it is shown:
-   - camPlace wrap: a small velocity lead so the follow camera trails less
+   heights/tilts, or save keys change. The ONE deliberate exception (owner
+   order 2026-12-10, "Make driving default to chase camera"): on car entry
+   it selects the existing CHASE view via the existing S.camMode field (no
+   new save key; the shipped save already persists camMode). It reads
+   presentation state the game already computes and nudges only how it is
+   shown:
+   - camPlace wrap: chase-by-default on car entry (edge-triggered, manual
+     cycle during the drive is respected — see section 1b), plus a small
+     velocity lead so the follow camera trails less
      behind a sprint / a fast car. North-up azimuth, height and tilt are
      passed through untouched; the lead only shifts the focus point a few
      units along the direction of travel (capped, calm/reduced-motion aware).
@@ -39840,7 +39846,7 @@ window.__NRGrade={
 try{(function(){
 'use strict';
 var MO={
-  version:'0.1-prototype',
+  version:'0.2-prototype',
   enabled:true,
   /* tuning — presentation only */
   camLeadFoot:0.045,      /* s of velocity lead on foot (follow lag is ~1/9 s) */
@@ -39857,6 +39863,8 @@ var MO={
   gaitDip:0.30,           /* hero units at full gait amplitude */
   gaitShift:0.02,         /* rad lateral weight shift at full amplitude */
   stats:{camFrames:0,camLeadFrames:0,camResets:0,lastLead:0,
+         defaultApplied:0,defaultChanged:0,entries:0,exits:0,
+         manualOverrides:0,skippedDisabled:0,lastDefaultReason:null,
          steerFrames:0,suspFrames:0,lastRollExtra:0,lastPitchExtra:0,lastSquat:0,
          figApplied:0,figSkippedProtected:0,figSkippedIdle:0,uiCss:false}
 };
@@ -39866,6 +39874,94 @@ var reduced=false;
 try{reduced=!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);}catch(e){}
 function calmScale(){
   try{return (typeof S!=='undefined'&&S&&S.ui&&S.ui.nr16Calm===1)?0.24:1;}catch(e){return 1;}
+}
+
+
+/* ---------- 1b · CHASE BY DEFAULT ON CAR ENTRY (owner order 2026-12-10) ----------
+   Audit (v1272): seven views share ONE mode variable, S.camMode —
+   0 STREET, 1 CLOSE, 2 CLASSIC, 3 HIGH, 4 FAR, 5 AERIAL (CAM_VIEWS L2661)
+   plus 6 CHASE appended by the v30.54 chase layer (L23913, CLASSIC rig
+   params; the chase wrap intercepts camPlace while driving, and v30.57
+   gave it an on-foot twin). Fresh states default camMode:6 (newState
+   L6696) but camMode PERSISTS in the save (svPut L17522 / restore L17616),
+   so an existing save that last cycled to AERIAL spawns and drives aerial
+   forever — the owner's report. cycleCamView (L2684, #camBtn) is the only
+   writer besides the save migration; GET IN / GET OUT never touch it.
+   There is no single enter-car seam: entry paths set footMode=null
+   directly (proximity L7110, updateGame L10804, GET IN L38567, steal
+   L30140...), exit goes through enterFoot (L9741). So this is
+   EDGE-TRIGGERED from the camPlace wrap, which loop calls every frame:
+   on-foot -> driving (or first playing frame already driving = spawn in
+   car) selects CHASE once. It never re-applies during a drive, so a
+   manual cycle while driving is respected until the next entry. On foot
+   the mode is left as-is: modes are shared, and CHASE on foot is the
+   shipped foot-chase the owner already approved — cycling on foot still
+   works exactly as shipped, the next car entry re-defaults.
+   Transition mimics cycleCamView exactly (camFrom snapshot + camTransT=0
+   for the 0.6 s rig ease, camSnapTo under reduced-motion, camSyncBtn for
+   the pill label) minus the feed announcement — entry already toasts.
+   Respects the chase setting: chaseCamEnabled / S.ui.chaseCam===0 means
+   no default is forced. Custody/arrest hold the edge until release;
+   race mode is left alone entirely. */
+function chaseIdx(){
+  try{
+    if(typeof CAM_VIEWS!=='undefined'&&CAM_VIEWS){
+      for(var i=0;i<CAM_VIEWS.length;i++)if(CAM_VIEWS[i]&&CAM_VIEWS[i].name==='CHASE')return i;
+    }
+  }catch(e){}
+  return -1;
+}
+function camModeNow(){
+  try{if(typeof camModeIdx==='function')return camModeIdx();}catch(e){}
+  try{return (typeof S!=='undefined'&&S&&fin(S.camMode))?Math.floor(S.camMode):null;}catch(e){return null;}
+}
+function chaseEnabled(){
+  try{if(typeof chaseCamEnabled!=='undefined'&&!chaseCamEnabled)return false;}catch(e){}
+  try{if(typeof S!=='undefined'&&S&&S.ui&&S.ui.chaseCam===0)return false;}catch(e){}
+  return true;
+}
+var camEdge={prevFoot:null,appliedThisDrive:false,overrideCounted:false};
+function applyChaseDefault(reason){
+  var idx=chaseIdx();
+  if(idx<0||typeof S==='undefined'||!S)return;
+  if(!chaseEnabled()){MO.stats.skippedDisabled++;return;}
+  var changed=camModeNow()!==idx;
+  S.camMode=idx;
+  try{
+    if(reduced&&typeof camSnapTo==='function'&&typeof camView==='function')camSnapTo(camView());
+    else if(typeof camViewCur!=='undefined'&&camViewCur&&typeof camFrom!=='undefined'&&typeof camTransT!=='undefined'){
+      camFrom={tilt:camViewCur.tilt,foot:camViewCur.foot,driveBase:camViewCur.driveBase,
+               driveRise:camViewCur.driveRise,hMin:camViewCur.hMin,hMax:camViewCur.hMax};
+      camTransT=0;
+    }
+  }catch(e){}
+  try{if(typeof camSyncBtn==='function')camSyncBtn();}catch(e){}
+  MO.stats.defaultApplied++;
+  if(changed)MO.stats.defaultChanged++;
+  MO.stats.lastDefaultReason=reason;
+  camEdge.appliedThisDrive=true;
+  camEdge.overrideCounted=false;
+}
+function chaseDefaultTick(playing,paused,onFoot){
+  if(!MO.enabled){camEdge.prevFoot=onFoot;return;}
+  if(!playing){camEdge.prevFoot=null;camEdge.appliedThisDrive=false;return;}
+  if(paused)return; /* preserve the edge across a pause */
+  try{if(window.__DALE_RACE&&window.__DALE_RACE.active&&window.__DALE_RACE.active()){
+    camEdge.prevFoot=onFoot;return;}}catch(e){}
+  try{
+    if((typeof custody!=='undefined'&&custody)||(typeof arrestSeq!=='undefined'&&arrestSeq))return;
+  }catch(e){}
+  if(camEdge.prevFoot===null){
+    if(!onFoot){MO.stats.entries++;applyChaseDefault('spawn');}
+  }else if(camEdge.prevFoot&&!onFoot){
+    MO.stats.entries++;applyChaseDefault('entry');
+  }else if(!camEdge.prevFoot&&onFoot){
+    MO.stats.exits++;camEdge.appliedThisDrive=false;camEdge.overrideCounted=false;
+  }else if(!onFoot&&camEdge.appliedThisDrive&&!camEdge.overrideCounted){
+    var idx=chaseIdx();
+    if(idx>=0&&camModeNow()!==idx){MO.stats.manualOverrides++;camEdge.overrideCounted=true;}
+  }
+  camEdge.prevFoot=onFoot;
 }
 
 /* ---------- 1 · CAMERA LEAD (wrap camPlace) ----------
@@ -39880,10 +39976,12 @@ var camTrack={x:0,z:0,vx:0,vz:0,t:0,init:false};
 if(typeof camPlace==='function'){
   var origCamPlace=camPlace;
   camPlace=function(cx,cz,h,tilt,hMin,hMax){
-    var playing=false,onFoot=false;
-    try{playing=!!(typeof S!=='undefined'&&S&&S.playing&&!S.paused);
+    var playing=false,paused=false,onFoot=false;
+    try{playing=!!(typeof S!=='undefined'&&S&&S.playing);
+        paused=!!(typeof S!=='undefined'&&S&&S.paused);
         onFoot=!!(typeof footMode!=='undefined'&&footMode);}catch(e){}
-    if(!MO.enabled||reduced||!playing||!fin(cx)||!fin(cz)){
+    chaseDefaultTick(playing,paused,onFoot);
+    if(!MO.enabled||reduced||!playing||paused||!fin(cx)||!fin(cz)){
       camTrack.init=false;camTrack.vx=0;camTrack.vz=0;
       return origCamPlace(cx,cz,h,tilt,hMin,hMax);
     }
@@ -40042,7 +40140,15 @@ window.__NRMotion={
   state:function(){
     return {
       version:MO.version,enabled:MO.enabled,reducedMotion:reduced,
-      camera:{wrapped:typeof camPlace==='function',frames:MO.stats.camFrames,
+      camera:{wrapped:typeof camPlace==='function',
+        mode:(function(){try{return (typeof camView==='function'&&camView())?camView().name:null;}catch(e){return null;}})(),
+        modeIdx:camModeNow(),chaseIdx:chaseIdx(),chaseEnabled:chaseEnabled(),
+        onFoot:camEdge.prevFoot,
+        defaultApplied:MO.stats.defaultApplied,defaultChanged:MO.stats.defaultChanged,
+        entries:MO.stats.entries,exits:MO.stats.exits,
+        manualOverrides:MO.stats.manualOverrides,skippedDisabled:MO.stats.skippedDisabled,
+        lastDefaultReason:MO.stats.lastDefaultReason,
+        frames:MO.stats.camFrames,
         leadFrames:MO.stats.camLeadFrames,resets:MO.stats.camResets,
         lastLead:MO.stats.lastLead,
         vel:{x:Math.round(camTrack.vx),z:Math.round(camTrack.vz)}},
@@ -40056,6 +40162,1603 @@ window.__NRMotion={
   }
 };
 })();}catch(e){try{console.error('NR motion module failed',e);}catch(_){}}
+
+
+/* ===== FIX-PREVIEW SPLICE: gfx-grade/labels_module.js ===== */
+/* ================= NR LABELS — world labels toward the owner's mockup
+   (additive layer, in-IIFE splice, same anchor as grade_module.js:
+   inside the main closure immediately before
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+   v1272 line 38356; splice AFTER grade_module.js, order otherwise free).
+
+   Audit summary (full version in NOTES.md §Labels): world labels are
+   canvas-texture THREE.Sprites from makeLabel(text,color,icon) (4066) —
+   already a dark pill + icon disc on the canvas, but rendered washed-out
+   because updateMarkers (4748) fades them to 0.12 opacity up close and
+   far away, declutters by shrinking/fading, and the pill occupies only
+   400x84 of a 512x128 canvas at 96x24 world units. placeLabels,
+   markerPins, makeLabel and updateMarkers are all closure-level and
+   reachable; label text/icon/colour are NOT stored on the sprite
+   (userData carries only x/z/baseW/baseH), so existing labels are
+   identified by position against SAFE/SHOP/LOT/FENCE and NR22.poi.
+
+   What this does, all guarded, state in window.__NRLabels.state():
+   1. Re-textures identified place labels + the DROP pin in place with
+      the mockup design: framed dark plate, gold corner brackets + trim,
+      icon disc in the place colour, name, and a distance pill
+      straddling the plate's bottom edge. SAFE HOUSE gets the wider
+      banner treatment and reads SAFEHOUSE, per the mockup.
+   2. Wraps makeLabel so labels created after the splice (landmarks
+      spawn lazily, MP peer names) are born in the new design and carry
+      their text/icon/colour in userData. Mini markers ('!', 'NW')
+      delegate to the shipped builder untouched.
+   3. Wraps updateMarkers: shipped scale/declutter/guide-chevron logic
+      runs first, then restyled labels get an opacity floor (the
+      anti-watermark fix) — never resurrecting a hidden label
+      (nr23Hidden / cinematic hides respected).
+   4. Distance tags redraw only when the rounded metre value changes
+      (checked on a 250 ms tick, nearest labels only). Metres use the
+      game's object scale, 1 unit = 0.15 m (build comment, line 1866);
+      geography between anchors is 0.6 m/unit — see NOTES, one constant
+      (M_PER_UNIT) to flip if HQ/owner prefer the other read.
+   5. Edge indicators: DOM chips (icon + distance + direction arrow)
+      clamped to the screen edge for the nearest off-screen places,
+      max 4, projected with the real camera. Pointer-events none,
+      z-index 9 (under the HUD's 10). No per-frame JS: 250 ms tick.
+   __NRLabels.off() hides edge chips and stops the tick/wraps' effects
+   (re-textured sprites stay — reload is pristine, same contract as
+   the grade module's surface tints). ================= */
+try{(function(){
+var M_PER_UNIT=0.15;
+var LS={enabled:true,restyled:0,unknown:0,makeLabelWrapped:false,
+       updateMarkersWrapped:false,edgeChips:0,redraws:0,scans:0,
+       errors:0,lastError:null,labels:[]};
+function err(e){LS.errors++;LS.lastError=String(e&&e.message||e);}
+function clamp(v,a,b){v=Number(v);return isFinite(v)?Math.max(a,Math.min(b,v)):a;}
+var GOLD='#e8b33a',INK='#f2ead6';
+
+function iconFor(text,icon){
+  if(icon)return icon;
+  var t=String(text||'').toUpperCase();
+  if(t.indexOf('SAFE')>=0)return '🏠';
+  if(t.indexOf('MASJID')>=0||t.indexOf('MOSQUE')>=0)return '🕌';
+  if(t.indexOf('LIBRARY')>=0)return '📚';
+  if(t.indexOf('CINEMA')>=0)return '🎬';
+  if(t.indexOf('STATION')>=0)return '🚆';
+  if(t.indexOf('INTERCHANGE')>=0)return '🚌';
+  if(t.indexOf('MUSEUM')>=0||t.indexOf('TOUCHSTONES')>=0)return '🏛️';
+  if(t.indexOf('BARBER')>=0)return '💈';
+  if(t.indexOf('CHICKEN')>=0)return '🍗';
+  if(t.indexOf('FAREED')>=0)return '🔒';
+  if(t.indexOf('CLOTHES')>=0)return '👕';
+  if(t.indexOf('CAR')>=0)return '🚗';
+  if(t.indexOf('DROP')>=0)return '📦';
+  if(t.indexOf('SHOP')>=0||t.indexOf('STORE')>=0||t.indexOf('HAJI')>=0||
+     t.indexOf('ASDA')>=0||t.indexOf('MARKET')>=0)return '🛒';
+  return '📍';
+}
+function displayText(text){
+  var t=String(text||'');
+  if(t.toUpperCase()==='SAFE HOUSE')return 'SAFEHOUSE';
+  return t;
+}
+
+/* ---------- canvas design: framed plate + brackets + distance pill ---------- */
+function drawLabel(rec){
+  var c=rec.canvas,g=c.getContext('2d'),W=c.width,H=c.height;
+  g.clearRect(0,0,W,H);
+  var text=displayText(rec.text),banner=!!rec.banner;
+  var fs=banner?54:46;
+  g.font='700 '+fs+'px "Barlow Condensed", sans-serif';
+  while(g.measureText(text).width>(banner?430:400)&&fs>20){
+    fs-=2;g.font='700 '+fs+'px "Barlow Condensed", sans-serif';
+  }
+  var tw=g.measureText(text).width;
+  var plateW=clamp(tw+190,banner?460:320,624),plateH=banner?96:84;
+  var x=(W-plateW)/2,y=(H-plateH)/2-10,r=18;
+  /* plate */
+  g.beginPath();
+  if(g.roundRect)g.roundRect(x,y,plateW,plateH,r);else g.rect(x,y,plateW,plateH);
+  g.fillStyle='rgba(7,10,14,.94)';g.fill();
+  g.lineWidth=3;g.strokeStyle='rgba(232,179,58,.85)';g.stroke();
+  /* place-colour accent strip along the plate foot */
+  g.fillStyle=rec.color||GOLD;
+  g.fillRect(x+18,y+plateH-7,plateW-36,3);
+  /* gold corner brackets (the mockup frame) */
+  g.strokeStyle=GOLD;g.lineWidth=5;g.lineCap='square';
+  var b=26,o=7;
+  [[x-o,y-o,1,1],[x+plateW+o,y-o,-1,1],[x-o,y+plateH+o,1,-1],[x+plateW+o,y+plateH+o,-1,-1]]
+  .forEach(function(k){
+    g.beginPath();
+    g.moveTo(k[0]+k[2]*b,k[1]);g.lineTo(k[0],k[1]);g.lineTo(k[0],k[1]+k[3]*b);
+    g.stroke();
+  });
+  /* icon disc */
+  var ix=x+52,iy=y+plateH/2;
+  g.beginPath();g.arc(ix,iy,32,0,7);
+  g.fillStyle=rec.color||GOLD;g.fill();
+  g.lineWidth=3;g.strokeStyle='rgba(0,0,0,.55)';g.stroke();
+  g.font='34px sans-serif';g.textAlign='center';g.textBaseline='middle';
+  g.fillText(iconFor(rec.text,rec.icon),ix,iy+2);
+  /* name */
+  g.font='700 '+fs+'px "Barlow Condensed", sans-serif';
+  g.textAlign='left';g.fillStyle=INK;
+  g.fillText(text,ix+48,iy+2);
+  /* distance pill straddling the plate's bottom edge */
+  if(rec.distM!==null&&rec.distM!==undefined){
+    var dt=rec.distM+'m';
+    g.font='700 30px "Barlow Condensed", sans-serif';
+    var dw=g.measureText(dt).width+34,dh=38,dx=(W-dw)/2,dy=y+plateH-dh/2+4;
+    g.beginPath();
+    if(g.roundRect)g.roundRect(dx,dy,dw,dh,19);else g.rect(dx,dy,dw,dh);
+    g.fillStyle='rgba(7,10,14,.96)';g.fill();
+    g.lineWidth=2.5;g.strokeStyle=GOLD;g.stroke();
+    g.textAlign='center';g.fillStyle=GOLD;
+    g.fillText(dt,W/2,dy+dh/2+1);
+  }
+  if(rec.tex)rec.tex.needsUpdate=true;
+}
+function makeRec(text,color,icon){
+  var canvas=document.createElement('canvas');
+  canvas.width=640;canvas.height=160;
+  return {text:text,color:color,icon:icon||null,
+          banner:String(text||'').toUpperCase()==='SAFE HOUSE',
+          canvas:canvas,tex:null,distM:null,sprite:null};
+}
+function restyleSprite(sprite,text,color,icon,isPin){
+  if(!sprite||sprite.userData.__nrLabel)return false;
+  var rec=makeRec(text,color,icon);rec.sprite=sprite;rec.isPin=!!isPin;
+  drawLabel(rec);
+  var tex=new THREE.CanvasTexture(rec.canvas);
+  if('encoding' in tex&&THREE.sRGBEncoding!==undefined)tex.encoding=THREE.sRGBEncoding;
+  rec.tex=tex;
+  var old=sprite.material&&sprite.material.map;
+  sprite.material.map=tex;sprite.material.needsUpdate=true;
+  if(old&&old.dispose)old.dispose();
+  sprite.userData.__nrLabel=rec;
+  sprite.userData.baseW=rec.banner?150:128;
+  sprite.userData.baseH=rec.banner?37.5:32;
+  LS.restyled++;LS.labels.push(rec);
+  return true;
+}
+
+/* ---------- identify existing labels by position ---------- */
+function knownPlaces(){
+  var out=[];
+  try{if(typeof SAFE!=='undefined'&&SAFE)out.push({x:SAFE.x,z:SAFE.z,text:'SAFE HOUSE',color:'#3fb97f',icon:'🏠'});}catch(e){}
+  try{if(typeof SHOP!=='undefined'&&SHOP)out.push({x:SHOP.x,z:SHOP.z,text:'CLOTHES SHOP',color:'#ffd23f',icon:'👕'});}catch(e){}
+  try{if(typeof LOT!=='undefined'&&LOT)out.push({x:LOT.x,z:LOT.z,text:'USED CARS',color:'#4ea8de',icon:'🚗'});}catch(e){}
+  try{if(typeof FENCE!=='undefined'&&FENCE)out.push({x:FENCE.x,z:FENCE.z,text:"FAREED'S",color:'#ffd23f',icon:'🔒'});}catch(e){}
+  try{
+    if(typeof NR22!=='undefined'&&NR22&&NR22.poi)
+      NR22.poi.forEach(function(p){
+        if(p&&isFinite(p.x)&&isFinite(p.z))
+          out.push({x:p.x,z:p.z,text:p.name,color:'#e8b33a',icon:null});
+      });
+  }catch(e){}
+  return out;
+}
+function scan(){
+  LS.scans++;
+  try{
+    var known=knownPlaces(),unknown=0;
+    if(typeof placeLabels!=='undefined'&&placeLabels){
+      placeLabels.forEach(function(lb){
+        if(!lb||lb.userData.__nrLabel)return;
+        var ux=lb.userData.x,uz=lb.userData.z,best=null,bd=1e9;
+        known.forEach(function(k){
+          var d=Math.hypot((ux||0)-k.x,(uz||0)-k.z);
+          if(d<bd){bd=d;best=k;}
+        });
+        if(best&&bd<3)restyleSprite(lb,best.text,best.color,best.icon);
+        else unknown++;
+      });
+    }
+    LS.unknown=unknown;
+    try{
+      if(typeof pinLabel!=='undefined'&&pinLabel&&!pinLabel.userData.__nrLabel)
+        restyleSprite(pinLabel,'DROP','#e8b33a','📦',true);
+    }catch(e){}
+  }catch(e){err(e);}
+}
+
+/* ---------- wraps: future labels + anti-watermark opacity floor ---------- */
+try{
+  if(typeof makeLabel==='function'){
+    var _makeLabel=makeLabel;
+    makeLabel=function(text,color,icon){
+      if(!icon&&String(text||'').length<=2)return _makeLabel(text,color,icon);
+      var sprite=_makeLabel(text,color,icon);
+      try{restyleSprite(sprite,text,color,icon);}catch(e){err(e);}
+      return sprite;
+    };
+    LS.makeLabelWrapped=true;
+  }
+}catch(e){err(e);}
+try{
+  if(typeof updateMarkers==='function'){
+    var _updateMarkers=updateMarkers;
+    updateMarkers=function(fx,fz){
+      var r=_updateMarkers(fx,fz);
+      if(!LS.enabled)return r;
+      try{
+        LS.labels.forEach(function(rec){
+          var lb=rec.sprite;
+          if(!lb||!lb.visible||lb.userData.nr23Hidden)return;
+          var d=Math.hypot(fx-(lb.userData.x||0),fz-(lb.userData.z||0));
+          /* shipped: 0.12 up close, fading to 0 by 980. Mockup plates
+             stay solid in reading range, then hand back to shipped fade. */
+          var floor=d<520?0.96:(d<820?0.96-(d-520)/300*0.55:0);
+          if(lb.material.opacity<floor)lb.material.opacity=floor;
+        });
+      }catch(e){err(e);}
+      return r;
+    };
+    LS.updateMarkersWrapped=true;
+  }
+}catch(e){err(e);}
+
+/* ---------- edge indicators (DOM chips) ---------- */
+var edgeHost=null,edgePool=[];
+try{
+  edgeHost=document.createElement('div');edgeHost.id='nrlabels-edge';
+  edgeHost.style.cssText='position:absolute;inset:0;pointer-events:none;z-index:9;overflow:hidden;';
+  (document.getElementById('root')||document.body).appendChild(edgeHost);
+  for(var i=0;i<4;i++){
+    var chip=document.createElement('div');
+    chip.style.cssText='position:absolute;display:none;transform:translate(-50%,-50%);'+
+      'background:rgba(7,10,14,.92);border:1.5px solid rgba(232,179,58,.9);border-radius:999px;'+
+      'color:#f2ead6;font:700 13px "Barlow Condensed",sans-serif;letter-spacing:.04em;'+
+      'padding:4px 10px;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.5);';
+    edgeHost.appendChild(chip);edgePool.push(chip);
+  }
+}catch(e){err(e);}
+
+function playerPos(){
+  try{
+    if(typeof player!=='undefined'&&player&&isFinite(player.x)&&isFinite(player.z))
+      return {x:player.x,z:player.z};
+  }catch(e){}
+  return null;
+}
+function tick(){
+  if(!LS.enabled)return;
+  try{
+    scan();
+    var pos=playerPos();if(!pos)return;
+    var playing=false;
+    try{playing=!!(typeof S!=='undefined'&&S&&S.playing&&!S.paused);}catch(e){}
+    /* distance tags: redraw only on rounded-metre change, in range only */
+    LS.labels.forEach(function(rec){
+      var lb=rec.sprite;if(!lb)return;
+      var wx=(lb.userData.x!==undefined)?lb.userData.x:lb.position.x;
+      var wz=(lb.userData.z!==undefined)?lb.userData.z:lb.position.z;
+      var d=Math.hypot(pos.x-wx,pos.z-wz);
+      rec._d=d;rec._wx=wx;rec._wz=wz;
+      var pinLive=!rec.isPin||(typeof pinGroup!=='undefined'&&pinGroup&&pinGroup.visible);
+      rec._pinLive=pinLive;
+      var m=(playing&&pinLive&&d<1100)?Math.round(d*M_PER_UNIT):null;
+      if(m!==rec.distM){rec.distM=m;drawLabel(rec);LS.redraws++;}
+    });
+    /* edge chips for nearest off-screen places */
+    var shown=0;
+    if(playing&&edgeHost&&typeof camera!=='undefined'&&camera&&
+       typeof THREE!=='undefined'&&typeof viewW==='function'){
+      var vw=viewW(),vh=viewH(),v=new THREE.Vector3();
+      var cands=LS.labels.filter(function(rec){
+        return rec.sprite&&rec._pinLive&&!rec.sprite.userData.nr23Hidden&&rec._d<1500&&rec._d>60;
+      }).sort(function(a,b){return a._d-b._d;});
+      for(var i=0;i<cands.length&&shown<edgePool.length;i++){
+        var rec=cands[i];
+        v.set(rec._wx,58,rec._wz).project(camera);
+        var behind=v.z>1;
+        var nx=behind?-v.x:v.x,ny=behind?-v.y:v.y;
+        if(!behind&&Math.abs(nx)<0.90&&Math.abs(ny)<0.86)continue; /* on screen */
+        var ex=clamp(nx,-0.92,0.92),ey=clamp(ny,-0.88,0.88);
+        var chip=edgePool[shown++];
+        var arrow=Math.abs(nx)>Math.abs(ny)?(nx>0?'▶':'◀'):(ny>0?'▲':'▼');
+        var label=iconFor(rec.text,rec.icon)+' '+displayText(rec.text)+
+                  (rec.distM!==null?' · '+rec.distM+'m':'')+' '+arrow;
+        if(chip.textContent!==label)chip.textContent=label;
+        chip.style.left=((ex*0.5+0.5)*vw)+'px';
+        chip.style.top=((-ey*0.5+0.5)*vh)+'px';
+        chip.style.display='block';
+      }
+    }
+    for(var j=shown;j<edgePool.length;j++)edgePool[j].style.display='none';
+    LS.edgeChips=shown;
+  }catch(e){err(e);}
+}
+scan();tick();
+var timer=setInterval(tick,250);
+
+window.__NRLabels={
+  version:'1.0',
+  state:function(){
+    return {enabled:LS.enabled,restyled:LS.restyled,unknown:LS.unknown,
+      makeLabelWrapped:LS.makeLabelWrapped,
+      updateMarkersWrapped:LS.updateMarkersWrapped,
+      edgeChips:LS.edgeChips,redraws:LS.redraws,scans:LS.scans,
+      metresPerUnit:M_PER_UNIT,
+      labels:LS.labels.map(function(r){
+        return {text:r.text,distM:r.distM,banner:r.banner};}),
+      errors:LS.errors,lastError:LS.lastError};
+  },
+  off:function(){
+    LS.enabled=false;clearInterval(timer);
+    edgePool.forEach(function(c){c.style.display='none';});
+    LS.edgeChips=0;
+    return 'labels off (re-textured sprites remain; reload for pristine)';
+  },
+  on:function(){
+    LS.enabled=true;timer=setInterval(tick,250);tick();
+    return 'labels on';
+  }
+};
+})();}catch(e){console.error('NR labels module failed',e);}
+
+
+/* ===== FIX-PREVIEW SPLICE: fix-police/police_module.js ===== */
+/* ================= NR POLICE — pressure, escalation, bail-out, search =================
+   Splice-in module (fix-police lane). HQ inserts this INSIDE the game's main
+   closure, immediately before:
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   At that point every seam below is already defined (Police AI Stage 1 FSM,
+   __P51 intelligent-police wraps, __P62 pursuit/fleet/officer layer), so this
+   layer wraps the CURRENT bindings and composes with them — it replaces
+   nothing. In particular it does NOT wrap animateFigure (combat-feel /
+   foot-placement / motion layers own that) and it creates no timers, no
+   listeners, no save keys and no new arrest/custody path.
+
+   What it changes (see NOTES.md for the audit + balance flags):
+   1. ACTOR-PRESERVING ARREST — bug fix. The __P51 wraps at L23056/L23064
+      declare policeTryArrest(reasons) / policeBeginArrest(reasons) and drop
+      the second argument, so the foot officer's shipped call
+      policeTryArrest([...], officer) (L26387) is eligibility-checked against
+      the CAR, not the officer. This layer intercepts actor calls, runs the
+      shipped policeArrestCheck(actor) itself, and begins the shipped
+      sequence with the actor attached (same lock, same ARREST state, same
+      arrestSeq shape, same seqT, same command lines). Car arrests pass
+      through byte-for-byte.
+   2. REAR-QUARTER PRESSURE — wraps p62PursueAim (the shipped PURSUE hook,
+      called at L11434). The shipped follow point is dead behind the player;
+      this offsets it to a rear quarter, switching sides on a slow cycle
+      (faster at higher Heat), biases toward the inside of the player's
+      turn, and trims the commanded speed when already close so the unit
+      pressures without riding the bumper. Commanded speed is NEVER raised
+      above the shipped value. Intercept aim (d>170) gets a longer lead at
+      higher Heat tiers, speed unchanged.
+   3. HEAT-TIER ESCALATION — tiers read S.heat only (no Heat value is ever
+      written here): T1 <55 (single-unit follow), T2 55-79 (shipped backup
+      gate nr41ResponseLevel already opens at 55), T3 >=80 (backup unit's
+      cut-off target blends toward the LKP — a rolling block, not a
+      roadblock prop; search lasts longer, see 5).
+   4. BAIL-OUT RESPONSE — detects the driving->on-foot transition during a
+      PURSUE. Shipped officer spawn needs 1.0s on foot AND (car <=85u OR
+      car stuck); if you bail and sprint away from a car 100u back, no
+      officer ever gets out. This layer calls the public
+      window.__P62.spawnOfficer() seam 0.6s after a bail when the unit is
+      within 140u and has fresh sight — the officer still exits at the car,
+      still runs at the shipped 112 u/s, still arrests through (1).
+   5. HEADING-AWARE SEARCH — shipped SEARCH points are cardinal offsets
+      ([0,0],[95,0],[-95,0],[0,95],[0,-95], L11697) regardless of which way
+      the player was running. This rotates the same 95u ring into the last
+      known heading frame (ai.nr100LastHeading, recorded by
+      nr120RecordSight L11710) so the forward point lies where the player
+      was actually heading. Search duration scales by tier (T1 7.5s /
+      T2 9s shipped / T3 12s) — FLAGGED balance change, see NOTES.md.
+
+   Every wrap is typeof-guarded and error-contained: if a seam is missing or
+   throws, the shipped function still runs and the failure is counted in
+   window.__NRPolice.state(). Idempotent: a second splice is a no-op. */
+(function(){
+ if(typeof window!=='undefined'&&window.__NRPolice)return;
+
+ var NRP={
+  version:'nr-police-1',
+  /* --- tunables (all flagged in NOTES.md; speeds are caps, never boosts) --- */
+  tier2Heat:55,            /* matches shipped nr41 backup gate (L11523) */
+  tier3Heat:80,
+  sideSwitchT:[7,5.5,4],   /* s between rear-quarter side switches, by tier */
+  quarterOffset:[16,20,24],/* lateral follow offset u, by tier */
+  closeTrimDist:60,        /* inside this, trim follow speed cap ... */
+  closeTrimOver:14,        /* ... to player speed +14 (shipped: +26, L26252) */
+  interceptLeadBonus:[0,.15,.3], /* fractional lead extension by tier, cap below */
+  interceptLeadCap:36,     /* u, max extra intercept lead */
+  backupBlend:.35,         /* T3: police2 target blend toward LKP */
+  backupMinGap:55,         /* never blend the backup inside this of the player */
+  bailOfficerDelay:.6,     /* s after bail before calling spawnOfficer */
+  bailOfficerRange:140,    /* shipped gate is 85u/stuck (L26363); FLAGGED */
+  bailOfficerWindow:2.5,   /* give up the call after this long */
+  searchT:[7.5,9,12],      /* SEARCH seconds by tier; 9 = shipped (L11672) FLAGGED */
+  /* --- live state / counters --- */
+  installed:[],missing:[],errors:0,lastError:'',
+  aimAdjusts:0,sideSwitches:0,closeTrims:0,interceptExtends:0,
+  backupBlends:0,bailEvents:0,officerCalls:0,officerSpawned:0,
+  searchRotations:0,searchTimeAdjusts:0,
+  actorArrests:0,actorRefusals:0,carArrestsPassed:0,
+  side:1,sideUntil:0,prevFoot:false,pendingOfficerAt:-1,bailAt:-1,
+  vx:0,vz:0,spd:0,dirX:0,dirZ:1,turnRate:0,lastSampleT:-1,lastX:0,lastZ:0,lastDirA:null
+ };
+
+ function nrpErr(where,e){NRP.errors++;NRP.lastError=where+': '+((e&&e.message)||e);}
+ function nrpHeat(){try{return (typeof S!=='undefined'&&S&&Number.isFinite(S.heat))?S.heat:0;}catch(e){return 0;}}
+ function nrpTier(){var h=nrpHeat();return h>=NRP.tier3Heat?3:(h>=NRP.tier2Heat?2:1);}
+ function nrpNow(){return (typeof gameT==='number'&&Number.isFinite(gameT))?gameT:0;}
+ function nrpChase(){
+  try{return typeof police!=='undefined'&&police&&police.mode==='chase'&&police.ai;}catch(e){return false;}
+ }
+
+ /* Player velocity / turn tracking (own sampler, P62V idiom L26211; the
+    shipped P62V itself is not reachable as a public seam). Sampled from the
+    aim wrap, which only runs in PURSUE with sight — exactly when needed. */
+ function nrpSample(){
+  try{
+   if(typeof player==='undefined'||!player)return;
+   var now=nrpNow();
+   if(NRP.lastSampleT<0){NRP.lastX=player.x;NRP.lastZ=player.z;NRP.lastSampleT=now;return;}
+   var dt=now-NRP.lastSampleT;
+   if(dt<0.03)return;
+   if(dt>2){NRP.lastX=player.x;NRP.lastZ=player.z;NRP.lastSampleT=now;NRP.vx=0;NRP.vz=0;NRP.spd=0;NRP.turnRate=0;NRP.lastDirA=null;return;}
+   var ivx=(player.x-NRP.lastX)/dt,ivz=(player.z-NRP.lastZ)/dt;
+   NRP.lastX=player.x;NRP.lastZ=player.z;NRP.lastSampleT=now;
+   if(Math.hypot(ivx,ivz)>450){NRP.vx=0;NRP.vz=0;NRP.spd=0;return;} /* teleport/custody jump */
+   NRP.vx+=(ivx-NRP.vx)*0.4;NRP.vz+=(ivz-NRP.vz)*0.4;
+   NRP.spd=Math.hypot(NRP.vx,NRP.vz);
+   if(NRP.spd>1){
+    NRP.dirX=NRP.vx/NRP.spd;NRP.dirZ=NRP.vz/NRP.spd;
+    var a=Math.atan2(NRP.dirX,NRP.dirZ);
+    if(NRP.lastDirA!==null){
+     var df=a-NRP.lastDirA;
+     while(df>Math.PI)df-=2*Math.PI;while(df<-Math.PI)df+=2*Math.PI;
+     var inst=df/dt;
+     NRP.turnRate+=(inst-NRP.turnRate)*0.35;
+    }
+    NRP.lastDirA=a;
+   }else NRP.turnRate*=0.8;
+  }catch(e){nrpErr('sample',e);}
+ }
+
+ /* ---------- 1) actor-preserving arrest ---------- */
+ function nrpBeginArrest(reasons,actor){
+  /* Mirrors shipped policeBeginArrest (L11853) field-for-field, with the
+     actor the __P51 wrap would have dropped. No new consequence: the
+     sequence still ticks via shipped policeSeqTick into shipped arrest(). */
+  try{
+   if(typeof arrestLock==='undefined'||typeof custody==='undefined')return false;
+   if(arrestLock.held||custody||(typeof arrestSeq!=='undefined'&&arrestSeq))return false;
+   arrestLock.held=true;arrestLock.owner='policeSeq';
+   var ok=(typeof policeSetState==='function')&&policeSetState(police,'ARREST','eligibility met (foot officer)');
+   if(!ok){
+    arrestLock.held=false;arrestLock.owner=null;
+    if(typeof policeAIFail!=='undefined'&&policeAIFail){policeAIFail.count++;policeAIFail.last='ARREST refused at sequence start (nr-police actor path)';}
+    return false;
+   }
+   if(typeof daleNeutralInputs==='function')daleNeutralInputs();
+   var seqT=(typeof POLICE_AI_CFG!=='undefined'&&POLICE_AI_CFG&&Number.isFinite(POLICE_AI_CFG.seqT))?POLICE_AI_CFG.seqT:.95;
+   arrestSeq={t:seqT,reasons:(reasons||[]).slice(),actor:actor};
+   if(typeof feedPush==='function'&&typeof POLICE_ARREST_LINES!=='undefined'&&POLICE_ARREST_LINES&&POLICE_ARREST_LINES.length)
+    feedPush(POLICE_ARREST_LINES[Math.floor(Math.random()*POLICE_ARREST_LINES.length)],'bad',3400);
+   NRP.actorArrests++;
+   return true;
+  }catch(e){nrpErr('beginArrest',e);return false;}
+ }
+ function nrpTryArrest(reasons,actor){
+  /* Shipped eligibility, checked against the ACTOR (L11826). A refusal is
+     recorded exactly as shipped policeTryArrest records it (L11847). */
+  try{
+   if(typeof policeArrestCheck!=='function')return false;
+   var why=policeArrestCheck(actor);
+   if(why){
+    if(typeof police!=='undefined'&&police&&police.ai){police.ai.elgFail++;police.ai.lastElgFail=why;}
+    NRP.actorRefusals++;
+    return false;
+   }
+   return nrpBeginArrest(reasons,actor);
+  }catch(e){nrpErr('tryArrest',e);return false;}
+ }
+ if(typeof policeTryArrest==='function'){
+  var nrpTryShip=policeTryArrest;
+  policeTryArrest=function(reasons,actor){
+   if(actor&&typeof police!=='undefined'&&actor!==police)return nrpTryArrest(reasons,actor);
+   NRP.carArrestsPassed++;
+   return nrpTryShip(reasons,actor);
+  };
+  NRP.installed.push('policeTryArrest');
+ }else NRP.missing.push('policeTryArrest');
+ if(typeof policeBeginArrest==='function'){
+  var nrpBeginShip=policeBeginArrest;
+  policeBeginArrest=function(reasons,actor){
+   if(actor&&typeof police!=='undefined'&&actor!==police)return nrpBeginArrest(reasons,actor);
+   return nrpBeginShip(reasons,actor);
+  };
+  NRP.installed.push('policeBeginArrest');
+ }else NRP.missing.push('policeBeginArrest');
+
+ /* ---------- 2) rear-quarter pressure + intercept lead ---------- */
+ if(typeof p62PursueAim==='function'){
+  var nrpAimShip=p62PursueAim;
+  p62PursueAim=function(aiC,d,spd){
+   var res=nrpAimShip(aiC,d,spd);
+   if(!res)return res; /* slow/stopped/unseen/in-front: shipped LKP hunt, untouched */
+   try{
+    if(typeof footMode!=='undefined'&&footMode)return res; /* car-vs-foot is shipped geometry */
+    nrpSample();
+    if(NRP.spd<12)return res;
+    var tier=nrpTier(),now=nrpNow();
+    if(d>170){
+     /* Intercept regime (shipped lead 40..120, L26245): extend the lead at
+        higher tiers so backup-grade Heat reads as anticipation, not chase.
+        Speed is the shipped value, never raised. */
+     var bonus=NRP.interceptLeadBonus[tier-1];
+     if(bonus>0){
+      var leadNow=Math.hypot(res.x-aiC.lkp.x,res.z-aiC.lkp.z);
+      var extra=Math.min(NRP.interceptLeadCap,leadNow*bonus);
+      if(extra>1){res={x:res.x+NRP.dirX*extra,z:res.z+NRP.dirZ*extra,spd:res.spd};NRP.interceptExtends++;NRP.aimAdjusts++;}
+     }
+     return res;
+    }
+    /* Follow regime: offset the dead-behind point to a rear quarter. */
+    if(now>=NRP.sideUntil){
+     if(NRP.sideUntil>0){NRP.side=-NRP.side;NRP.sideSwitches++;}
+     NRP.sideUntil=now+NRP.sideSwitchT[tier-1];
+    }
+    var scale=Math.max(.4,Math.min(1,NRP.spd/180));
+    var off=NRP.side*NRP.quarterOffset[tier-1]*scale;
+    /* Bias toward the inside of the player's turn: a unit that cuts to the
+       inside reads as pressuring the corner, not trailing round it. */
+    var turnBias=Math.max(-1,Math.min(1,NRP.turnRate*1.4))*12*scale;
+    off+=turnBias;
+    /* Right vector of travel dir (dirX,dirZ) in xz: (dirZ,-dirX). */
+    var rx=NRP.dirZ,rz=-NRP.dirX;
+    var nx=res.x+rx*off,nz=res.z+rz*off;
+    if(typeof footBlocked==='function'&&footBlocked(nx,nz)){
+     nx=res.x+rx*off*.5;nz=res.z+rz*off*.5;
+     if(footBlocked(nx,nz))return res; /* no clear quarter: shipped point */
+    }
+    var nspd=res.spd;
+    if(d<NRP.closeTrimDist){
+     var cap=NRP.spd+NRP.closeTrimOver;
+     if(nspd>cap){nspd=cap;NRP.closeTrims++;}
+    }
+    NRP.aimAdjusts++;
+    return {x:nx,z:nz,spd:nspd};
+   }catch(e){nrpErr('aim',e);return res;}
+  };
+  NRP.installed.push('p62PursueAim');
+ }else NRP.missing.push('p62PursueAim');
+
+ /* ---------- 3) T3 rolling block: backup cut-off blend ---------- */
+ if(typeof policeNavMove==='function'){
+  var nrpNavShip=policeNavMove;
+  policeNavMove=function(u,dt,tx,tz,spd){
+   try{
+    if(typeof police2!=='undefined'&&u===police2&&nrpChase()&&police.ai.state==='PURSUE'&&nrpTier()>=3){
+     var ai=police.ai;
+     var bx=tx+(ai.lkp.x-tx)*NRP.backupBlend,bz=tz+(ai.lkp.z-tz)*NRP.backupBlend;
+     /* Keep the shipped anti-sandwich lesson (L26238): never aim the backup
+        so close to the player that nav standoff parks it on his nose. */
+     if(Math.hypot(bx-player.x,bz-player.z)>=NRP.backupMinGap&&
+        !(typeof footBlocked==='function'&&footBlocked(bx,bz))){
+      tx=bx;tz=bz;NRP.backupBlends++;
+     }
+    }
+   }catch(e){nrpErr('nav',e);}
+   return nrpNavShip(u,dt,tx,tz,spd);
+  };
+  NRP.installed.push('policeNavMove');
+ }else NRP.missing.push('policeNavMove');
+
+ /* ---------- 5) heading-aware search + tier search time ---------- */
+ if(typeof policeSetState==='function'){
+  var nrpSetShip=policeSetState;
+  policeSetState=function(u,next,why){
+   var r=nrpSetShip(u,next,why);
+   try{
+    if(r&&typeof police!=='undefined'&&u===police&&next==='SEARCH'&&police.ai){
+     var ai=police.ai,tier=nrpTier();
+     var want=NRP.searchT[tier-1];
+     if(Number.isFinite(ai.searchT)&&Math.abs(ai.searchT-want)>.01){ai.searchT=want;NRP.searchTimeAdjusts++;}
+     var h=ai.nr100LastHeading;
+     if(Number.isFinite(h)&&ai.searchPts&&ai.searchPts.length>=5&&ai.lkp){
+      var fx=Math.sin(h),fz=Math.cos(h),rx=fz,rz=-fx;
+      var offs=[[0,0],[95*fx,95*fz],[-95*fx,-95*fz],[95*rx,95*rz],[-95*rx,-95*rz]];
+      var rotated=0;
+      for(var i=0;i<5;i++){
+       var px=ai.lkp.x+offs[i][0],pz=ai.lkp.z+offs[i][1];
+       if(typeof footBlocked==='function'&&footBlocked(px,pz))continue; /* keep shipped point */
+       if(Math.hypot(px-ai.searchPts[i].x,pz-ai.searchPts[i].z)>1)rotated++;
+       ai.searchPts[i].x=px;ai.searchPts[i].z=pz;
+      }
+      if(rotated>0)NRP.searchRotations++;
+     }
+    }
+   }catch(e){nrpErr('setState',e);}
+   return r;
+  };
+  NRP.installed.push('policeSetState');
+ }else NRP.missing.push('policeSetState');
+
+ /* ---------- 4) bail-out response (rides the shipped tick; no timer) ---------- */
+ if(typeof updatePolice==='function'){
+  var nrpUpdShip=updatePolice;
+  updatePolice=function(dt){
+   try{
+    var onFoot=(typeof footMode!=='undefined'&&!!footMode);
+    if(onFoot&&!NRP.prevFoot&&nrpChase()&&police.ai.state==='PURSUE'&&
+       !(typeof custody!=='undefined'&&custody)&&!(typeof arrestSeq!=='undefined'&&arrestSeq)){
+     NRP.bailEvents++;NRP.bailAt=nrpNow();
+     NRP.pendingOfficerAt=nrpNow()+NRP.bailOfficerDelay;
+     if(typeof feedPush==='function')feedPush('POLICE: He\u2019s out of the car — on foot, on foot!','bad',3000);
+    }
+    if(!onFoot)NRP.pendingOfficerAt=-1; /* back in a car: shipped return-to-car owns it */
+    NRP.prevFoot=onFoot;
+   }catch(e){nrpErr('bailDetect',e);}
+   var r=nrpUpdShip(dt);
+   try{
+    if(NRP.pendingOfficerAt>=0){
+     var now=nrpNow();
+     if(now-NRP.bailAt>NRP.bailOfficerWindow){NRP.pendingOfficerAt=-1;}
+     else if(now>=NRP.pendingOfficerAt&&nrpChase()&&police.ai.state==='PURSUE'&&
+             typeof footMode!=='undefined'&&footMode){
+      var officerActive=(typeof P62O!=='undefined'&&P62O&&P62O.active);
+      var dCar=Math.hypot(police.x-player.x,police.z-player.z);
+      var freshSight=police.ai.seen||(now-(police.ai.lastSeenT||-99))<2;
+      if(!officerActive&&dCar<=NRP.bailOfficerRange&&freshSight&&
+         typeof window!=='undefined'&&window.__P62&&typeof window.__P62.spawnOfficer==='function'){
+       NRP.officerCalls++;
+       var spawned=window.__P62.spawnOfficer();
+       if(spawned)NRP.officerSpawned++;
+       NRP.pendingOfficerAt=-1; /* one call per bail; shipped gate remains as backstop */
+      }
+      /* else: keep waiting inside the window — the car may still close in */
+     }
+    }
+   }catch(e){nrpErr('bailOfficer',e);}
+   return r;
+  };
+  NRP.installed.push('updatePolice');
+ }else NRP.missing.push('updatePolice');
+
+ if(typeof window!=='undefined'){
+  window.__NRPolice={
+   version:NRP.version,
+   state:function(){
+    var live={};
+    try{
+     live={
+      heat:Math.round(nrpHeat()),tier:nrpTier(),
+      mode:(typeof police!=='undefined'&&police)?police.mode:null,
+      fsm:(typeof police!=='undefined'&&police&&police.ai)?police.ai.state:null,
+      seen:(typeof police!=='undefined'&&police&&police.ai)?!!police.ai.seen:null,
+      dist:(typeof police!=='undefined'&&police&&typeof player!=='undefined'&&player)?Math.round(Math.hypot(police.x-player.x,police.z-player.z)):null,
+      onFoot:(typeof footMode!=='undefined'&&!!footMode),
+      officerActive:(typeof P62O!=='undefined'&&P62O)?!!P62O.active:null,
+      backupActive:(typeof P62D!=='undefined'&&P62D)?!!P62D.active:null,
+      searchT:(typeof police!=='undefined'&&police&&police.ai&&Number.isFinite(police.ai.searchT))?Math.round(police.ai.searchT*10)/10:null
+     };
+    }catch(e){live={err:String((e&&e.message)||e)};}
+    return {
+     version:NRP.version,installed:NRP.installed.slice(),missing:NRP.missing.slice(),
+     errors:NRP.errors,lastError:NRP.lastError,
+     counters:{
+      aimAdjusts:NRP.aimAdjusts,sideSwitches:NRP.sideSwitches,closeTrims:NRP.closeTrims,
+      interceptExtends:NRP.interceptExtends,backupBlends:NRP.backupBlends,
+      bailEvents:NRP.bailEvents,officerCalls:NRP.officerCalls,officerSpawned:NRP.officerSpawned,
+      searchRotations:NRP.searchRotations,searchTimeAdjusts:NRP.searchTimeAdjusts,
+      actorArrests:NRP.actorArrests,actorRefusals:NRP.actorRefusals,carArrestsPassed:NRP.carArrestsPassed
+     },
+     side:NRP.side,pendingOfficer:NRP.pendingOfficerAt>=0,
+     playerSpd:Math.round(NRP.spd),turnRate:Math.round(NRP.turnRate*100)/100,
+     live:live
+    };
+   }
+  };
+ }
+})();
+
+
+/* ===== FIX-PREVIEW SPLICE: fix-npcs/npcs_module.js ===== */
+/* ================= NR NPCS — driver reactions, ped flinch, idle life
+   (additive layer, in-IIFE splice) =================
+   PROTOTYPE — not in the live build. Splice just before the
+   `if(window.__daleBoot)window.__daleBoot.gameReady();` anchor, inside the
+   closure. Owner order 2026-12-10: "improve NPCs".
+
+   AUDIT FIRST (v1272, see NOTES.md for the full table): this game already
+   has a LOT of street life — Living Streets routines (L16057), conversations
+   (L17789+), encounters (L18211), reactive parked peds (L18856), NPC memory
+   (L19355), temperaments (L10622), dive/flee (L11186/L7372), traffic that
+   brakes for cars/peds/police (L11121-11132), queue honks (L6813), service
+   stops and breakdowns. This layer does NOT duplicate any of that. It fills
+   four gaps the audit actually found:
+
+   1. DRIVERS WHO REACT. A near miss currently only pays the player Rep
+      (L11168) — the driver does nothing. Wrong-way/head-on approaches and
+      cut-ins get nothing either, and traffic braking for the player is
+      gated `!footMode` (L11120), so a player standing in the road is
+      ploughed into. Here: near-miss / head-on / cut-in => horn (the shipped
+      nr45 horn path) + a rare swear bubble + a brief brake cap; player on
+      foot in the lane ahead => the car brakes to a stop short of them and
+      honks if it has to brake hard. Brake caps are applied by wrapping
+      rollWheels (called per traffic car per frame, L11162) and only ever
+      LOWER t.spd — the shipped want/accel model re-accelerates the car
+      itself once the cap lifts, so queues clear exactly as shipped.
+   2. TRAVELLING PEDS FLINCH. Reactive-peds (Stage 4) only drives LS-parked
+      peds; a ped mid-walk never reacts to a fast pass outside the 66u dive
+      ring, a sprinting player bearing down on foot, or a swing going off
+      next to them. Here: a short pose-only flinch (arms up, lean away)
+      stamped from a 150 ms tick, plus a rare bark. No movement is written —
+      the shipped walker keeps sole ownership of p.x/p.z.
+   3. IDLE LIFE. A waiting ped only sways (nr94Pose). Here: deterministic
+      per-ped idle variants — phone check, look around, arms folded — as
+      additive pose offsets in an animateFigure wrap, civilian figures only
+      (userData.nr102Civilian), so named mandem/leaders/aunties/police are
+      never touched. Wet weather adds a heads-down hunch; a ped caught on
+      the road with traffic near gets a hurry lean.
+   4. PASSING GLANCE. A walking civilian near the player on foot turns
+      their shoulders a capped amount toward them as they pass, instead of
+      staring through them. Pose only, distance-faded.
+
+   Compose, don't replace: animateFigure and rollWheels are wrapped
+   call-original-first, exactly like combat-feel / foot-placement / motion;
+   offsets are computed fresh each frame and added after the shipped pose,
+   so they cannot accumulate. Modelled-body (cmb) offsets are mirrored with
+   the same sign convention combat-feel uses. Protected poses (attack /
+   block / telegraph / stagger / dive / seated / downed / fight clip) are
+   skipped entirely. No economy, missions, combat numbers, Heat/Rep, or
+   named-character behaviour changes. Math.random only — the seeded rnd()
+   stream is never consumed. Nothing is saved.
+
+   Kill switch / audit: window.__NRNpcs.state(), .config, .enabled=false. */
+try{(function(){
+'use strict';
+var NPC={
+  version:'0.1-prototype',
+  enabled:true,
+  tickMs:150,
+  /* driver reactions */
+  nearMissDist:72,        /* player car this close to a traffic car... */
+  nearMissSpeed:150,      /* ...at this speedNow() = a near miss */
+  headOnDist:150,         /* wrong-way closing inside this = horn + brake */
+  cutInGap:58,            /* player slots in this far ahead of a car... */
+  cutInSpeedDrop:45,      /* ...going this much slower than it */
+  footBrakeGap:140,       /* player on foot in lane inside this = brake */
+  footBrakeLane:15,       /* lateral lane half-width for the foot brake */
+  brakeCapHold:1.1,       /* s a reaction brake cap lasts */
+  honkCdGlobal:7,         /* s between any two of OUR horns (nr45 has its own) */
+  swearCdGlobal:22,       /* s between driver swear bubbles */
+  /* ped flinch */
+  flinchCarDist:95,       /* fast pass inside this (outside the 66u dive ring) */
+  flinchCarSpeed:125,
+  flinchSprintDist:46,    /* player sprinting at a ped inside this */
+  flinchSwingDist:58,     /* a swing going off inside this */
+  flinchCd:7,             /* s per ped between flinches */
+  barkCdGlobal:24,        /* s between ped barks */
+  /* idle / glance */
+  glanceDist:72,
+  glanceMax:0.38,         /* rad, hard cap on shoulder turn */
+  stats:{ticks:0,tickErrors:0,nearMiss:0,headOn:0,cutIn:0,honks:0,swears:0,
+         footBrakeCars:0,footBrakeFrames:0,reactionBrakeFrames:0,
+         flinches:0,flinchCar:0,flinchSprint:0,flinchSwing:0,barks:0,
+         idleFrames:0,glanceFrames:0,hurryFrames:0,wetFrames:0,
+         poseApplied:0,poseSkippedProtected:0,lastEvent:null}
+};
+var DRIVER_LINES=['Driver: Oi! Watch where you\'re going!',
+  'Driver: Bloody hell, mate!',
+  'Driver: You trying to kill us both?!',
+  'Driver: Learn to drive!',
+  'Driver: Jesus — steady on!'];
+var PED_LINES=['Ey! Mind out!','Woah — steady on!','Bloody hell!',
+  'Watch it, mate!','Jesus! Look out!'];
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+function fin(v){return typeof v==='number'&&isFinite(v);}
+function angDiff(a,b){var d=a-b;while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;return d;}
+function smooth(k){k=clamp(k,0,1);return k*k*(3-2*k);}
+function now(){try{return fin(gameT)?gameT:0;}catch(e){return 0;}}
+function playing(){
+  try{
+    if(typeof S==='undefined'||!S||!S.playing||S.paused)return false;
+    if(typeof phoneOpen!=='undefined'&&phoneOpen)return false;
+    if(typeof custody!=='undefined'&&custody)return false;
+    if(typeof arrestSeq!=='undefined'&&arrestSeq)return false;
+    if(typeof race!=='undefined'&&race)return false;
+    if(window.__DALE_RACE&&window.__DALE_RACE.active&&window.__DALE_RACE.active())return false;
+    return true;
+  }catch(e){return false;}
+}
+function focus(){try{return (typeof footMode!=='undefined'&&footMode)?footMode:player;}catch(e){return null;}}
+function onFoot(){try{return !!(typeof footMode!=='undefined'&&footMode);}catch(e){return false;}}
+function playerSpeed(){try{return typeof speedNow==='function'?speedNow():0;}catch(e){return 0;}}
+
+/* ---------- shared presentation helpers (shipped seams only) ---------- */
+var lastHonkAt=-99,lastSwearAt=-99,lastBarkAt=-99;
+function honk(t){
+  var at=now();if(at-lastHonkAt<NPC.honkCdGlobal)return false;
+  var ref=focus();if(!ref||!t)return false;
+  if(Math.hypot(ref.x-t.x,ref.z-t.z)>260)return false;
+  try{
+    if(typeof nr62On!=='function'||!nr62On())return false;
+    if(typeof NR62!=='undefined'&&NR62&&NR62.voices>=18)return false;
+    var sp=(typeof nr62Space==='function')?nr62Space(t.x,t.z,ref):{gain:1,pan:0};
+    var done=false;
+    if(typeof nrPackPlay==='function')done=nrPackPlay('horn',.5,sp,1,1);
+    if(!done&&typeof nr62Layer==='function'){
+      nr62Layer('triangle',345,340,.22,.055,0,sp);
+      nr62Layer('sine',460,450,.21,.026,0,sp);
+      done=true;
+    }
+    if(done){lastHonkAt=at;NPC.stats.honks++;}
+    return done;
+  }catch(e){return false;}
+}
+function swear(t){
+  var at=now();if(at-lastSwearAt<NPC.swearCdGlobal)return;
+  var ref=focus();if(!ref||Math.hypot(ref.x-t.x,ref.z-t.z)>120)return;
+  try{
+    if(typeof bubble!=='function'||!t.mesh)return;
+    bubble(t.mesh,DRIVER_LINES[Math.floor(Math.random()*DRIVER_LINES.length)]);
+    lastSwearAt=at;NPC.stats.swears++;
+  }catch(e){}
+}
+function bark(fig){
+  var at=now();if(at-lastBarkAt<NPC.barkCdGlobal)return;
+  try{
+    if(typeof bubble!=='function'||!fig)return;
+    bubble(fig,PED_LINES[Math.floor(Math.random()*PED_LINES.length)]);
+    lastBarkAt=at;NPC.stats.barks++;
+  }catch(e){}
+}
+
+/* ---------- 1 · drivers ---------- */
+/* Named/crew/story cars are never reaction-driven: Kat's Golf (kat59),
+   leader cars, crew cars, theft cars, chase cars, stopped scene cars. */
+function trafficExcluded(t){
+  return !t||!t.mesh||t.mesh.visible===false||!fin(t.x)||!fin(t.z)||
+    t.chaseT>0||t.turn||t.crashT>0||t.nr36Stop||t.nr36Crew||
+    t.kat59||t.leaderCar||t.ct59Theft;
+}
+function stampBrake(t,cap,hold){
+  var until=now()+(hold||NPC.brakeCapHold);
+  var old=t.__npcBrake;
+  if(!old||until>old.until||cap<old.cap)t.__npcBrake={cap:cap,until:until};
+}
+var meshToTraffic=null; /* rebuilt on the tick; rollWheels reads it per frame */
+function driverTick(){
+  if(typeof traffic==='undefined'||!traffic||!traffic.length)return;
+  var ref=focus();if(!ref)return;
+  var at=now(),spd=playerSpeed(),foot=onFoot();
+  var pvx=0,pvz=0;
+  try{pvx=player.vx||0;pvz=player.vz||0;}catch(e){}
+  for(var i=0;i<traffic.length;i++){
+    var t=traffic[i];if(trafficExcluded(t))continue;
+    var dx=ref.x-t.x,dz=ref.z-t.z,d=Math.hypot(dx,dz);
+    if(d>220)continue;
+    var hx=fin(t.hdx)?t.hdx:0,hz=fin(t.hdz)?t.hdz:0;
+    var ahead=dx*hx+dz*hz;                 /* player ahead of the car */
+    var lat=Math.abs(dx*hz-dz*hx);         /* lateral offset from its lane */
+    if(foot){
+      /* Player standing/walking in the road: brake cap is applied per
+         frame in the rollWheels wrap; here we only horn when the car is
+         having to brake hard for them, once per approach. */
+      if(ahead>10&&ahead<NPC.footBrakeGap&&lat<NPC.footBrakeLane&&(t.spd||0)>55){
+        if(at-(t.__npcFootHonkAt||-99)>18){t.__npcFootHonkAt=at;if(honk(t))swear(t);}
+      }
+      continue;
+    }
+    if(d>NPC.headOnDist)continue;
+    var closing=-(pvx*hx+pvz*hz);          /* >0: player travelling against the car's heading */
+    var reacted=false,kind=null;
+    if(spd>70&&closing>spd*0.55&&ahead>0&&lat<26&&d<NPC.headOnDist){
+      kind='headOn';reacted=true;          /* wrong way / head-on */
+    }else if(spd>NPC.nearMissSpeed&&d<NPC.nearMissDist&&d>24){
+      kind='nearMiss';reacted=true;        /* fast close pass (rep already paid by shipped code) */
+    }else if(ahead>8&&ahead<NPC.cutInGap&&lat<15&&(t.spd||0)-spd>NPC.cutInSpeedDrop&&(t.spd||0)>60){
+      kind='cutIn';reacted=true;           /* slotted in right in front, much slower */
+    }
+    if(!reacted)continue;
+    if(at-(t.__npcReactAt||-99)<9)continue; /* per-car cooldown */
+    t.__npcReactAt=at;
+    NPC.stats[kind]++;NPC.stats.lastEvent=kind+'@'+Math.round(at);
+    stampBrake(t,Math.max(28,(t.spd||60)*(kind==='headOn'?0.45:0.62)),
+               kind==='headOn'?1.5:NPC.brakeCapHold);
+    if(honk(t))swear(t);
+  }
+}
+/* Per-frame brake caps via the rollWheels seam. Only ever lowers t.spd;
+   the shipped accel model (95/s pull) brings the car back up smoothly. */
+function applyBrakeCaps(t){
+  if(trafficExcluded(t)||!fin(t.spd))return;
+  var at=now(),cap=Infinity,footCapActive=false;
+  if(t.__npcBrake&&at<t.__npcBrake.until)cap=Math.min(cap,t.__npcBrake.cap);
+  if(onFoot()){
+    var ref=focus();
+    if(ref){
+      var hx=fin(t.hdx)?t.hdx:0,hz=fin(t.hdz)?t.hdz:0;
+      var dx=ref.x-t.x,dz=ref.z-t.z;
+      var ahead=dx*hx+dz*hz,lat=Math.abs(dx*hz-dz*hx);
+      if(ahead>0&&ahead<NPC.footBrakeGap&&lat<NPC.footBrakeLane){
+        /* stop ~26u short, same braking shape as nr70xFollowing */
+        var footCap=Math.sqrt(2*180*Math.max(0,ahead-26));
+        if(footCap<cap){cap=footCap;footCapActive=true;
+          if(t.spd>cap+2){NPC.stats.footBrakeFrames++;
+            if(at-(t.__npcFootCountAt||-99)>4){t.__npcFootCountAt=at;NPC.stats.footBrakeCars++;}}}
+      }
+    }
+  }
+  if(cap<Infinity&&t.spd>cap){
+    if(!footCapActive)NPC.stats.reactionBrakeFrames++;
+    t.spd=cap;
+  }
+}
+if(typeof rollWheels==='function'){
+  var origRollWheels=rollWheels;
+  rollWheels=function(grp,dist,steerA){
+    var ret=origRollWheels.apply(this,arguments);
+    try{
+      if(NPC.enabled&&playing()&&meshToTraffic){
+        var t=meshToTraffic.get(grp);
+        if(t)applyBrakeCaps(t);
+      }
+    }catch(e){}
+    return ret;
+  };
+}
+
+/* ---------- 2 · ped flinch stamps (pose applied in the animator wrap) --- */
+function pedBusy(p){
+  return !p||!p.mesh||p.mesh.visible===false||p.down||p.s2DownT>0||
+    p.s2FleeT>0||p.diveT>0||p.kat59||p.leaderCar||p.nr46Home;
+}
+function stampFlinch(p,kind,side){
+  var at=now(),u=p.mesh.userData;if(!u)return;
+  if(at-(u.__npcFlinchCdUntil||0)<0)return;
+  u.__npcFlinch={t0:at,dur:0.55,side:side||1,kind:kind};
+  u.__npcFlinchCdUntil=at+NPC.flinchCd;
+  NPC.stats.flinches++;
+  if(kind==='car')NPC.stats.flinchCar++;
+  else if(kind==='sprint')NPC.stats.flinchSprint++;
+  else if(kind==='swing')NPC.stats.flinchSwing++;
+  NPC.stats.lastEvent='flinch-'+kind+'@'+Math.round(at);
+  var ref=focus();
+  if(ref&&Math.hypot(ref.x-p.x,ref.z-p.z)<80&&Math.random()<0.5)bark(p.mesh);
+}
+function pedTick(){
+  if(typeof peds==='undefined'||!peds||!peds.length)return;
+  var ref=focus();if(!ref)return;
+  var at=now(),spd=playerSpeed(),foot=onFoot();
+  var pvx=0,pvz=0,swing=false;
+  try{pvx=player.vx||0;pvz=player.vz||0;}catch(e){}
+  try{swing=!!(typeof combat!=='undefined'&&combat&&combat.phase&&combat.phase!=='idle');}catch(e){}
+  var footSpd=0;
+  if(foot){try{footSpd=Math.hypot(footMode.vx||0,footMode.vz||0);}catch(e){}}
+  for(var i=0;i<peds.length;i++){
+    var p=peds[i];if(pedBusy(p))continue;
+    var dx=p.x-ref.x,dz=p.z-ref.z,d=Math.hypot(dx,dz);
+    if(d>160)continue;
+    /* hurry stamp: caught on the road with a car bearing down nearby */
+    try{
+      if(typeof onRoad==='function'&&onRoad(p.x,p.z)&&typeof traffic!=='undefined'&&traffic){
+        for(var j=0;j<traffic.length;j++){
+          var t=traffic[j];if(!t||!fin(t.x))continue;
+          var td=Math.hypot(t.x-p.x,t.z-p.z);
+          if(td<95&&(t.spd||0)>45){p.mesh.userData.__npcHurryUntil=at+0.8;break;}
+        }
+      }
+    }catch(e){}
+    if(d<26)continue; /* point-blank belongs to shipped dive/flee/combat */
+    var side=(dx*pvz-dz*pvx)>=0?1:-1;
+    if(!foot&&spd>NPC.flinchCarSpeed&&d<NPC.flinchCarDist){
+      /* fast pass, ped ahead of the car's travel direction */
+      var dot=(dx*pvx+dz*pvz)/Math.max(1,spd);
+      if(dot>d*0.35)stampFlinch(p,'car',side);
+    }else if(foot&&swing&&d<NPC.flinchSwingDist){
+      stampFlinch(p,'swing',side);
+    }else if(foot&&footSpd>105&&d<NPC.flinchSprintDist){
+      var fvx=0,fvz=0;
+      try{fvx=footMode.vx||0;fvz=footMode.vz||0;}catch(e){}
+      var fdot=(dx*fvx+dz*fvz)/Math.max(1,footSpd);
+      if(fdot>d*0.55)stampFlinch(p,'sprint',side); /* bearing down on them */
+    }
+  }
+}
+
+/* ---------- 3+4 · pose pass (animateFigure wrap) ---------- */
+/* Mirror onto the modelled body with combat-feel's sign convention:
+   cmSyncPose maps UpperArm_R<-armL etc., all negated X. */
+function mirrorCMB(u,dx,dz_,dyaw,drop,armLsh,armRsh,armLfore,armRfore){
+  var g=u.cmb;if(!g||!g.pivots)return;var P=g.pivots;
+  try{
+    if(g.proxy){g.proxy.rotation.x+=dx;g.proxy.rotation.z+=dz_;g.proxy.rotation.y+=dyaw;
+      if(drop&&typeof TS_SCALE!=='undefined')g.proxy.position.y-=drop/TS_SCALE;}
+    if(P.UpperArm_R)P.UpperArm_R.rotation.x-=armLsh;
+    if(P.UpperArm_L)P.UpperArm_L.rotation.x-=armRsh;
+    if(P.Forearm_R)P.Forearm_R.rotation.x-=armLfore;
+    if(P.Forearm_L)P.Forearm_L.rotation.x-=armRfore;
+  }catch(e){}
+}
+function wetAmount(){
+  try{return clamp(Number(typeof NR13!=='undefined'&&NR13?NR13.wet:0)||0,0,1);}catch(e){return 0;}
+}
+if(typeof animateFigure==='function'){
+  var origAnim=animateFigure;
+  animateFigure=function(fig,dt,speed,run,dive,ambient){
+    origAnim(fig,dt,speed,run,dive,ambient);
+    try{
+      if(!NPC.enabled||!fig||!fig.userData)return;
+      var u=fig.userData;
+      if(!u.nr102Civilian||!u.body)return; /* civilians only — named cast untouched */
+      if(dive||u.diveAmt>=.03||u.cmbSeat||Math.abs(fig.rotation.z)>=.2||
+         u.atkT>0||u.blk||u.teleT>0||u.stagT>0||(u.fa&&u.fa.w>.003)){
+        NPC.stats.poseSkippedProtected++;return;
+      }
+      var at=now(),sp=fin(speed)?speed:0;
+      var dx=0,dz2=0,dyaw=0,drop=0,aLsh=0,aRsh=0,aLfo=0,aRfo=0;
+      /* flinch envelope */
+      var fl=u.__npcFlinch;
+      if(fl){
+        var fk=(at-fl.t0)/fl.dur;
+        if(fk>=1)u.__npcFlinch=null;
+        else{
+          var env=Math.sin(Math.PI*clamp(fk,0,1));
+          dx+=0.16*env;                    /* lean back away */
+          dz2+=fl.side*0.10*env;           /* twist off the threat side */
+          dyaw+=fl.side*0.22*env;
+          drop+=0.7*env;                   /* knees give a touch */
+          aLsh+=-0.85*env;aRsh+=-0.85*env; /* hands come up */
+          aLfo+=0.55*env;aRfo+=0.55*env;
+        }
+      }
+      /* hurry lean while caught on the road */
+      if(u.__npcHurryUntil&&at<u.__npcHurryUntil&&sp>3){
+        dx-=0.10;aLsh+=0.18;aRsh+=0.18;NPC.stats.hurryFrames++;
+      }
+      /* wet-weather hunch */
+      var wet=wetAmount();
+      if(wet>0.35){
+        var w=(wet-0.35)/0.65;
+        dx-=0.13*w;aLsh+=0.10*w;aRsh+=0.10*w;aLfo+=0.22*w;aRfo+=0.22*w;
+        if(sp>3)NPC.stats.wetFrames++;
+      }
+      if(sp<3&&ambient){
+        /* idle life: deterministic variant windows per ped seed.
+           Cycle 11s, active ~3.2s, eased in/out; skipped while talking
+           (nr94Talk owns those gestures) or flinching. */
+        var talking=u.nr94Talk&&u.nr94Talk.until>at;
+        if(!talking&&!fl){
+          var seed=fin(u.seed)?u.seed:0;
+          var cyc=((at+seed*7.31)%11+11)%11;
+          if(cyc<3.2){
+            var env2=smooth(cyc/0.7)*smooth((3.2-cyc)/0.7);
+            var variant=Math.floor(Math.abs(Math.sin(seed*12.9898))*3)%3;
+            if(variant===0){        /* phone check: head/body down, one forearm up */
+              dx-=0.17*env2;aRsh+=-0.42*env2;aRfo+=1.05*env2;aLfo+=0.18*env2;
+            }else if(variant===1){  /* look around: slow shoulder scan */
+              dyaw+=Math.sin(cyc*1.9+seed)*0.30*env2;
+            }else{                  /* arms folded, weight settled */
+              aLsh+=-0.30*env2;aRsh+=-0.30*env2;aLfo+=0.95*env2;aRfo+=0.95*env2;
+              dz2+=0.035*env2;drop+=0.25*env2;
+            }
+            if(env2>0.05)NPC.stats.idleFrames++;
+          }
+        }
+      }else if(sp>=3&&onFoot()){
+        /* passing glance toward the player on foot, distance-faded */
+        var ref=focus();
+        if(ref&&fig.position){
+          var gx=ref.x-fig.position.x,gz=ref.z-fig.position.z;
+          var gd2=gx*gx+gz*gz;
+          if(gd2<NPC.glanceDist*NPC.glanceDist&&gd2>400){
+            var gd=Math.sqrt(gd2);
+            var bearing=Math.atan2(gx,gz);
+            var facing=fig.rotation.y-Math.PI;
+            var diff=angDiff(bearing,facing);
+            if(Math.abs(diff)<1.9){
+              var fade=1-(gd-20)/(NPC.glanceDist-20);
+              var turn=clamp(diff*0.5,-NPC.glanceMax,NPC.glanceMax)*clamp(fade,0,1);
+              dyaw+=turn;
+              if(Math.abs(turn)>0.03)NPC.stats.glanceFrames++;
+            }
+          }
+        }
+      }
+      if(dx||dz2||dyaw||drop||aLsh||aRsh||aLfo||aRfo){
+        u.body.rotation.x+=dx;u.body.rotation.z+=dz2;u.body.rotation.y+=dyaw;
+        u.body.position.y-=drop;
+        if(u.armL&&u.armL.sh){u.armL.sh.rotation.x+=aLsh;u.armL.fore.rotation.x+=aLfo;}
+        if(u.armR&&u.armR.sh){u.armR.sh.rotation.x+=aRsh;u.armR.fore.rotation.x+=aRfo;}
+        if(u.cmbOn)mirrorCMB(u,dx,dz2,dyaw,drop,aLsh,aRsh,aLfo,aRfo);
+        NPC.stats.poseApplied++;
+      }
+    }catch(e){}
+  };
+}
+
+/* ---------- tick: one staggered 150 ms scan, never per-frame ---------- */
+function tick(){
+  try{
+    if(!NPC.enabled||!playing())return;
+    NPC.stats.ticks++;
+    if(typeof traffic!=='undefined'&&traffic){
+      meshToTraffic=new Map();
+      for(var i=0;i<traffic.length;i++)
+        if(traffic[i]&&traffic[i].mesh)meshToTraffic.set(traffic[i].mesh,traffic[i]);
+    }
+    driverTick();
+    pedTick();
+  }catch(e){
+    NPC.stats.tickErrors++;
+    if(NPC.stats.tickErrors>20){NPC.enabled=false;
+      if(window.console)console.log('[NR NPCs] disabled after errors: '+(e&&e.message));}
+  }
+}
+setInterval(tick,NPC.tickMs);
+
+window.__NRNpcs={
+  version:NPC.version,
+  config:NPC,
+  get enabled(){return NPC.enabled;},
+  set enabled(v){NPC.enabled=!!v;},
+  state:function(){
+    var flinching=0,braking=0,at=now();
+    try{
+      if(typeof peds!=='undefined'&&peds)for(var i=0;i<peds.length;i++){
+        var u=peds[i]&&peds[i].mesh&&peds[i].mesh.userData;
+        if(u&&u.__npcFlinch)flinching++;
+      }
+      if(typeof traffic!=='undefined'&&traffic)for(var j=0;j<traffic.length;j++){
+        var t=traffic[j];
+        if(t&&t.__npcBrake&&at<t.__npcBrake.until)braking++;
+      }
+    }catch(e){}
+    return {version:NPC.version,enabled:NPC.enabled,playing:playing(),
+      flinchingNow:flinching,reactionBrakingNow:braking,
+      stats:JSON.parse(JSON.stringify(NPC.stats))};
+  },
+  /* HQ rig helpers: exercise the identical paths, no gameplay state. */
+  forceFlinch:function(){
+    try{
+      if(typeof peds==='undefined'||!peds)return null;
+      var ref=focus(),best=null,bd=1e9;
+      for(var i=0;i<peds.length;i++){var p=peds[i];if(pedBusy(p))continue;
+        var d=ref?Math.hypot(p.x-ref.x,p.z-ref.z):i;
+        if(d<bd){bd=d;best=p;}}
+      if(!best)return null;
+      best.mesh.userData.__npcFlinchCdUntil=0;
+      stampFlinch(best,'swing',1);
+      return {x:Math.round(best.x),z:Math.round(best.z),dist:Math.round(bd)};
+    }catch(e){return null;}
+  },
+  tick:function(){tick();return NPC.stats.ticks;}
+};
+})();}catch(e){if(window.console)console.log('[NR NPCs] failed to install: '+(e&&e.message));}
+
+
+/* ===== FIX-PREVIEW SPLICE: fix-sound/sound_module.js ===== */
+/* Northern Reign — SOUND layer (fix programme lane prototype)
+   Splice inside the game's main closure, immediately before:
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+   (v1272 line 38356). Closure names used, all typeof-guarded:
+     AC, S, footMode, player, traffic, police, police2, peds,
+     nr62Effect, nr62On, nr62Bus, nr62Space, nr62Ref, surfaceInfo,
+     NR84SFX, NR11, NR43, speedNow
+   Design rules honoured:
+   - Reuses the game's AudioContext (AC) only; never creates one.
+   - No cold-start stacking: nothing is built at splice/boot/entry.
+     Nodes are created lazily on first audible need, ambience loops
+     start only after a 2.5 s idle delay on foot / in a settled car,
+     and the entry seatbelt/key sounds are delayed past the entry
+     hardening layer's RS43 (1.2 s) / NR84 (0.7 s) deferrals.
+   - Voice cap: max 8 simultaneous one-shots from this layer,
+     per-category cooldowns, one shared noise buffer, pooled loops.
+   - Respects S.muted / S.paused / document.hidden; never touches
+     the radio (RD69), menu music, RS43 or NR84 gains. The one
+     exception is inserting a panner+lowpass in series after the
+     NR84 two_tone_loop gain node so the existing siren pans/fades
+     with bearing — gain values themselves are untouched, and the
+     rewire is attempted once, guarded, and abandoned on any error.
+   - iOS: AC is created/resumed by the game on the start gesture
+     (v1272 L15151-15152); this layer only ever plays when
+     AC.state==='running', and re-checks on each user gesture.
+*/
+(function(){
+'use strict';
+if(window.__NRSound)return;
+var ST={err:null,errors:[],fired:{},voices:0,peakVoices:0,built:false,
+  loops:{},sirenPan:false,entryAt:0,wasFoot:null,lastLand:0,wasClimb:false,
+  birdNext:0,thunderNext:0,chatterNext:0,lastH:0,scrub:0,startedAt:Date.now()};
+try{var _t0=performance.now();ST.birdNext=_t0+8000;ST.thunderNext=_t0+60000;
+  ST.chatterNext=_t0+12000;}catch(e){}
+function err(m){ST.err=String(m);if(ST.errors.length<12)ST.errors.push(String(m));}
+function has(n){try{return eval('typeof '+n)!=='undefined';}catch(e){return false;}}
+function ac(){try{return (typeof AC!=='undefined'&&AC)?AC:null;}catch(e){return null;}}
+function on(){
+  var c=ac();if(!c||c.state!=='running'||document.hidden)return false;
+  try{if(typeof nr62On==='function')return !!nr62On();}catch(e){}
+  try{return !(typeof S!=='undefined'&&S&&S.muted);}catch(e){return true;}
+}
+function playing(){
+  try{return !!(typeof S!=='undefined'&&S&&S.playing&&!S.paused);}catch(e){return false;}
+}
+function ref(){try{return (typeof nr62Ref==='function')?nr62Ref():
+  ((typeof footMode!=='undefined'&&footMode)||(typeof player!=='undefined'?player:null));}
+  catch(e){return null;}}
+function space(x,z){
+  try{if(typeof nr62Space==='function')return nr62Space(x,z,ref());}catch(e){}
+  return {gain:1,pan:0};
+}
+function rnd(a,b){return a+Math.random()*(b-a);}
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+
+/* ---------- lazy graph: master -> game's nr62 bus (limiter) ---------- */
+var G={ctx:null,master:null,noise:null};
+function graph(){
+  var c=ac();if(!c)return null;
+  if(G.ctx!==c){G.ctx=c;G.master=null;G.noise=null;ST.loops={};ST.built=false;}
+  if(!G.master){
+    try{
+      var g=c.createGain();g.gain.value=0.9;
+      var dest=null;
+      try{if(typeof nr62Bus==='function')dest=nr62Bus();}catch(e){}
+      g.connect(dest||c.destination);
+      G.master=g;ST.built=true;
+    }catch(e){err('graph:'+(e&&e.message||e));return null;}
+  }
+  return G;
+}
+function noiseBuf(){
+  var g=graph();if(!g)return null;
+  if(!g.noise){
+    var c=g.ctx,b=c.createBuffer(1,Math.floor(c.sampleRate*1.6),c.sampleRate),
+        d=b.getChannelData(0),last=0,i;
+    for(i=0;i<d.length;i++){ /* slightly pink-ish: less hissy than white */
+      var w=Math.random()*2-1;last=(last+0.04*w)/1.04;d[i]=last*3.2;
+    }
+    g.noise=b;
+  }
+  return g.noise;
+}
+function count(cat){ST.fired[cat]=(ST.fired[cat]||0)+1;}
+
+/* one pooled-shape one-shot: noise burst or tone, filtered, panned */
+var lastAt={};
+function shot(cat,opt){
+  if(!on()||ST.voices>=8)return false;
+  var now=performance.now(),cd=opt.cd||60;
+  if(lastAt[cat]&&now-lastAt[cat]<cd)return false;
+  var g=graph();if(!g)return false;
+  lastAt[cat]=now;
+  try{
+    var c=g.ctx,t=c.currentTime+(opt.delay||0),dur=opt.dur||0.15;
+    var src,flt=c.createBiquadFilter(),gn=c.createGain();
+    flt.type=opt.ftype||'bandpass';flt.Q.value=opt.q||0.8;
+    flt.frequency.setValueAtTime(opt.f||800,t);
+    if(opt.f2)flt.frequency.exponentialRampToValueAtTime(Math.max(30,opt.f2),t+dur);
+    if(opt.tone){
+      src=c.createOscillator();src.type=opt.tone;
+      src.frequency.setValueAtTime(opt.f||440,t);
+      if(opt.f2)src.frequency.exponentialRampToValueAtTime(Math.max(20,opt.f2),t+dur);
+      src.connect(flt);
+    }else{
+      src=c.createBufferSource();src.buffer=noiseBuf();
+      src.playbackRate.value=opt.rate||1;
+      src.connect(flt);
+    }
+    var sp=opt.sp||{gain:1,pan:0},vol=(opt.vol||0.1)*clamp(sp.gain,0,1);
+    if(vol<0.002)return false;
+    gn.gain.setValueAtTime(0.0001,t);
+    gn.gain.exponentialRampToValueAtTime(vol,t+(opt.att||0.008));
+    gn.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+    flt.connect(gn);
+    if(c.createStereoPanner&&sp.pan){
+      var p=c.createStereoPanner();p.pan.value=clamp(sp.pan,-0.85,0.85);
+      gn.connect(p);p.connect(g.master);
+    }else gn.connect(g.master);
+    ST.voices++;if(ST.voices>ST.peakVoices)ST.peakVoices=ST.voices;
+    src.onended=function(){ST.voices=Math.max(0,ST.voices-1);
+      try{src.disconnect();flt.disconnect();gn.disconnect();}catch(e){}};
+    src.start(t,opt.tone?0:rnd(0,0.9));src.stop(t+dur+0.05);
+    count(cat);return true;
+  }catch(e){err('shot:'+cat+':'+(e&&e.message||e));return false;}
+}
+
+/* ---------- variation layers over shipped effects ---------- */
+function surfaceAt(x,z){
+  try{if(typeof surfaceInfo==='function'&&isFinite(x)&&isFinite(z))
+    return surfaceInfo(x,z).kind;}catch(e){}
+  return 'pavement';
+}
+function wetNow(){
+  try{var w=window.__daleP5&&window.__daleP5.info?window.__daleP5.info():null;
+    return w?clamp(Number(w.wet)||0,0,1):0;}catch(e){return 0;}
+}
+function layer(name,x,z,power){
+  var p=clamp(Number(power)||1,0.25,1.3),sp=space(x,z);
+  switch(name){
+    case 'hit': /* fist: pitch-varied thump + cloth whoosh, so the single
+                   NR84 'strike' sample stops sounding identical */
+      shot('punch',{f:rnd(500,900),f2:140,dur:0.10,vol:0.10*p,sp:sp,cd:70});
+      shot('punch',{tone:'sine',f:rnd(120,165),f2:52,dur:0.13,vol:0.13*p,sp:sp,cd:0,ftype:'lowpass'});
+      break;
+    case 'bat':
+      shot('bat',{f:rnd(1500,2100),f2:320,dur:0.16,vol:0.09*p,sp:sp,cd:90,q:1.6});
+      shot('bat',{tone:'triangle',f:rnd(95,125),f2:48,dur:0.20,vol:0.12*p,sp:sp,cd:0,ftype:'lowpass'});
+      break;
+    case 'knife':
+      shot('knife',{f:rnd(3400,4600),f2:1100,dur:0.07,vol:0.07*p,sp:sp,cd:80,q:2});
+      break;
+    case 'grab':
+      shot('grab',{f:rnd(380,560),f2:180,dur:0.14,vol:0.08*p,sp:sp,cd:120});
+      break;
+    case 'guard': /* blocked hit: dull forearm thud */
+      shot('guard',{f:rnd(300,430),f2:120,dur:0.11,vol:0.11*p,sp:sp,cd:90,ftype:'lowpass'});
+      break;
+    case 'crash': /* glass + panel creak over the shipped crash */
+      shot('crashGlass',{f:rnd(3600,5200),f2:1800,dur:0.22,vol:0.06*p,sp:sp,cd:220,q:2.4,delay:0.03});
+      shot('crashMetal',{tone:'triangle',f:rnd(210,300),f2:70,dur:0.34,vol:0.08*p,sp:sp,cd:0,ftype:'lowpass',delay:0.05});
+      break;
+    case 'door': /* hinge creak before the latch sample */
+      shot('doorCreak',{tone:'sawtooth',f:rnd(180,260),f2:rnd(120,170),dur:0.20,
+        vol:0.016*p,sp:sp,cd:300,ftype:'bandpass',q:6});
+      break;
+    case 'skid': /* tyre scrub grain over the handbrake sample */
+      shot('tyreScrub',{f:rnd(1100,1500),f2:800,dur:0.24,vol:0.045*p,sp:sp,cd:260,q:2.2});
+      break;
+    case 'step':{
+      /* Shipped steps: pavement x4 / wet_tarmac x4 / grass->gravel x4
+         (L2196). Grass sounding like gravel is the audible wrongness;
+         soften it, add puddle splash when wet, scuff on dry tarmac. */
+      var r=ref(),kind=surfaceAt(isFinite(x)?x:(r&&r.x),isFinite(z)?z:(r&&r.z));
+      var wet=wetNow();
+      if(kind==='grass')
+        shot('stepGrass',{f:rnd(420,640),f2:150,dur:0.11,vol:0.075*p,sp:sp,cd:70,ftype:'lowpass'});
+      else if(wet>0.3)
+        shot('stepSplash',{f:rnd(1500,2300),f2:700,dur:0.09,vol:0.05*p*wet+0.02,sp:sp,cd:70,q:1.1});
+      else if(kind==='tarmac')
+        shot('stepScuff',{f:rnd(800,1150),f2:260,dur:0.07,vol:0.035*p,sp:sp,cd:70});
+      break;
+    }
+  }
+}
+try{
+  if(typeof nr62Effect==='function'&&!nr62Effect.__nrSoundWrapped){
+    var origEffect=nr62Effect;
+    var wrapped=function(name,x,z,power){
+      var r;
+      try{r=origEffect.apply(this,arguments);}catch(e){err('orig:'+(e&&e.message||e));}
+      try{if(on()&&playing())layer(name,x,z,power);}catch(e){err('layer:'+(e&&e.message||e));}
+      return r;
+    };
+    wrapped.__nrSoundWrapped=true;
+    nr62Effect=wrapped; /* closure binding: sfx()/sfxHit() pick this up */
+    ST.wrapped=true;
+  }
+}catch(e){err('wrap:'+(e&&e.message||e));ST.wrapped=false;}
+
+/* ---------- UI ticks (no shipped UI sound exists at all) ---------- */
+document.addEventListener('pointerdown',function(e){
+  try{
+    if(!on())return;
+    var t=e.target;if(!t||!t.closest)return;
+    if(t.closest('#muteBtn,#menuSfxBtn,#setSfxBtn,#musicMuteBtn'))return;
+    var el=t.closest('button,.btn,[data-close],input[type=range]');
+    if(!el||el.disabled)return;
+    var primary=!!(el.classList&&(el.classList.contains('gold')||
+      el.classList.contains('primary')||/start|play/i.test(el.id||'')));
+    shot(primary?'uiPrimary':'uiTick',
+      {tone:'sine',f:primary?880:rnd(620,700),f2:primary?660:520,
+       dur:0.055,vol:primary?0.05:0.032,cd:70,ftype:'lowpass'});
+    shot('uiTick',{f:2400,f2:1500,dur:0.03,vol:0.014,cd:0,q:1.8});
+  }catch(ex){err('ui:'+(ex&&ex.message||ex));}
+},true);
+
+/* ---------- pooled ambience loops (built late, never at entry) ---------- */
+function loop(name,ftype,freq,q){
+  var g=graph();if(!g)return null;
+  if(ST.loops[name]&&ST.loops[name].ctx===g.ctx)return ST.loops[name];
+  try{
+    var c=g.ctx,src=c.createBufferSource();src.buffer=noiseBuf();src.loop=true;
+    var flt=c.createBiquadFilter();flt.type=ftype;flt.frequency.value=freq;flt.Q.value=q||0.6;
+    var gn=c.createGain();gn.gain.value=0;
+    src.connect(flt);flt.connect(gn);gn.connect(g.master);src.start();
+    ST.loops[name]={ctx:c,src:src,flt:flt,gn:gn};
+    count('loopStart:'+name);
+    return ST.loops[name];
+  }catch(e){err('loop:'+name+':'+(e&&e.message||e));return null;}
+}
+function loopGain(name,target,freq,tc){
+  var L=ST.loops[name];if(!L)return;
+  var c=ac();if(!c)return;
+  try{
+    L.gn.gain.setTargetAtTime(on()&&playing()?target:0,c.currentTime,tc||0.4);
+    if(freq)L.flt.frequency.setTargetAtTime(freq,c.currentTime,0.5);
+  }catch(e){}
+}
+function weather(){
+  try{var w=window.__daleP5&&window.__daleP5.info?window.__daleP5.info():null;
+    if(w)return {rain:clamp(Number(w.rain)||0,0,1),wet:clamp(Number(w.wet)||0,0,1),
+      night:clamp(Number(w.night)||0,0,1),hour:Number(w.hour)||12};}
+  catch(e){}
+  return {rain:0,wet:0,night:0,hour:12};
+}
+function indoor(){
+  try{return !!(typeof NR11!=='undefined'&&NR11&&NR11.venue);}catch(e){return false;}
+}
+
+/* siren pan: insert panner+lowpass after the shipped two_tone gain */
+function sirenPanTick(){
+  try{
+    if(typeof NR84SFX==='undefined'||!NR84SFX||!NR84SFX.loops)return;
+    var q=NR84SFX.loops.two_tone_loop,c=ac();
+    if(!q||!c||!c.createStereoPanner)return;
+    if(!q.__nrPan){
+      var p=c.createStereoPanner(),f=c.createBiquadFilter();
+      f.type='lowpass';f.frequency.value=2400;
+      q.g.disconnect();q.g.connect(f);f.connect(p);
+      p.connect(NR84SFX.master||c.destination);
+      q.__nrPan=p;q.__nrFlt=f;ST.sirenPan=true;count('sirenPanWire');
+    }
+    var r=ref();if(!r)return;
+    var best=null,bd=1e9;
+    [typeof police!=='undefined'?police:null,
+     typeof police2!=='undefined'?police2:null].forEach(function(u){
+      if(!u||!isFinite(u.x))return;
+      var d=Math.hypot(u.x-r.x,u.z-r.z);if(d<bd){bd=d;best=u;}
+    });
+    if(!best)return;
+    var sp=space(best.x,best.z);
+    q.__nrPan.pan.setTargetAtTime(clamp(sp.pan,-0.85,0.85),c.currentTime,0.25);
+    /* distance muffling: far sirens lose their top end */
+    q.__nrFlt.frequency.setTargetAtTime(
+      clamp(2600-bd*4.2,650,2600),c.currentTime,0.3);
+  }catch(e){err('sirenPan:'+(e&&e.message||e));ST.sirenPan=false;}
+}
+
+/* ---------- slow poll: ambience, vehicle, body ---------- */
+var ambienceArmedAt=0;
+function tick(){
+  try{
+    if(!on()||!playing()){
+      ['wind','rainRoof','scrubLoop'].forEach(function(n){loopGain(n,0);});
+      ST.wasFoot=null;return;
+    }
+    var r=ref();if(!r)return;
+    var onFoot=!!(typeof footMode!=='undefined'&&footMode);
+    var w=weather(),now=performance.now();
+
+    /* entry/exit edges: sounds land AFTER the hardening deferrals */
+    if(ST.wasFoot!==null&&ST.wasFoot!==onFoot){
+      ST.entryAt=now;
+      if(!onFoot){ /* got in: seatbelt + key, staggered, tiny */
+        setTimeout(function(){shot('seatbelt',{f:1900,f2:900,dur:0.05,vol:0.05,cd:400,q:2});},1500);
+        setTimeout(function(){shot('keyTurn',{f:2600,f2:1400,dur:0.06,vol:0.04,cd:400,q:2.4});},1750);
+      }else{ /* got out: keys jangle */
+        setTimeout(function(){shot('keys',{f:rnd(3200,4200),f2:2000,dur:0.09,vol:0.03,cd:400,q:3});},350);
+      }
+    }
+    ST.wasFoot=onFoot;
+    var settled=now-ST.entryAt>2500&&now-ST.startedAt>2500;
+
+    /* wind: street-level wash, stronger in rain/fog weather and speed */
+    if(settled){
+      var spd=0;
+      try{spd=onFoot?Math.hypot(r.vx||0,r.vz||0):
+        (typeof speedNow==='function'?speedNow():Math.hypot(r.vx||0,r.vz||0));}catch(e){}
+      if(!ST.loops.wind)loop('wind','bandpass',420,0.45);
+      loopGain('wind',0.010+w.rain*0.020+clamp(spd/340,0,1)*0.016,
+        360+w.rain*260+clamp(spd,0,340)*0.9,0.8);
+
+      /* rain on a roof (car or venue) vs shipped rain-on-pavement loop:
+         brighter, patterier, only when under cover */
+      var underRoof=indoor()||!onFoot;
+      if(w.rain>0.08&&underRoof){
+        if(!ST.loops.rainRoof)loop('rainRoof','highpass',2600,0.5);
+        loopGain('rainRoof',w.rain*0.028,2600,0.6);
+      }else loopGain('rainRoof',0);
+
+      /* cornering tyre scrub in a car (continuous, pooled) */
+      if(!onFoot&&isFinite(r.h)){
+        var dh=Math.abs(((r.h-ST.lastH+Math.PI*3)%(Math.PI*2))-Math.PI);
+        ST.lastH=r.h;
+        var scrub=clamp((dh-0.012)*spd*0.004,0,1)*(spd>55?1:0);
+        ST.scrub+=(scrub-ST.scrub)*0.35;
+        if(ST.scrub>0.04){
+          if(!ST.loops.scrubLoop)loop('scrubLoop','bandpass',1250,2.0);
+          loopGain('scrubLoop',ST.scrub*0.05,1150+ST.scrub*500,0.12);
+        }else loopGain('scrubLoop',0,null,0.15);
+      }else loopGain('scrubLoop',0);
+    }
+
+    /* birds: day, dry, on foot — shipped NR42 chirp is one fixed pair */
+    if(onFoot&&settled&&w.night<0.35&&w.rain<0.15&&now>ST.birdNext){
+      ST.birdNext=now+rnd(6000,16000);
+      var pan=rnd(-0.7,0.7),base=rnd(2100,3200),n=2+Math.floor(rnd(0,3)),i;
+      for(i=0;i<n;i++)
+        shot('bird',{tone:'sine',f:base*rnd(0.92,1.1),f2:base*rnd(0.75,0.95),
+          dur:rnd(0.07,0.13),vol:0.016,delay:i*rnd(0.14,0.22),
+          sp:{gain:1,pan:pan},cd:0,ftype:'bandpass',q:4});
+    }
+    /* distant thunder, only in proper rain, rare */
+    if(w.rain>0.45&&now>ST.thunderNext){
+      ST.thunderNext=now+rnd(45000,110000);
+      if(Math.random()<0.6)
+        shot('thunder',{f:110,f2:42,dur:rnd(1.6,2.6),vol:0.05,cd:20000,
+          ftype:'lowpass',sp:{gain:1,pan:rnd(-0.5,0.5)},att:0.25});
+    }
+    /* street chatter murmur near peds (shipped NR42 does a 2-blip
+       version every 5-12 s; this is a softer, rarer bed) */
+    if(onFoot&&settled&&now>ST.chatterNext){
+      ST.chatterNext=now+rnd(9000,20000);
+      try{
+        if(typeof peds!=='undefined'&&peds&&peds.length){
+          var near=0,i2;
+          for(i2=0;i2<peds.length&&near<4;i2++){
+            var pd=peds[i2];
+            if(pd&&pd.mesh&&pd.mesh.visible&&!pd.down&&
+               Math.hypot(pd.x-r.x,pd.z-r.z)<70)near++;
+          }
+          if(near>=2)
+            shot('chatter',{f:rnd(360,520),f2:rnd(260,380),dur:0.8,
+              vol:0.012+near*0.004,cd:8000,q:1.4,att:0.2,
+              sp:{gain:1,pan:rnd(-0.5,0.5)}});
+        }
+      }catch(e){}
+    }
+
+    /* landing thud + climb scuffs (foot-placement / climbing lanes) */
+    if(onFoot){
+      try{
+        var j=r.nr127Jump;
+        if(j&&j.land>0&&now-ST.lastLand>450){
+          ST.lastLand=now;
+          var kind=surfaceAt(r.x,r.z);
+          shot('land',{f:kind==='grass'?380:620,f2:130,dur:0.12,
+            vol:0.11,cd:400,ftype:'lowpass'});
+          if(wetNow()>0.3)
+            shot('landSplash',{f:1700,f2:700,dur:0.10,vol:0.05,cd:0,q:1.1});
+        }
+      }catch(e){}
+      try{
+        var climbing=!!(typeof NR43!=='undefined'&&NR43&&NR43.climb);
+        if(climbing&&!ST.wasClimb)
+          shot('climbScuff',{f:rnd(700,1000),f2:300,dur:0.16,vol:0.06,cd:600});
+        ST.wasClimb=climbing;
+      }catch(e){}
+    }
+    sirenPanTick();
+  }catch(e){err('tick:'+(e&&e.message||e));}
+}
+setInterval(tick,300);
+
+/* gesture re-check for iOS unlock; never creates a context */
+['pointerdown','touchend'].forEach(function(t){
+  document.addEventListener(t,function(){
+    var c=ac();
+    if(c&&c.state==='suspended'){try{c.resume();}catch(e){}}
+  },true);
+});
+
+window.__NRSound={
+  version:'NR-SOUND-1',
+  state:function(){
+    var c=ac();
+    return {version:'NR-SOUND-1',ctx:c?c.state:null,built:ST.built,
+      wrapped:!!ST.wrapped,voices:ST.voices,peakVoices:ST.peakVoices,
+      loops:Object.keys(ST.loops),sirenPan:ST.sirenPan,
+      fired:Object.assign({},ST.fired),err:ST.err,
+      errors:ST.errors.slice()};
+  },
+  /* HQ rig / manual audition: __NRSound.play('uiTick') etc. */
+  play:function(cat){
+    var map={uiTick:function(){shot('uiTick',{tone:'sine',f:660,f2:520,dur:0.06,vol:0.05,cd:0,ftype:'lowpass'});},
+      bird:function(){ST.birdNext=0;},
+      thunder:function(){shot('thunder',{f:110,f2:42,dur:2,vol:0.06,cd:0,ftype:'lowpass',att:0.25});},
+      seatbelt:function(){shot('seatbelt',{f:1900,f2:900,dur:0.05,vol:0.06,cd:0,q:2});}};
+    if(map[cat]){map[cat]();return true;}
+    return false;
+  }
+};
+})();
 
 
 /* ===== FIX-PREVIEW SPLICE: fix-ui/ui_module.js ===== */
