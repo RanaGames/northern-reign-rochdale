@@ -39497,6 +39497,567 @@ window.__NRHardening={
 })();}catch(e){console.error('NR entry hardening module failed',e);}
 
 
+/* ===== FIX-PREVIEW SPLICE: gfx-grade/grade_module.js ===== */
+/* ================= NR GRADE — static look / colour grade (additive layer, in-IIFE splice):
+   Splice point: inside the main closure, immediately before
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+   (v1272 line 38356). Everything below reaches only names that audit proved
+   live in that closure (see NOTES.md): P5, renderer, scene, GFX16, NRHot,
+   bMeshes, nr85Grade. Every piece is guarded; a missing name leaves that
+   piece inert and window.__NRGrade.state() says so. No save keys, no
+   geometry, no per-frame JS (one 250 ms tick, style writes only when the
+   quantised grade bucket changes).
+
+   Why this shape: the shipped NR18 grade/glow/vignette overlays live in a
+   separate script AFTER the main closure and read window.P5 / GFX16, which
+   are never exported — so their night/wet/hour inputs are permanently
+   0/0/13 and the overlay is a static daytime wash at every hour (audit
+   §1). This module, spliced inside the closure, reads the real P5 clock
+   and drives its own three layers with the same visual language, hiding
+   the NR18 layers once they appear (that script runs after us; it writes
+   opacity/background every 200 ms but never display, so display:none
+   sticks). __NRGrade.off() restores everything.
+
+   Phone route: NR85 post (sat/contrast/cool shader) never runs on mobile
+   or tier 0 (nr85Render direct-renders; mobile-perf layer also kills it),
+   so on a phone the only saturation/contrast lever is a CSS filter on the
+   canvas. Values are modest and bucket-quantised; HQ must FPS-check on
+   the owner's phone and can kill just that piece with
+   __NRGrade.setFilter(false) without losing the overlays. ================= */
+try{(function(){
+var S={enabled:true,filter:true,layers:false,nr18Hidden:0,filterLive:false,
+       nr85Wrapped:false,buildingsTinted:0,buildingsSeen:0,windowsVaried:0,
+       roadMats:0,anisoMaps:0,bucket:'',hour:null,night:null,wet:null,
+       weather:'',errors:0,lastError:null};
+function err(e){S.errors++;S.lastError=String(e&&e.message||e);}
+function clamp(v,a,b){v=Number(v);return isFinite(v)?Math.max(a,Math.min(b,v)):a;}
+/* deterministic hash from world position — same building, same tint, every boot */
+function hash2(x,z){var h=Math.sin(x*127.1+z*311.7)*43758.5453;return h-Math.floor(h);}
+
+/* ---------- 1. grade / glow / vignette layers (real clock this time) ---------- */
+var L={};
+try{
+  var host=document.getElementById('game')||document.getElementById('root')||document.body;
+  var css=document.createElement('style');css.id='nrgrade-css';
+  css.textContent=
+   '#nrgrade-grade,#nrgrade-glow,#nrgrade-vignette{position:absolute;inset:0;pointer-events:none;z-index:2;transition:opacity .3s linear,background .3s linear;}'+
+   '#nrgrade-glow{mix-blend-mode:screen;}'+
+   '#nrgrade-vignette{mix-blend-mode:multiply;background:radial-gradient(circle at 50% 46%,rgba(0,0,0,0) 40%,rgba(0,0,0,.07) 68%,rgba(0,0,0,.44) 100%);}'+
+   'body.nr98-inside #nrgrade-grade,body.nr98-inside #nrgrade-glow,body.nr98-inside #nrgrade-vignette{display:none!important}';
+  document.head.appendChild(css);
+  ['grade','glow','vignette'].forEach(function(k){
+    var el=document.createElement('div');el.id='nrgrade-'+k;host.appendChild(el);L[k]=el;
+  });
+  S.layers=true;
+}catch(e){err(e);}
+
+function hideNr18(){
+  /* NR18 script runs after the main closure, so its layers may not exist
+     at splice time; check on every tick until all three are hidden. */
+  if(S.nr18Hidden>=3||!S.enabled)return;
+  ['nr18-grade','nr18-glow','nr18-vignette'].forEach(function(id){
+    var el=document.getElementById(id);
+    if(el&&el.style.display!=='none'){el.style.display='none';S.nr18Hidden++;}
+  });
+}
+function showNr18(){
+  ['nr18-grade','nr18-glow','nr18-vignette'].forEach(function(id){
+    var el=document.getElementById(id);if(el)el.style.display='';
+  });
+  S.nr18Hidden=0;
+}
+
+/* ---------- 2. per-building facade tint variance (bMeshes seam) ---------- */
+/* bMeshes is closure-level; each entry's parts[0] is the wall mesh for the
+   mfEmit family, sharing one of the MAT facade materials (white colour,
+   canvas map). Clone that one material per building and tint the clone —
+   shared originals untouched, draw calls unchanged, same texture/program.
+   The occlusion fade (nr27FadeBuilding) clones whatever material is
+   current and restores it afterwards, so the tint survives a fade. */
+try{
+  if(typeof bMeshes!=='undefined'&&bMeshes&&bMeshes.length){
+    var CAP=1800;
+    for(var i=0;i<bMeshes.length&&S.buildingsTinted<CAP;i++){
+      var b=bMeshes[i];if(!b||!b.parts||!b.parts.length)continue;
+      S.buildingsSeen++;
+      var wall=null;
+      for(var j=0;j<b.parts.length;j++){
+        var p=b.parts[j],m=p&&p.material;
+        if(p&&p.isMesh&&m&&!Array.isArray(m)&&m.isMeshLambertMaterial&&m.map&&
+           !m.transparent&&!m.vertexColors&&m.color&&
+           m.color.r>0.97&&m.color.g>0.97&&m.color.b>0.97){wall=p;break;}
+      }
+      if(!wall||wall.userData.__nrGradeTint)continue;
+      var h1=hash2(b.x||0,b.z||0),h2=hash2((b.z||0)+17.3,(b.x||0)-9.1);
+      var bright=0.90+h1*0.16;              /* 0.90 .. 1.06 */
+      var warm=(h2-0.5)*0.07;               /* -0.035 .. +0.035 red-vs-blue */
+      var clone=wall.material.clone();
+      clone.color.setRGB(
+        clamp(bright+warm,0,1.08),
+        clamp(bright,0,1.06),
+        clamp(bright-warm,0,1.08));
+      wall.material=clone;
+      wall.userData.__nrGradeTint=true;
+      S.buildingsTinted++;
+    }
+  }
+}catch(e){err(e);}
+
+/* ---------- 3. lit-window colour variance (instanced window seam) ---------- */
+/* winEarlyMat/winLateMat are private to the P5 IIFE, but the two
+   InstancedMeshes they drive are in the scene: MeshBasicMaterial,
+   transparent, depthWrite:false, colours 0xffb45c (early) / 0xffc98a
+   (late), unit-plane geometry, frustumCulled=false. Identify by that
+   exact signature, then give each instance a deterministic warm/cool
+   brightness so a terrace row stops reading as one flat amber stamp.
+   Material colour (and its P5-driven opacity) is untouched;
+   instanceColor multiplies it. */
+try{
+  if(typeof scene!=='undefined'&&scene&&scene.traverse&&typeof THREE!=='undefined'){
+    var seenMats=[];
+    scene.traverse(function(o){
+      if(!o||!o.isInstancedMesh||!o.material||Array.isArray(o.material))return;
+      var m=o.material;
+      if(!m.isMeshBasicMaterial||!m.transparent||m.depthWrite!==false||!m.color)return;
+      var hex=m.color.getHex();
+      if(hex!==0xffb45c&&hex!==0xffc98a)return;
+      if(seenMats.indexOf(m)>=0)return;seenMats.push(m);
+      var n=o.count||0;if(n<20)return;
+      var col=new THREE.Color();
+      for(var k=0;k<n;k++){
+        var h=hash2(k*3.7,hex===0xffb45c?11.1:23.9);
+        var hB=hash2(k*7.3+5.0,hex===0xffb45c?31.7:47.3);
+        /* mostly warm amber, a minority cooler TV-white; brightness spread */
+        if(hB<0.16)col.setRGB(0.78,0.86,1.0);
+        else col.setRGB(1.0,0.82+h*0.18,0.55+hB*0.30);
+        col.multiplyScalar(0.62+h*0.55);
+        o.setColorAt(k,col);
+      }
+      if(o.instanceColor)o.instanceColor.needsUpdate=true;
+      S.windowsVaried+=n;
+    });
+  }
+}catch(e){err(e);}
+
+/* ---------- 4. road surface: anisotropy + a cooler, deeper carriageway ---------- */
+/* NR12:road / NR12:lane are scene.children with shared Phong materials
+   (nr87gRoadMaterial). P5's wet-road pass captures mat.color as its base
+   on first playing tick — this splice runs at boot, before that, so a
+   tint applied now becomes the base the wet darkening multiplies.
+   Anisotropy: facade/road canvas textures ship at 4; raising the maps we
+   can reach to the device cap (max 8) sharpens grazing-angle streets,
+   the dominant view in this camera rig, for near-zero GPU cost. */
+var roadDone=false;
+function surfacePass(){
+  if(roadDone)return;
+  try{
+    if(typeof scene==='undefined'||!scene||!scene.children)return;
+    var cap=8;
+    try{if(typeof renderer!=='undefined'&&renderer&&renderer.capabilities)
+      cap=Math.min(8,renderer.capabilities.getMaxAnisotropy()||4);}catch(e){}
+    var maps=[];
+    scene.children.forEach(function(o){
+      if(!o||(o.name!=='NR12:road'&&o.name!=='NR12:lane'))return;
+      var m=o.material;if(!m||Array.isArray(m)||m.userData.__nrGradeRoad)return;
+      m.userData.__nrGradeRoad=true;S.roadMats++;
+      if(m.color&&o.name==='NR12:road')m.color.multiply(new THREE.Color(0.94,0.96,1.0));
+      if(m.map&&maps.indexOf(m.map)<0)maps.push(m.map);
+    });
+    /* facade + roof maps via the tinted wall clones (unique textures only) */
+    if(typeof bMeshes!=='undefined'&&bMeshes){
+      for(var i=0;i<bMeshes.length;i++){
+        var b=bMeshes[i],p=b&&b.parts&&b.parts[0],m=p&&p.material;
+        if(m&&m.map&&maps.indexOf(m.map)<0)maps.push(m.map);
+        if(maps.length>64)break;
+      }
+    }
+    maps.forEach(function(t){
+      if(t.anisotropy<cap){t.anisotropy=cap;t.needsUpdate=true;S.anisoMaps++;}
+    });
+    if(S.roadMats>0)roadDone=true; /* roads may stream in after boot; retry until seen */
+  }catch(e){err(e);}
+}
+surfacePass();
+
+/* ---------- 5. NR85 post grade lift (desktop High only; inert on phone) ---------- */
+/* nr85Render calls nr85Grade(n,wet,fog) by name every post frame, so
+   wrapping the binding is the seam — no fighting its uniform writes.
+   Richer saturation/contrast, and coolTint pushed negative at dusk/night
+   (shader: c *= vec3(1-cool*.45, 1, 1+cool)) so lamps/windows sit warm
+   against a cool street instead of the whole frame cooling together. */
+try{
+  if(typeof nr85Grade==='function'){
+    var _nr85Grade=nr85Grade;
+    nr85Grade=function(n,wet,fog){
+      var g=_nr85Grade(n,wet,fog);
+      g.sat=clamp(g.sat+0.07,0.8,1.25);
+      g.contrast=clamp(g.contrast+0.025,0.9,1.2);
+      g.cool=g.cool-0.035*clamp(n,0,1);
+      g.bloom=clamp(g.bloom*1.15,0,0.35);
+      return g;
+    };
+    S.nr85Wrapped=true;
+  }
+}catch(e){err(e);}
+
+/* ---------- 6. the tick: real-clock grade + canvas filter, bucket-quantised ---------- */
+function gradeTick(){
+  if(!S.enabled)return;
+  try{
+    hideNr18();surfacePass();
+    var hour=13,night=0,wet=0,weather='',fog=0,rain=0;
+    if(typeof P5!=='undefined'&&P5){
+      if(isFinite(P5.hour))hour=P5.hour;
+      if(isFinite(P5.night))night=clamp(P5.night,0,1);
+      if(isFinite(P5.wet))wet=clamp(P5.wet,0,1);
+    }
+    try{
+      var info=(window.__daleP5&&window.__daleP5.info)?window.__daleP5.info():null;
+      if(info){weather=info.weather||'';fog=clamp(info.fog,0,1);rain=clamp(info.rain,0,1);
+        /* race lighting overrides the world clock in info().hour */
+        if(window.__DALE_RACE&&window.__DALE_RACE.lighting&&
+           window.__DALE_RACE.lighting()!==null&&isFinite(info.hour))hour=info.hour;}
+    }catch(e){}
+    var dusk=clamp(1-Math.min(Math.abs(hour-7.0),Math.abs(hour-18.8))/2.8,0,1);
+    var dawn=clamp(1-Math.abs(hour-7.0)/2.6,0,1);
+    S.hour=Math.round(hour*10)/10;S.night=Math.round(night*100)/100;
+    S.wet=Math.round(wet*100)/100;S.weather=weather;
+    /* quantise: style writes only when the look actually moves a step */
+    var bucket=[Math.round(night*20),Math.round(dusk*20),Math.round(wet*10),
+                Math.round(fog*10),Math.round(rain*10),weather,S.filter?1:0].join('|');
+    if(bucket===S.bucket)return;
+    S.bucket=bucket;
+    function stop(op,rgb){return 'rgba('+rgb+','+clamp(op,0,1).toFixed(3)+')';}
+    if(S.layers){
+      var topRGB=night>0.55?'26,40,62':(dusk>0.2?'124,92,66':'78,92,108');
+      var lowRGB=night>0.55?'8,12,18':'20,26,32';
+      L.grade.style.opacity=(0.12+0.10*night+0.05*wet).toFixed(3);
+      L.grade.style.background='linear-gradient(180deg,'+
+        stop(0.20+0.16*dusk,topRGB)+' 0%,'+
+        stop(0.04+0.07*night,'38,48,60')+' 43%,'+
+        stop(0.14+0.10*night+0.08*wet,lowRGB)+' 100%)';
+      L.glow.style.opacity=(0.15+0.20*dusk+0.09*wet+0.06*fog).toFixed(3);
+      L.glow.style.background=
+        'radial-gradient(120% 74% at 50% 0%,'+stop(0.16+0.24*dusk+0.08*dawn,'255,166,96')+' 0%,'+
+        stop(0.04+0.05*dusk,'255,197,130')+' 30%,rgba(0,0,0,0) 72%),'+
+        'radial-gradient(95% 80% at 50% 100%,'+stop(0.07+0.16*Math.max(night,fog*0.8)+0.05*rain,'110,155,215')+' 0%,rgba(0,0,0,0) 74%)';
+      /* vignette eases OFF in fog (fog already closes the frame down) and
+         deepens at night; shipped NR18 only ever deepened */
+      L.vignette.style.opacity=clamp(0.24+0.18*night+0.06*wet+0.04*rain-0.10*fog,0.10,0.55).toFixed(3);
+    }
+    /* canvas filter — the phone's only sat/contrast lever (see header) */
+    try{
+      var losses=(typeof NRHot!=='undefined'&&NRHot)?(NRHot.losses||0):0;
+      if(typeof renderer!=='undefined'&&renderer&&renderer.domElement){
+        if(S.filter&&!losses){
+          var sat=1.13-0.07*night-0.04*fog+0.03*dusk;
+          var con=1.05+0.02*night-0.02*fog;
+          var bri=1.01-0.015*night;
+          var sep=0.05+0.07*dusk-0.03*night;
+          renderer.domElement.style.filter=
+            'saturate('+sat.toFixed(3)+') contrast('+con.toFixed(3)+
+            ') brightness('+bri.toFixed(3)+') sepia('+clamp(sep,0,0.2).toFixed(3)+')';
+          S.filterLive=true;
+        }else if(S.filterLive){
+          renderer.domElement.style.filter='';S.filterLive=false;
+        }
+      }
+    }catch(e){err(e);}
+  }catch(e){err(e);}
+}
+gradeTick();
+var timer=setInterval(gradeTick,250);
+
+window.__NRGrade={
+  version:'1.0',
+  state:function(){
+    return {enabled:S.enabled,layers:S.layers,nr18Hidden:S.nr18Hidden,
+      filter:S.filter,filterLive:S.filterLive,
+      nr85Wrapped:S.nr85Wrapped,
+      nr85Active:(typeof NR85!=='undefined'&&NR85)?!!NR85.active:null,
+      buildingsTinted:S.buildingsTinted,buildingsSeen:S.buildingsSeen,
+      windowsVaried:S.windowsVaried,roadMats:S.roadMats,anisoMaps:S.anisoMaps,
+      hour:S.hour,night:S.night,wet:S.wet,weather:S.weather,
+      tier:(typeof GFX16!=='undefined'&&GFX16)?GFX16.tier:null,
+      mobile:(typeof NRHot!=='undefined'&&NRHot)?!!NRHot.mobile:null,
+      errors:S.errors,lastError:S.lastError};
+  },
+  setFilter:function(on){S.filter=!!on;S.bucket='';gradeTick();return S.filter;},
+  off:function(){
+    S.enabled=false;clearInterval(timer);showNr18();
+    ['grade','glow','vignette'].forEach(function(k){if(L[k])L[k].style.display='none';});
+    try{if(typeof renderer!=='undefined'&&renderer&&renderer.domElement)
+      renderer.domElement.style.filter='';}catch(e){}
+    S.filterLive=false;
+    /* building/window/road tints are one-time material state and stay;
+       they are the surface-detail piece, not the grade. Reload = pristine. */
+    return 'grade off (surface tints remain; reload for pristine)';
+  },
+  on:function(){
+    S.enabled=true;S.bucket='';
+    ['grade','glow','vignette'].forEach(function(k){if(L[k])L[k].style.display='';});
+    timer=setInterval(gradeTick,250);gradeTick();
+    return 'grade on';
+  }
+};
+})();}catch(e){console.error('NR grade module failed',e);}
+
+
+/* ===== FIX-PREVIEW SPLICE: gfx-motion/motion_module.js ===== */
+/* ================= NR MOTION — camera lead, steer smoothing, suspension settle,
+   walk weight (additive layer, in-IIFE splice) =================
+   PROTOTYPE — not in the live build. Splice just before the
+   `if(window.__daleBoot)window.__daleBoot.gameReady();` anchor, inside the
+   closure, AFTER cast & motion. Order vs the combat-feel / foot-placement
+   lanes does not matter: every offset here is additive, computed fresh each
+   frame, and skipped on protected poses (see NOTES.md).
+
+   What this does NOT do: no speeds, physics, damage, action timings, camera
+   heights/tilts/views, or save keys change. It reads presentation state the
+   game already computes and nudges only how it is shown:
+   - camPlace wrap: a small velocity lead so the follow camera trails less
+     behind a sprint / a fast car. North-up azimuth, height and tilt are
+     passed through untouched; the lead only shifts the focus point a few
+     units along the direction of travel (capped, calm/reduced-motion aware).
+   - rollWheels wrap: explicit front-wheel steer angles ease over ~60 ms
+     instead of snapping (NPC auto-steer, steerA===null, is left alone — it
+     is already smoothed by nr96AutoSteer). The player car gets a small
+     suspension settle: a lagged copy of the shipped rollV/pitchV is
+     subtracted back at low gain, so lean/dive overshoots a touch and
+     settles, plus a tiny squat. player.mesh.rotation/position.y are
+     rewritten by the driving step every frame before rollWheels is called,
+     so these offsets can never accumulate.
+   - animateFigure wrap: a double-support dip + lateral weight shift added
+     after the shipped gait (and cast & motion) have posed the figure,
+     mirrored onto the modelled-body proxy (cmb/glb/hm) with the same sign
+     convention cmSyncPose/tsSyncPose/hmSyncPose use. Skipped entirely on
+     protected poses (attack/block/telegraph/stagger/dive/seated/downed/
+     baked fight clips), so combat-feel and foot-placement own those frames.
+   - UI: one small stylesheet (button press easing). Screens, panels and the
+     side feed already animate in the shipped CSS — see NOTES.md.
+
+   Kill switch / audit: window.__NRMotion.state(), .config, .enabled=false. */
+try{(function(){
+'use strict';
+var MO={
+  version:'0.1-prototype',
+  enabled:true,
+  /* tuning — presentation only */
+  camLeadFoot:0.045,      /* s of velocity lead on foot (follow lag is ~1/9 s) */
+  camLeadDrive:0.055,     /* s of velocity lead driving (follow lag is ~1/5 s) */
+  camLeadMaxFoot:7,       /* world units, hard cap */
+  camLeadMaxDrive:20,
+  camVelRate:6,           /* 1/s smoothing of the velocity estimate (shake-proof) */
+  steerRate:16,           /* 1/s front-wheel steer easing (~60 ms settle) */
+  suspGain:0.4,           /* fraction of (rollV - lagged rollV) added back */
+  suspRate:5,             /* 1/s lag of the suspension reference */
+  suspRollMax:0.02,       /* rad, hard cap on extra roll (~1.1 deg) */
+  suspPitchMax:0.015,     /* rad, hard cap on extra pitch */
+  squatMax:0.28,          /* world units, hard cap on suspension squat */
+  gaitDip:0.30,           /* hero units at full gait amplitude */
+  gaitShift:0.02,         /* rad lateral weight shift at full amplitude */
+  stats:{camFrames:0,camLeadFrames:0,camResets:0,lastLead:0,
+         steerFrames:0,suspFrames:0,lastRollExtra:0,lastPitchExtra:0,lastSquat:0,
+         figApplied:0,figSkippedProtected:0,figSkippedIdle:0,uiCss:false}
+};
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+function fin(v){return typeof v==='number'&&isFinite(v);}
+var reduced=false;
+try{reduced=!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);}catch(e){}
+function calmScale(){
+  try{return (typeof S!=='undefined'&&S&&S.ui&&S.ui.nr16Calm===1)?0.24:1;}catch(e){return 1;}
+}
+
+/* ---------- 1 · CAMERA LEAD (wrap camPlace) ----------
+   Shipped follow (loop, ~L10585): camPos eases toward the focus with
+   k=9 on foot / k=5 driving (7-9 in STREET/CLOSE), zoom via nr14Smooth
+   rate 7, tilt eased dt*3.4, view switches cubic over 0.6 s. That is all
+   sound; the only feel gap is pure trailing lag at speed. The lead below
+   offsets the focus point along the smoothed velocity by a fraction of
+   that lag. It never touches h/tilt/clamps, so every view keeps its exact
+   shipped framing, and a teleport / menu / pause resets it to zero. */
+var camTrack={x:0,z:0,vx:0,vz:0,t:0,init:false};
+if(typeof camPlace==='function'){
+  var origCamPlace=camPlace;
+  camPlace=function(cx,cz,h,tilt,hMin,hMax){
+    var playing=false,onFoot=false;
+    try{playing=!!(typeof S!=='undefined'&&S&&S.playing&&!S.paused);
+        onFoot=!!(typeof footMode!=='undefined'&&footMode);}catch(e){}
+    if(!MO.enabled||reduced||!playing||!fin(cx)||!fin(cz)){
+      camTrack.init=false;camTrack.vx=0;camTrack.vz=0;
+      return origCamPlace(cx,cz,h,tilt,hMin,hMax);
+    }
+    var now=(typeof performance!=='undefined'&&performance.now)?performance.now():Date.now();
+    var dt=(now-camTrack.t)/1000;
+    if(!camTrack.init||dt<=0||dt>0.25||Math.hypot(cx-camTrack.x,cz-camTrack.z)>120){
+      camTrack.x=cx;camTrack.z=cz;camTrack.vx=0;camTrack.vz=0;camTrack.t=now;camTrack.init=true;
+      MO.stats.camResets++;
+      return origCamPlace(cx,cz,h,tilt,hMin,hMax);
+    }
+    var ivx=(cx-camTrack.x)/dt,ivz=(cz-camTrack.z)/dt;
+    var isp=Math.hypot(ivx,ivz);
+    if(isp>420){ivx*=420/isp;ivz*=420/isp;}
+    var k=1-Math.exp(-dt*MO.camVelRate);
+    camTrack.vx+=(ivx-camTrack.vx)*k;
+    camTrack.vz+=(ivz-camTrack.vz)*k;
+    camTrack.x=cx;camTrack.z=cz;camTrack.t=now;
+    var leadT=(onFoot?MO.camLeadFoot:MO.camLeadDrive)*calmScale();
+    var lx=camTrack.vx*leadT,lz=camTrack.vz*leadT;
+    var cap=onFoot?MO.camLeadMaxFoot:MO.camLeadMaxDrive;
+    var lm=Math.hypot(lx,lz);
+    if(lm>cap){lx*=cap/lm;lz*=cap/lm;lm=cap;}
+    MO.stats.camFrames++;
+    if(lm>0.05)MO.stats.camLeadFrames++;
+    MO.stats.lastLead=Math.round(lm*10)/10;
+    return origCamPlace(cx+lx,cz+lz,h,tilt,hMin,hMax);
+  };
+}
+
+/* ---------- 2 · STEER SMOOTHING + SUSPENSION SETTLE (wrap rollWheels) ----------
+   Shipped: spin is exact (dist/wheelR), player front pivots take
+   -steerAng instantly each frame, NPCs get nr96AutoSteer's already-eased
+   angle. Body roll/pitch (player.rollV/pitchV, clamped +-0.15 / -0.06..
+   0.05, eased at 7-11/s) is written to player.mesh.rotation in the driving
+   step immediately before rollWheels(player.mesh,...) — the one seam where
+   an additive offset is guaranteed to be overwritten next frame. */
+var susp={lagRoll:0,lagPitch:0,t:0,init:false};
+if(typeof rollWheels==='function'){
+  var origRollWheels=rollWheels;
+  rollWheels=function(grp,dist,steerA){
+    var r=origRollWheels(grp,dist,steerA);
+    if(!MO.enabled||reduced||!grp||!grp.userData)return r;
+    try{
+      var now=(typeof performance!=='undefined'&&performance.now)?performance.now():Date.now();
+      /* explicit steer only; null = NPC auto-steer, already smoothed */
+      if(fin(steerA)&&grp.userData.wheels){
+        var st=grp.userData.__nrMotionSteer;
+        if(!st){st=grp.userData.__nrMotionSteer={a:0,t:now-16};} /* wheels start straight */
+        var sdt=clamp((now-st.t)/1000,0,0.1);st.t=now;
+        if(sdt>0)st.a+=(steerA-st.a)*(1-Math.exp(-sdt*MO.steerRate));
+        if(Math.abs(steerA-st.a)<0.0005)st.a=steerA;
+        var wheels=grp.userData.wheels;
+        for(var i=0;i<wheels.length;i++){
+          if(wheels[i].front&&wheels[i].pivot)wheels[i].pivot.rotation.y=st.a;
+        }
+        MO.stats.steerFrames++;
+      }
+      /* player suspension settle — rotation/position.y are rewritten by
+         the driving (and race) step every frame, so this cannot stack */
+      var isPlayer=false;
+      try{isPlayer=!!(typeof player!=='undefined'&&player&&grp===player.mesh);}catch(e){}
+      if(isPlayer&&fin(player.rollV)&&fin(player.pitchV)){
+        var dt=clamp((now-susp.t)/1000,0,0.1);
+        if(!susp.init||dt<=0||dt>=0.1){
+          susp.lagRoll=player.rollV;susp.lagPitch=player.pitchV;susp.init=true;
+        }else{
+          var kk=1-Math.exp(-dt*MO.suspRate);
+          susp.lagRoll+=(player.rollV-susp.lagRoll)*kk;
+          susp.lagPitch+=(player.pitchV-susp.lagPitch)*kk;
+          var rollExtra=clamp((player.rollV-susp.lagRoll)*MO.suspGain,-MO.suspRollMax,MO.suspRollMax);
+          var pitchExtra=clamp((player.pitchV-susp.lagPitch)*MO.suspGain,-MO.suspPitchMax,MO.suspPitchMax);
+          if(grp.rotation){grp.rotation.z+=rollExtra;grp.rotation.x+=pitchExtra;}
+          var squat=0;
+          if(grp.position&&grp.position.y===0){
+            squat=clamp(Math.abs(player.rollV)*0.8+Math.abs(player.pitchV)*1.2,0,MO.squatMax);
+            grp.position.y-=squat;
+          }
+          MO.stats.suspFrames++;
+          MO.stats.lastRollExtra=Math.round(rollExtra*10000)/10000;
+          MO.stats.lastPitchExtra=Math.round(pitchExtra*10000)/10000;
+          MO.stats.lastSquat=Math.round(squat*100)/100;
+        }
+        susp.t=now;
+      }
+    }catch(e){}
+    return r;
+  };
+}
+
+/* ---------- 3 · WALK WEIGHT (wrap animateFigure) ----------
+   Shipped gait (nr131Gait via animateFigure, then nr94Pose turn/accel/idle,
+   nr46FollowThrough, cast & motion torso sway + sprint arms) already covers
+   lean-into-acceleration and turning. What is missing is weight: the bob
+   term (1-cos(2*phase)) only ever lifts, so double-support never dips, and
+   lateral roll is a pure cos(phase) with no weight-transfer phase shift.
+   Two small additive terms fix that. Protected poses are skipped whole —
+   combat-feel owns hit reactions, foot-placement owns the feet. */
+if(typeof animateFigure==='function'){
+  var origAnimateFigure=animateFigure;
+  animateFigure=function(fig,dt,speed,run,dive,ambient){
+    var r=origAnimateFigure(fig,dt,speed,run,dive,ambient);
+    if(!MO.enabled||reduced||!fig||!fig.userData||!fig.userData.body)return r;
+    try{
+      var u=fig.userData;
+      var protectedPose=!!(u.nr110Protected||u.atkT>0||u.blk||u.teleT>0||u.stagT>0||
+        dive||u.diveAmt>=0.03||u.cmbSeat||Math.abs(fig.rotation?fig.rotation.z:0)>=0.2||
+        (u.fa&&u.fa.w>0.003));
+      if(protectedPose){MO.stats.figSkippedProtected++;return r;}
+      var amp=fin(u.nrGait)?clamp(u.nrGait,0,1):0;
+      if(amp<0.03||!fin(u.phase)){MO.stats.figSkippedIdle++;return r;}
+      var runBlend=fin(u.nr131Run)?clamp(u.nr131Run,0,1):0;
+      var dip=-MO.gaitDip*amp*(1+0.5*runBlend)*(0.5+0.5*Math.cos(u.phase*2));
+      var shift=Math.sin(u.phase)*MO.gaitShift*amp;
+      u.body.position.y+=dip;
+      u.body.rotation.z+=shift;
+      /* modelled bodies were already synced inside the original call;
+         mirror with the sync functions' own convention (proxy rotation =
+         body rotation, proxy y = body y / TS_SCALE) */
+      var scale=(typeof TS_SCALE!=='undefined'&&fin(TS_SCALE)&&TS_SCALE>0)?TS_SCALE:17.086;
+      var proxies=[u.cmb,u.glb,u.hm];
+      for(var i=0;i<proxies.length;i++){
+        var g=proxies[i];
+        if(g&&g.proxy){
+          if(g.proxy.rotation)g.proxy.rotation.z+=shift;
+          if(g.proxy.position)g.proxy.position.y+=dip/scale;
+        }
+      }
+      MO.stats.figApplied++;
+    }catch(e){}
+    return r;
+  };
+}
+
+/* ---------- 4 · UI PRESS EASING (stylesheet only) ----------
+   .screen.on/.panel already run screenIn/panelIn, .feedItem runs feedIn
+   and fades via .out, HUD bars transition width — all shipped. The one
+   abrupt thing left is HUD button press state snapping. Transform/opacity
+   only; no layout, no handlers, reduced-motion disables it. */
+try{
+  var style=document.createElement('style');
+  style.id='nrMotionStyle';
+  style.textContent=[
+    '#hud .btn{transition:transform .09s ease,opacity .15s ease,background-color .15s ease}',
+    '#hud .btn:active{transform:scale(.94)}',
+    '@media (prefers-reduced-motion:reduce){#hud .btn{transition:none}#hud .btn:active{transform:none}}'
+  ].join('\n');
+  document.head.appendChild(style);
+  MO.stats.uiCss=true;
+}catch(e){}
+
+window.__NRMotion={
+  version:MO.version,
+  config:MO,
+  get enabled(){return MO.enabled;},
+  set enabled(v){MO.enabled=!!v;},
+  state:function(){
+    return {
+      version:MO.version,enabled:MO.enabled,reducedMotion:reduced,
+      camera:{wrapped:typeof camPlace==='function',frames:MO.stats.camFrames,
+        leadFrames:MO.stats.camLeadFrames,resets:MO.stats.camResets,
+        lastLead:MO.stats.lastLead,
+        vel:{x:Math.round(camTrack.vx),z:Math.round(camTrack.vz)}},
+      vehicle:{wrapped:typeof rollWheels==='function',steerFrames:MO.stats.steerFrames,
+        suspFrames:MO.stats.suspFrames,lastRollExtra:MO.stats.lastRollExtra,
+        lastPitchExtra:MO.stats.lastPitchExtra,lastSquat:MO.stats.lastSquat},
+      figure:{wrapped:typeof animateFigure==='function',applied:MO.stats.figApplied,
+        skippedProtected:MO.stats.figSkippedProtected,skippedIdle:MO.stats.figSkippedIdle},
+      ui:{cssInjected:MO.stats.uiCss}
+    };
+  }
+};
+})();}catch(e){try{console.error('NR motion module failed',e);}catch(_){}}
+
+
 /* ===== FIX-PREVIEW SPLICE: fix-ui/ui_module.js ===== */
 /* ================= NR UI — simpler HUD (additive layer, HQ design pass 2026-12-10)
    Owner ask: "make the ui better and simpler". Built from a live HUD inventory
