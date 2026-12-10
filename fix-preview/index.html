@@ -39339,7 +39339,7 @@ window.__NRClimbSegPack={version:'segments-1',registered:done,total:SEGS.length}
    if a name is not in scope at the splice point the piece stays inert and
    state() reports wrapped:false for it. ================= */
 try{(function(){
-var VERSION='1.0';
+var VERSION='1.1';
 var isMobile=false;
 try{isMobile=!!(typeof NRHot!=='undefined'&&NRHot&&NRHot.mobile);}catch(e){}
 if(!isMobile){try{isMobile=/iPhone|iPad|iPod|Android/i.test(navigator.userAgent||'')||(!!window.matchMedia&&matchMedia('(pointer:coarse)').matches&&Math.min(screen.width,screen.height)<900);}catch(e){}}
@@ -39354,6 +39354,14 @@ var cssOn=false;
 
 function sinceFlip(){return lastFlipAt?performance.now()-lastFlipAt:1e9;}
 function inWindow(ms){return sinceFlip()<ms;}
+/* Scope self-proof (v1.1): typeof an UNDECLARED name is 'undefined'; footMode is
+   declared (var, main-IIFE body, donor line 8886) so at any splice point inside
+   that IIFE typeof footMode is 'object' (it is null or an object, never
+   'undefined'). Captured once at splice time; state() also samples it live. */
+var footModeTypeAtSplice='unavailable';
+try{footModeTypeAtSplice=typeof footMode;}catch(e){}
+var footModeVisible=(footModeTypeAtSplice!=='undefined'&&footModeTypeAtSplice!=='unavailable');
+var pollSamples=0,pollSawFoot=false,pollFootNow=null;
 
 /* ---------- 4. NR85 real kill (mobile only) ---------- */
 function killNR85(){
@@ -39449,7 +39457,9 @@ function noteFlip(){
 }
 function poll(){
   try{
+    pollSamples++;
     var foot=(typeof footMode!=='undefined'&&!!footMode);
+    pollFootNow=foot;if(foot)pollSawFoot=true;
     if(wasFoot===true&&foot===false)noteFlip();
     wasFoot=foot;
     if(rsHeld&&sinceFlip()>=RSGATE_MS){
@@ -39471,7 +39481,9 @@ window.__NRHardening={
   state:function(){
     var rs=null;try{rs=window.__RS43?{ok:window.__RS43.ok,playing:window.__RS43.playing,started:window.__RS43.started,err:window.__RS43.err}:null;}catch(e){}
     var post=null;try{post=(typeof NR85!=='undefined'&&NR85)?{disabled:!!NR85.disabled,active:!!NR85.active,hasRT:!!NR85.rt}:null;}catch(e){}
+    var fmType='unavailable',fmNull=null;try{fmType=typeof footMode;fmNull=(footMode===null);}catch(e){}
     return {version:VERSION,mobile:isMobile,flips:flips,sinceFlipMs:Math.round(Math.min(sinceFlip(),999999)),
+      scope:{footModeVisible:footModeVisible,footModeTypeAtSplice:footModeTypeAtSplice,footModeTypeNow:fmType,footModeNullNow:fmNull,pollSamples:pollSamples,pollSawFoot:pollSawFoot,pollFootNow:pollFootNow},
       windows:{rsGate:RSGATE_MS,pack:PACK_MS,perf:PERF_MS,lod:LOD_MS,dent:DENT_MS},
       rs43:{state:rs,held:rsHeld,gates:rsGates},
       packMotor:{wrapped:wrapped.pack,deferredCalls:packDeferred},
@@ -39483,6 +39495,66 @@ window.__NRHardening={
   }
 };
 })();}catch(e){console.error('NR entry hardening module failed',e);}
+
+
+/* ===== FIX-PREVIEW SPLICE: fix-ui/ui_module.js ===== */
+/* ================= NR UI — simpler HUD (additive layer, HQ design pass 2026-12-10)
+   Owner ask: "make the ui better and simpler". Built from a live HUD inventory
+   (95 visible elements in-car / 94 on foot). Changes are presentation only:
+   no gameplay state, no handlers replaced, everything reversible by removing
+   this layer.
+     1. TASKS starts collapsed — the panel ships expanded (list + two big gold
+        buttons permanently on screen). The layer clicks the game's own header
+        toggle once when the HUD first appears, so all state stays the game's;
+        the owner taps TASKS to expand it, as designed.
+     2. Weapon chip vs tasks overlap fixed — the chip (nrGtaWeapon) and the
+        tasks panel occupied the same top-right block. The panel moves below
+        the chip: pills row, then weapon, then tasks.
+     3. Status pills slimmer — cash/rep/clock are read-only displays; 44px
+        tall pills become 36px. The three real buttons (menu/settings/camera)
+        keep their full 44px touch size.
+     4. Feed/Alerts slimmed — 44px buttons become 36px, panel slightly
+        transparent so the street reads through it.
+     5. Task list type tightened — 12px lines inside the panel.
+   Deliberately untouched: pedals and foot-action buttons (primary controls),
+   joystick, minimap, heat bar (safety status), HP/speed cluster, the in-world
+   place labels (canvas, not DOM — a different job). ================= */
+try{(function(){
+'use strict';
+var VERSION='ui-1';
+var css=[
+'#tasksPanel{top:112px !important;}',
+'#nrGtaWeapon{top:64px !important;}',
+'.pill{height:36px !important;}',
+'.pill .k{font-size:10px !important;}',
+'.pill .v{font-size:15px !important;}',
+'#feed41Btn,#h24HistBtn{height:36px !important;font-size:12px !important;}',
+'#sideFeed{opacity:.88;}',
+'#taskList{font-size:12px !important;line-height:1.25 !important;}',
+'#tasksActions .btn{height:38px !important;}'
+].join('\n');
+var st=document.createElement('style');st.id='nrUiStyle';st.textContent=css;
+(document.body||document.head||document.documentElement).appendChild(st);
+var collapsed=false, clicks=0;
+function bodyVisible(){
+  var b=document.getElementById('tasksBody');
+  return !!b&&b.getBoundingClientRect().height>4;
+}
+function tryCollapse(force){
+  var head=document.getElementById('tasksHead');
+  if(!head)return;
+  if(bodyVisible()&&(force||clicks===0)){head.click();clicks++;}
+  collapsed=!bodyVisible();
+}
+var iv=setInterval(function(){
+  var hud=document.getElementById('hud');
+  if(hud&&hud.className.indexOf('on')>=0)tryCollapse(false);
+},900);
+/* the objective system re-expands the panel once at spawn; click again after it settles */
+setTimeout(function(){tryCollapse(true);},9000);
+setTimeout(function(){clearInterval(iv);collapsed=!bodyVisible();},15000);
+window.__NRUI={version:VERSION,state:function(){return {version:VERSION,tasksCollapsed:collapsed,collapseClicks:clicks,styleApplied:!!document.getElementById('nrUiStyle')};}};
+})();}catch(e){}
 
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
