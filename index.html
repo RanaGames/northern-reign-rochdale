@@ -39846,7 +39846,7 @@ window.__NRGrade={
 try{(function(){
 'use strict';
 var MO={
-  version:'0.2-prototype',
+  version:'0.3-prototype',
   enabled:true,
   /* tuning — presentation only */
   camLeadFoot:0.045,      /* s of velocity lead on foot (follow lag is ~1/9 s) */
@@ -39860,11 +39860,16 @@ var MO={
   suspRollMax:0.02,       /* rad, hard cap on extra roll (~1.1 deg) */
   suspPitchMax:0.015,     /* rad, hard cap on extra pitch */
   squatMax:0.28,          /* world units, hard cap on suspension squat */
+  occMinDist:42,          /* world units: closest the chase camera pulls to the car */
+  occMargin:6,            /* stop this far before the occluder's face */
+  occLift:18,             /* max extra height at full pull-in */
+  occTestMs:50,           /* building segment test throttle */
   gaitDip:0.30,           /* hero units at full gait amplitude */
   gaitShift:0.02,         /* rad lateral weight shift at full amplitude */
   stats:{camFrames:0,camLeadFrames:0,camResets:0,lastLead:0,
          defaultApplied:0,defaultChanged:0,entries:0,exits:0,
          manualOverrides:0,skippedDisabled:0,lastDefaultReason:null,
+         occludedFrames:0,fadedCount:0,pullIns:0,occTests:0,lastPullFactor:1,
          steerFrames:0,suspFrames:0,lastRollExtra:0,lastPitchExtra:0,lastSquat:0,
          figApplied:0,figSkippedProtected:0,figSkippedIdle:0,uiCss:false}
 };
@@ -39964,6 +39969,142 @@ function chaseDefaultTick(playing,paused,onFoot){
   camEdge.prevFoot=onFoot;
 }
 
+
+/* ---------- 1c · CHASE OCCLUSION PULL-IN (fix programme, 2026-12-10) ----------
+   Audit correction first: the shipped fade (updateOcclusion, live L10300)
+   is NOT south-only any more — nr29OcclusionTarget tests the actual
+   camera->focus segment with a silhouette corridor, and loop calls it
+   AFTER camPlace (live L10597), so registered buildings (bMeshes, with
+   top+parts) already fade in chase, any direction. The real holes are:
+   (a) merged/unregistered geometry can never fade — the NR26 OSM
+   footprint mesh (live L2514, buildings[] entries flagged nr26:1, one
+   merged mesh, no parts) and any building without a bMeshes entry;
+   (b) fade latency (0.065 s test interval in CHASE + fade rate 9/s) and
+   16% residual opacity still ghost the car at chase distance;
+   (c) camera INSIDE a footprint only fades registered buildings.
+   Mechanism chosen: PULL-IN + LIFT, post-placement. This wrap is
+   outermost, so origCamPlace returns with chase + orbit + zoom already
+   applied; we then test the final camera->car segment and, if a building
+   blocks it, ease the camera toward the car to just before the
+   occluder's face (min 42u from the car) with up to +18u lift,
+   preserving the exact look point. Orbit/zoom are never fought: the
+   pull is along whatever segment they produced, and the factor eases
+   back to 1 when clear, restoring their distance. Manual cycle away
+   from CHASE disables it entirely (shipped fade owns north-up views).
+   The shipped fade still runs afterwards in loop on the pulled camera —
+   belt and braces; fadedCount observes it. Phone-cheap: segment test
+   throttled to 50 ms, near buildings only (AABB reject), the cached
+   blocker is re-tested per frame (one slab test). Presentation only. */
+var occ={blocker:null,tEntry:1,factor:1,lastTest:0,pulling:false,lastT:0};
+function occSegBox(cx,cz,dx,dz,e){
+  /* slab test, returns [tEntry,tExit] or null; rotated rects (mw/msn)
+     are tested in their local frame, matching footBlocked's convention */
+  var ox=cx-e.x,oz=cz-e.z,hw=e.hw,hd=e.hd,ddx=dx,ddz=dz;
+  if(e.mw!==undefined&&Math.abs(e.msn)>0.02){
+    hw=e.mw/2;hd=e.md/2;
+    var lx=ox*e.mcs-oz*e.msn,lz=ox*e.msn+oz*e.mcs;
+    ddx=dx*e.mcs-dz*e.msn;ddz=dx*e.msn+dz*e.mcs;ox=lx;oz=lz;
+  }
+  if(!fin(hw)||!fin(hd))return null;
+  var t0=0,t1=1,ta,tb,tmp;
+  if(Math.abs(ddx)<1e-6){if(ox<-hw||ox>hw)return null;}
+  else{ta=(-hw-ox)/ddx;tb=(hw-ox)/ddx;if(ta>tb){tmp=ta;ta=tb;tb=tmp;}if(ta>t0)t0=ta;if(tb<t1)t1=tb;if(t0>t1)return null;}
+  if(Math.abs(ddz)<1e-6){if(oz<-hd||oz>hd)return null;}
+  else{ta=(-hd-oz)/ddz;tb=(hd-oz)/ddz;if(ta>tb){tmp=ta;ta=tb;tb=tmp;}if(ta>t0)t0=ta;if(tb<t1)t1=tb;if(t0>t1)return null;}
+  return [t0,t1];
+}
+function occBlocks(cx,cy,cz,fx,fy,fz,e,top){
+  /* car inside the footprint: that building is not an occluder */
+  if(Math.abs(fx-e.x)<e.hw&&Math.abs(fz-e.z)<e.hd)return null;
+  var r=occSegBox(cx,cz,fx-cx,fz-cz,e);
+  if(!r||r[0]>=0.92)return null; /* blocker must sit between, not at the car */
+  var rayY=Math.min(cy+(fy-cy)*r[0],cy+(fy-cy)*Math.min(r[1],1));
+  if(rayY>=top+3)return null;    /* sight line clears the roof */
+  return r[0];
+}
+function occFindBlocker(cx,cy,cz,fx,fy,fz){
+  var best=null,bestT=2,i,e,t;
+  var minX=Math.min(cx,fx)-8,maxX=Math.max(cx,fx)+8,minZ=Math.min(cz,fz)-8,maxZ=Math.max(cz,fz)+8;
+  try{
+    if(typeof bMeshes!=='undefined'&&bMeshes){
+      for(i=0;i<bMeshes.length;i++){e=bMeshes[i];
+        if(!e||!fin(e.x)||!fin(e.top))continue;
+        if(e.x+e.hw<minX||e.x-e.hw>maxX||e.z+e.hd<minZ||e.z-e.hd>maxZ)continue;
+        t=occBlocks(cx,cy,cz,fx,fy,fz,e,e.top);
+        if(t!==null&&t<bestT){bestT=t;best=e;}
+        if(e.occ&&e.fade>0.5)MO.stats.fadedCount++;
+      }
+    }
+  }catch(err){}
+  try{
+    if(typeof buildings!=='undefined'&&buildings){
+      for(i=0;i<buildings.length;i++){e=buildings[i];
+        if(!e||!e.nr26||!fin(e.x))continue; /* merged, unfadeable only;
+          registered buildings are already covered via bMeshes above */
+        if(e.x+e.hw<minX||e.x-e.hw>maxX||e.z+e.hd<minZ||e.z-e.hd>maxZ)continue;
+        t=occBlocks(cx,cy,cz,fx,fy,fz,e,60); /* NR26 heights 12-80, not stored */
+        if(t!==null&&t<bestT){bestT=t;best=e;}
+      }
+    }
+  }catch(err){}
+  return best?{e:best,t:bestT}:null;
+}
+function occlusionTick(playing,paused,onFoot){
+  var active=MO.enabled&&playing&&!paused&&!onFoot&&chaseEnabled()&&
+             camModeNow()===chaseIdx()&&chaseIdx()>=0;
+  if(!active){occ.blocker=null;occ.factor=1;occ.pulling=false;return;}
+  try{
+    if(typeof camera==='undefined'||!camera||!camera.position||
+       typeof player==='undefined'||!player||!fin(player.x)||!fin(player.z))return;
+    if(window.__DALE_RACE&&window.__DALE_RACE.active&&window.__DALE_RACE.active())return;
+  }catch(e){return;}
+  var now=(typeof performance!=='undefined'&&performance.now)?performance.now():Date.now();
+  var dt=clamp((now-(occ.lastT||now))/1000,0,0.05);occ.lastT=now;
+  var cx=camera.position.x,cy=camera.position.y,cz=camera.position.z;
+  var fx=player.x,fy=10,fz=player.z;
+  var segLen=Math.hypot(fx-cx,fz-cz);
+  if(segLen<1)return;
+  if(now-occ.lastTest>=MO.occTestMs){
+    occ.lastTest=now;MO.stats.occTests++;
+    var hit=occFindBlocker(cx,cy,cz,fx,fy,fz);
+    occ.blocker=hit?hit.e:null;occ.tEntry=hit?hit.t:1;
+  }else if(occ.blocker){
+    /* re-test only the cached blocker against this frame's segment */
+    var top=fin(occ.blocker.top)?occ.blocker.top:60;
+    var t=occBlocks(cx,cy,cz,fx,fy,fz,occ.blocker,top);
+    if(t===null){occ.blocker=null;occ.tEntry=1;}else occ.tEntry=t;
+  }
+  var desired=1;
+  if(occ.blocker){
+    MO.stats.occludedFrames++;
+    /* factor = fraction of the segment REMAINING between pulled camera
+       and car; stop occMargin before the face, never closer than minDist.
+       tEntry~0 = camera inside the footprint: pull straight to minDist. */
+    desired=occ.tEntry<=0.01?MO.occMinDist/segLen
+      :clamp(1-(occ.tEntry*segLen-MO.occMargin)/segLen,MO.occMinDist/segLen,1);
+  }
+  var rate=desired<occ.factor?6:2.5; /* pull in briskly, release gently */
+  occ.factor+=(desired-occ.factor)*(1-Math.exp(-Math.max(dt,0.001)*rate));
+  if(Math.abs(desired-occ.factor)<0.002)occ.factor=desired;
+  MO.stats.lastPullFactor=Math.round(occ.factor*1000)/1000;
+  if(occ.factor>=0.999){occ.pulling=false;return;}
+  if(!occ.pulling){occ.pulling=true;MO.stats.pullIns++;}
+  /* preserve the exact look point orbit/zoom/chase chose */
+  var look=null;
+  try{
+    if(camera.getWorldDirection&&typeof THREE!=='undefined'&&THREE.Vector3){
+      var dir=camera.getWorldDirection(new THREE.Vector3());
+      look={x:cx+dir.x*segLen,y:cy+dir.y*segLen,z:cz+dir.z*segLen};
+    }
+  }catch(e){}
+  var k=1-occ.factor;
+  camera.position.set(cx+(fx-cx)*k,cy+(fy-cy)*k*0.35+(1-occ.factor)*MO.occLift,cz+(fz-cz)*k);
+  try{
+    if(look&&camera.lookAt)camera.lookAt(look.x,look.y,look.z);
+    else if(camera.lookAt)camera.lookAt(fx,10,fz);
+  }catch(e){}
+}
+
 /* ---------- 1 · CAMERA LEAD (wrap camPlace) ----------
    Shipped follow (loop, ~L10585): camPos eases toward the focus with
    k=9 on foot / k=5 driving (7-9 in STREET/CLOSE), zoom via nr14Smooth
@@ -39983,14 +40124,18 @@ if(typeof camPlace==='function'){
     chaseDefaultTick(playing,paused,onFoot);
     if(!MO.enabled||reduced||!playing||paused||!fin(cx)||!fin(cz)){
       camTrack.init=false;camTrack.vx=0;camTrack.vz=0;
-      return origCamPlace(cx,cz,h,tilt,hMin,hMax);
+      var r0=origCamPlace(cx,cz,h,tilt,hMin,hMax);
+      occlusionTick(playing,paused,onFoot);
+      return r0;
     }
     var now=(typeof performance!=='undefined'&&performance.now)?performance.now():Date.now();
     var dt=(now-camTrack.t)/1000;
     if(!camTrack.init||dt<=0||dt>0.25||Math.hypot(cx-camTrack.x,cz-camTrack.z)>120){
       camTrack.x=cx;camTrack.z=cz;camTrack.vx=0;camTrack.vz=0;camTrack.t=now;camTrack.init=true;
       MO.stats.camResets++;
-      return origCamPlace(cx,cz,h,tilt,hMin,hMax);
+      var r1=origCamPlace(cx,cz,h,tilt,hMin,hMax);
+      occlusionTick(playing,paused,onFoot);
+      return r1;
     }
     var ivx=(cx-camTrack.x)/dt,ivz=(cz-camTrack.z)/dt;
     var isp=Math.hypot(ivx,ivz);
@@ -40007,7 +40152,9 @@ if(typeof camPlace==='function'){
     MO.stats.camFrames++;
     if(lm>0.05)MO.stats.camLeadFrames++;
     MO.stats.lastLead=Math.round(lm*10)/10;
-    return origCamPlace(cx+lx,cz+lz,h,tilt,hMin,hMax);
+    var r2=origCamPlace(cx+lx,cz+lz,h,tilt,hMin,hMax);
+    occlusionTick(playing,paused,onFoot);
+    return r2;
   };
 }
 
@@ -40148,6 +40295,9 @@ window.__NRMotion={
         entries:MO.stats.entries,exits:MO.stats.exits,
         manualOverrides:MO.stats.manualOverrides,skippedDisabled:MO.stats.skippedDisabled,
         lastDefaultReason:MO.stats.lastDefaultReason,
+        occlusion:{occludedFrames:MO.stats.occludedFrames,fadedCount:MO.stats.fadedCount,
+          pullIns:MO.stats.pullIns,tests:MO.stats.occTests,
+          pullFactor:MO.stats.lastPullFactor,blocked:!!occ.blocker},
         frames:MO.stats.camFrames,
         leadFrames:MO.stats.camLeadFrames,resets:MO.stats.camResets,
         lastLead:MO.stats.lastLead,
@@ -40201,18 +40351,29 @@ window.__NRMotion={
       game's object scale, 1 unit = 0.15 m (build comment, line 1866);
       geography between anchors is 0.6 m/unit — see NOTES, one constant
       (M_PER_UNIT) to flip if HQ/owner prefer the other read.
-   5. Edge indicators: DOM chips (icon + distance + direction arrow)
-      clamped to the screen edge for the nearest off-screen places,
-      max 4, projected with the real camera. Pointer-events none,
+   5. Edge indicators: DOM chip (icon + distance + direction arrow)
+      clamped to the screen edge for the objective place when
+      off-screen, projected with the real camera. Pointer-events none,
       z-index 9 (under the HUD's 10). No per-frame JS: 250 ms tick.
+   6. Owner verdict 2026-12-10 — visibility gate: a place label (and
+      its bobbing pin/ring, and unrestyled labels) shows ONLY if it is
+      the current objective (nr20Objective seam, any distance) or the
+      player is within NEAR_M metres, fading across FADE_M. Everything
+      else is hidden. Config constants at the top of the module.
    __NRLabels.off() hides edge chips and stops the tick/wraps' effects
    (re-textured sprites stay — reload is pristine, same contract as
    the grade module's surface tints). ================= */
 try{(function(){
 var M_PER_UNIT=0.15;
+/* Owner verdict 2026-12-10: floating names only for the current
+   objective (any distance) or when nearby. Tune here. */
+var NEAR_M=25;        /* full opacity inside this radius (metres) */
+var FADE_M=10;        /* fade band beyond NEAR_M (metres) */
+var OBJECTIVE_MATCH_UNITS=90; /* label this close to objective = objective place */
 var LS={enabled:true,restyled:0,unknown:0,makeLabelWrapped:false,
        updateMarkersWrapped:false,edgeChips:0,redraws:0,scans:0,
-       errors:0,lastError:null,labels:[]};
+       errors:0,lastError:null,labels:[],shown:0,hidden:0,
+       objective:null,objectiveLabel:null,pinsShown:0,pinsHidden:0};
 function err(e){LS.errors++;LS.lastError=String(e&&e.message||e);}
 function clamp(v,a,b){v=Number(v);return isFinite(v)?Math.max(a,Math.min(b,v)):a;}
 var GOLD='#e8b33a',INK='#f2ead6';
@@ -40362,7 +40523,41 @@ function scan(){
   }catch(e){err(e);}
 }
 
-/* ---------- wraps: future labels + anti-watermark opacity floor ---------- */
+/* ---------- objective detection ----------
+   Clean seam: nr20Objective(ref) (live-stack 12242) returns
+   {x,z,label} for manual waypoint / delivery / side job / race /
+   prologue safe house / story target / active pin, else null.
+   Cached on the 250 ms tick; wrap reads the cache. */
+function refreshObjective(pos){
+  LS.objective=null;LS.objectiveLabel=null;
+  try{
+    if(typeof nr20Objective==='function'&&pos){
+      var o=nr20Objective({x:pos.x,z:pos.z});
+      if(o&&isFinite(o.x)&&isFinite(o.z)){
+        LS.objective={x:o.x,z:o.z};LS.objectiveLabel=o.label||null;
+      }
+    }
+  }catch(e){}
+  if(!LS.objective){
+    try{ /* proxy fallback: live drop pin */
+      if(typeof pinGroup!=='undefined'&&pinGroup&&pinGroup.visible){
+        LS.objective={x:pinGroup.position.x,z:pinGroup.position.z};
+        LS.objectiveLabel='Active waypoint';
+      }
+    }catch(e){}
+  }
+}
+function labelAlpha(dUnits,wx,wz,isPin){
+  if(isPin)return 1;
+  if(LS.objective&&Math.hypot(wx-LS.objective.x,wz-LS.objective.z)
+       <OBJECTIVE_MATCH_UNITS)return 1;
+  var dm=dUnits*M_PER_UNIT;
+  if(dm<=NEAR_M)return 1;
+  if(dm>=NEAR_M+FADE_M)return 0;
+  return 1-(dm-NEAR_M)/FADE_M;
+}
+
+/* ---------- wraps: future labels + visibility gate ---------- */
 try{
   if(typeof makeLabel==='function'){
     var _makeLabel=makeLabel;
@@ -40382,15 +40577,53 @@ try{
       var r=_updateMarkers(fx,fz);
       if(!LS.enabled)return r;
       try{
+        var shown=0,hidden=0;
         LS.labels.forEach(function(rec){
           var lb=rec.sprite;
-          if(!lb||!lb.visible||lb.userData.nr23Hidden)return;
-          var d=Math.hypot(fx-(lb.userData.x||0),fz-(lb.userData.z||0));
-          /* shipped: 0.12 up close, fading to 0 by 980. Mockup plates
-             stay solid in reading range, then hand back to shipped fade. */
-          var floor=d<520?0.96:(d<820?0.96-(d-520)/300*0.55:0);
-          if(lb.material.opacity<floor)lb.material.opacity=floor;
+          if(!lb||lb.userData.nr23Hidden){hidden++;return;}
+          var wx=(lb.userData.x!==undefined)?lb.userData.x:lb.position.x;
+          var wz=(lb.userData.z!==undefined)?lb.userData.z:lb.position.z;
+          var d=Math.hypot(fx-wx,fz-wz);
+          var pinLive=!rec.isPin||
+            (typeof pinGroup!=='undefined'&&pinGroup&&pinGroup.visible);
+          var a=pinLive?labelAlpha(d,wx,wz,rec.isPin):0;
+          rec._alpha=a;
+          if(a<=0.02){lb.visible=false;hidden++;return;}
+          lb.visible=true;shown++;
+          var isObj=rec.isPin||(LS.objective&&
+            Math.hypot(wx-LS.objective.x,wz-LS.objective.z)
+              <OBJECTIVE_MATCH_UNITS);
+          var floor=isObj?0.96:(d<520?0.96:(d<820?0.96-(d-520)/300*0.55:0.41));
+          lb.material.opacity=Math.max(lb.material.opacity,floor)*a;
         });
+        /* unrestyled place labels obey the same rule */
+        try{
+          if(typeof placeLabels!=='undefined'&&placeLabels)
+            placeLabels.forEach(function(lb){
+              if(!lb||lb.userData.__nrLabel||lb.userData.nr23Hidden)return;
+              var d=Math.hypot(fx-(lb.userData.x||0),fz-(lb.userData.z||0));
+              var a=labelAlpha(d,lb.userData.x||0,lb.userData.z||0,false);
+              if(a<=0.02){lb.visible=false;hidden++;}
+              else{lb.visible=true;lb.material.opacity*=a;shown++;}
+            });
+        }catch(e){}
+        /* bobbing pins + ground rings follow their label's rule */
+        var ps=0,ph=0;
+        try{
+          if(typeof markerPins!=='undefined'&&markerPins)
+            markerPins.forEach(function(mp){
+              if(!mp||!mp.mesh)return;
+              var wx=mp.mesh.position.x,wz=mp.mesh.position.z;
+              var d=Math.hypot(fx-wx,fz-wz);
+              var a=labelAlpha(d,wx,wz,false);
+              var vis=a>0.02;
+              mp.mesh.visible=vis;
+              if(mp.ring)mp.ring.visible=vis;
+              if(vis)ps++;else ph++;
+            });
+        }catch(e){}
+        LS.shown=shown;LS.hidden=hidden;
+        LS.pinsShown=ps;LS.pinsHidden=ph;
       }catch(e){err(e);}
       return r;
     };
@@ -40426,6 +40659,7 @@ function tick(){
   try{
     scan();
     var pos=playerPos();if(!pos)return;
+    refreshObjective(pos);
     var playing=false;
     try{playing=!!(typeof S!=='undefined'&&S&&S.playing&&!S.paused);}catch(e){}
     /* distance tags: redraw only on rounded-metre change, in range only */
@@ -40446,7 +40680,10 @@ function tick(){
        typeof THREE!=='undefined'&&typeof viewW==='function'){
       var vw=viewW(),vh=viewH(),v=new THREE.Vector3();
       var cands=LS.labels.filter(function(rec){
-        return rec.sprite&&rec._pinLive&&!rec.sprite.userData.nr23Hidden&&rec._d<1500&&rec._d>60;
+        return rec.sprite&&rec._pinLive&&!rec.sprite.userData.nr23Hidden&&
+          rec._d>60&&(rec.isPin||(LS.objective&&
+            Math.hypot(rec._wx-LS.objective.x,rec._wz-LS.objective.z)
+              <OBJECTIVE_MATCH_UNITS));
       }).sort(function(a,b){return a._d-b._d;});
       for(var i=0;i<cands.length&&shown<edgePool.length;i++){
         var rec=cands[i];
@@ -40479,7 +40716,10 @@ window.__NRLabels={
       makeLabelWrapped:LS.makeLabelWrapped,
       updateMarkersWrapped:LS.updateMarkersWrapped,
       edgeChips:LS.edgeChips,redraws:LS.redraws,scans:LS.scans,
-      metresPerUnit:M_PER_UNIT,
+      metresPerUnit:M_PER_UNIT,nearM:NEAR_M,fadeM:FADE_M,
+      shown:LS.shown,hidden:LS.hidden,
+      pinsShown:LS.pinsShown,pinsHidden:LS.pinsHidden,
+      objective:LS.objectiveLabel,
       labels:LS.labels.map(function(r){
         return {text:r.text,distM:r.distM,banner:r.banner};}),
       errors:LS.errors,lastError:LS.lastError};
@@ -40548,6 +40788,18 @@ window.__NRLabels={
       was actually heading. Search duration scales by tier (T1 7.5s /
       T2 9s shipped / T3 12s) — FLAGGED balance change, see NOTES.md.
 
+   6. DRIVEN MOTION (driving audit 7.7) -- inside the policeNavMove wrap:
+      commanded speed ramps at accel/brake limits instead of the shipped
+      near-instant exponential (L11789) + instant cap drop (L11792); turn
+      rate is speed-scaled by a lateral-acceleration cap, never above the
+      shipped POLICE_AI_CFG.turnRate; and a bounded reverse-recovery backs
+      the unit out when the target is behind it at low speed (shipped stuck
+      recovery only detours forward, L11803). Pace CAPS are the shipped spd
+      argument untouched -- the ramp only delays reaching them -- and the
+      shipped step clamp (d-gap, L11791) still owns standoff, so arrest /
+      standoff gates cannot move. Counters prove it: paceViolations must
+      stay 0 and maxCmdSpd must never exceed maxShippedSpd.
+
    Every wrap is typeof-guarded and error-contained: if a seam is missing or
    throws, the shipped function still runs and the failure is counted in
    window.__NRPolice.state(). Idempotent: a second splice is a no-op. */
@@ -40555,7 +40807,7 @@ window.__NRLabels={
  if(typeof window!=='undefined'&&window.__NRPolice)return;
 
  var NRP={
-  version:'nr-police-1',
+  version:'nr-police-2',
   /* --- tunables (all flagged in NOTES.md; speeds are caps, never boosts) --- */
   tier2Heat:55,            /* matches shipped nr41 backup gate (L11523) */
   tier3Heat:80,
@@ -40571,12 +40823,25 @@ window.__NRLabels={
   bailOfficerRange:140,    /* shipped gate is 85u/stuck (L26363); FLAGGED */
   bailOfficerWindow:2.5,   /* give up the call after this long */
   searchT:[7.5,9,12],      /* SEARCH seconds by tier; 9 = shipped (L11672) FLAGGED */
+  /* --- driven motion (driving audit 7.7; caps are shipped, these only shape approach) --- */
+  accelLimit:150,          /* u/s^2 commanded-speed rise (player cars: 300-450) */
+  brakeLimit:220,          /* u/s^2 commanded-speed fall; shipped traffic cap still brakes instantly inside nav */
+  latAccelCap:500,         /* turn rate <= latAccelCap/speed, floored below, capped at shipped turnRate */
+  turnRateFloor:1.4,       /* rad/s minimum turn authority at top pace */
+  reverseSpeed:55,         /* u/s backward during recovery */
+  reverseMaxT:.85,         /* s per reverse episode */
+  reverseCooldown:4,       /* s between episodes per unit */
+  reverseMinDist:70,       /* never reverse inside catch geometry */
+  reverseHeadingErr:2.4,   /* rad: target effectively behind the nose */
   /* --- live state / counters --- */
   installed:[],missing:[],errors:0,lastError:'',
   aimAdjusts:0,sideSwitches:0,closeTrims:0,interceptExtends:0,
   backupBlends:0,bailEvents:0,officerCalls:0,officerSpawned:0,
   searchRotations:0,searchTimeAdjusts:0,
   actorArrests:0,actorRefusals:0,carArrestsPassed:0,
+  navCalls:0,accelLimited:0,brakeLimited:0,turnLimited:0,fullPaceFrames:0,
+  paceViolations:0,maxCmdSpd:0,maxShippedSpd:0,
+  reverseEpisodes:0,reverseFrames:0,reverseDist:0,reverseBlocked:0,reverseTriggers:0,
   side:1,sideUntil:0,prevFoot:false,pendingOfficerAt:-1,bailAt:-1,
   vx:0,vz:0,spd:0,dirX:0,dirZ:1,turnRate:0,lastSampleT:-1,lastX:0,lastZ:0,lastDirA:null
  };
@@ -40728,22 +40993,129 @@ window.__NRLabels={
   NRP.installed.push('p62PursueAim');
  }else NRP.missing.push('p62PursueAim');
 
- /* ---------- 3) T3 rolling block: backup cut-off blend ---------- */
+ /* ---------- 3) T3 rolling block + 6) driven motion (policeNavMove) ----------
+    One wrap, three jobs, in order: (a) T3 backup target blend, (b) reverse
+    recovery, (c) accel/brake ramp + speed-scaled turn. The shipped nav
+    (via the __P51 corner-braking wrap) still owns: detour substitution,
+    turnScale, traffic cap, standoff gap, step clamp, stuck audit. This
+    layer only shapes the spd argument (never above the shipped value) and,
+    for turn limiting, pre-offsets ai.hdg so the shipped rotation lands
+    exactly on the limited heading. */
+ function nrpWrapAngle(a){while(a>Math.PI)a-=2*Math.PI;while(a<-Math.PI)a+=2*Math.PI;return a;}
  if(typeof policeNavMove==='function'){
   var nrpNavShip=policeNavMove;
   policeNavMove=function(u,dt,tx,tz,spd){
+   var shippedSpd=spd;
    try{
-    if(typeof police2!=='undefined'&&u===police2&&nrpChase()&&police.ai.state==='PURSUE'&&nrpTier()>=3){
-     var ai=police.ai;
-     var bx=tx+(ai.lkp.x-tx)*NRP.backupBlend,bz=tz+(ai.lkp.z-tz)*NRP.backupBlend;
-     /* Keep the shipped anti-sandwich lesson (L26238): never aim the backup
-        so close to the player that nav standoff parks it on his nose. */
-     if(Math.hypot(bx-player.x,bz-player.z)>=NRP.backupMinGap&&
-        !(typeof footBlocked==='function'&&footBlocked(bx,bz))){
-      tx=bx;tz=bz;NRP.backupBlends++;
+    if(u&&u.ai&&Number.isFinite(dt)&&dt>0&&Number.isFinite(tx)&&Number.isFinite(tz)&&Number.isFinite(spd)){
+     NRP.navCalls++;
+     if(spd>NRP.maxShippedSpd)NRP.maxShippedSpd=Math.round(spd);
+     var ai=u.ai,now=nrpNow();
+     /* (a) T3 rolling block: backup cut-off blend */
+     if(typeof police2!=='undefined'&&u===police2&&nrpChase()&&police.ai.state==='PURSUE'&&nrpTier()>=3){
+      var pai=police.ai;
+      var bx=tx+(pai.lkp.x-tx)*NRP.backupBlend,bz=tz+(pai.lkp.z-tz)*NRP.backupBlend;
+      /* Keep the shipped anti-sandwich lesson (L26238): never aim the backup
+         so close to the player that nav standoff parks it on his nose. */
+      if(Math.hypot(bx-player.x,bz-player.z)>=NRP.backupMinGap&&
+         !(typeof footBlocked==='function'&&footBlocked(bx,bz))){
+       tx=bx;tz=bz;NRP.backupBlends++;
+      }
+     }
+     /* Effective target: shipped nav substitutes an active detour (L11780). */
+     var ex=tx,ez=tz,detouring=(ai.detourT>0&&ai.detour);
+     if(detouring){ex=ai.detour.x;ez=ai.detour.z;}
+     var dx=ex-u.x,dz=ez-u.z,dEff=Math.hypot(dx,dz);
+     var want=Math.atan2(dx,dz),df=nrpWrapAngle(want-ai.hdg);
+     var curSpd=Math.max(0,ai.nrSpeed||0);
+     /* (b) Reverse recovery. Shipped stuck recovery only detours forward;
+        a unit that overshoots a corner or ends nose-to-wall with the target
+        behind it arcs at turnScale .18 (L11788) and grinds. Back out
+        briefly instead: bounded, building-slide checked via the shipped
+        nrPoliceStep, never inside catch geometry, never while detouring
+        (the detour is already a recovery), long cooldown. */
+     var revActive=(ai.nrpRevUntil&&now<ai.nrpRevUntil);
+     if(!revActive&&!detouring&&spd>0&&dEff>NRP.reverseMinDist&&curSpd<35&&
+        !(ai.nrpRevCoolUntil&&now<ai.nrpRevCoolUntil)){
+      var behind=Math.abs(df)>NRP.reverseHeadingErr;
+      var blockedAhead=false;
+      if(!behind&&curSpd<20&&Math.abs(df)>1.2&&typeof footBlocked==='function')
+       blockedAhead=footBlocked(u.x+Math.sin(ai.hdg)*20,u.z+Math.cos(ai.hdg)*20);
+      if(behind||blockedAhead){
+       ai.nrpRevUntil=now+NRP.reverseMaxT;ai.nrpRevCoolUntil=now+NRP.reverseCooldown;
+       revActive=true;NRP.reverseEpisodes++;NRP.reverseTriggers++;
+      }
+     }
+     if(revActive){
+      if(dEff<60||Math.abs(df)<1.9){ai.nrpRevUntil=0;revActive=false;}
+      else{
+       var preHdg=ai.hdg;
+       var step=NRP.reverseSpeed*dt;
+       var ox=u.x,oz=u.z;
+       if(typeof nrPoliceStep==='function')
+        nrPoliceStep(u,u.x-Math.sin(preHdg)*step,u.z-Math.cos(preHdg)*step);
+       var moved=Math.hypot(u.x-ox,u.z-oz);
+       NRP.reverseFrames++;NRP.reverseDist+=moved;
+       if(moved<step*.25){NRP.reverseBlocked++;ai.nrpRevUntil=0;}
+       ai.nrpCmd=0;
+       var rr=nrpNavShip(u,dt,tx,tz,0); /* shipped bookkeeping/stuck audit, no forward drive */
+       /* Hold the nose (slight steer toward target) instead of the shipped
+          spin-toward-target while backing out. */
+       ai.hdg=preHdg+Math.max(-1,Math.min(1,df))*.35*dt;
+       if(u.mesh)u.mesh.rotation.y=ai.hdg+Math.PI;
+       ai.nav='reversing out';
+       return rr;
+      }
+     }
+     /* (c1) Accel/brake ramp on commanded speed. Re-init after a nav gap
+        (patrol/officer-out/arrest) from actual pace so pursuit entry does
+        not brake-then-accelerate. cmd is clamped to the shipped spd every
+        frame: the cap is provably unchanged, only the approach is shaped.
+        Emergency braking is preserved: the shipped traffic cap inside nav
+        (nr41TrafficCap) can still cut nrSpeed instantly (L11792). */
+     if(!Number.isFinite(ai.nrpCmd)||!Number.isFinite(ai.nrpLastNavT)||now-ai.nrpLastNavT>.5){
+      var patrolSpd=(u.nr37&&Number.isFinite(u.nr37.speed))?u.nr37.speed:0;
+      ai.nrpCmd=Math.max(0,Math.min(spd,Math.max(curSpd,patrolSpd)));
+     }
+     ai.nrpLastNavT=now;
+     var cmd=ai.nrpCmd,prevCmd=cmd;
+     if(spd>cmd){
+      var up=Math.min(spd,cmd+NRP.accelLimit*dt);
+      if(up<spd)NRP.accelLimited++;
+      cmd=up;
+     }else if(spd<cmd){
+      var down=Math.max(spd,cmd-NRP.brakeLimit*dt);
+      if(down>spd)NRP.brakeLimited++;
+      cmd=down;
+     }
+     if(!Number.isFinite(cmd)){nrpErr('nav','cmd NaN reset to shipped');cmd=shippedSpd;}
+     /* Pace proof: cmd may sit above a freshly lowered cap only while
+        braking down toward it (cmd falling). Rising above the shipped cap
+        is a violation and is clamped; it must stay 0. Since cmd only ever
+        rises toward the current shipped spd and re-init clamps to it,
+        maxCmdSpd can never exceed maxShippedSpd. */
+     if(cmd>shippedSpd&&cmd>prevCmd){NRP.paceViolations++;cmd=shippedSpd;}
+     if(cmd>=shippedSpd-.01)NRP.fullPaceFrames++;
+     if(cmd>NRP.maxCmdSpd)NRP.maxCmdSpd=Math.round(cmd);
+     ai.nrpCmd=cmd;
+     spd=cmd;
+     /* (c2) Speed-scaled turn rate. Shipped: constant turnRate 3.4 rad/s at
+        any pace (L11786) — at 240 u/s that is a 70u radius, i.e. sliding.
+        Cap by lateral acceleration: limit = clamp(latAccelCap/speed,
+        floor, shipped turnRate), so low-speed authority is shipped-exact
+        and only high-pace yaw is tamed. Implemented by pre-offsetting
+        ai.hdg backwards by one shipped rotation step, so the shipped
+        rotation lands exactly on hdg+limit*dt (see NOTES). */
+     var shipTurn=(typeof POLICE_AI_CFG!=='undefined'&&POLICE_AI_CFG&&Number.isFinite(POLICE_AI_CFG.turnRate))?POLICE_AI_CFG.turnRate:3.4;
+     var paceForTurn=Math.max(curSpd,cmd);
+     var limit=Math.max(NRP.turnRateFloor,Math.min(shipTurn,NRP.latAccelCap/Math.max(40,paceForTurn)));
+     if(limit<shipTurn&&dEff>2&&Math.abs(df)>limit*dt){
+      var sign=df>0?1:-1;
+      ai.hdg=(ai.hdg+sign*limit*dt)-sign*shipTurn*dt;
+      NRP.turnLimited++;
      }
     }
-   }catch(e){nrpErr('nav',e);}
+   }catch(e){nrpErr('nav',e);spd=shippedSpd;}
    return nrpNavShip(u,dt,tx,tz,spd);
   };
   NRP.installed.push('policeNavMove');
@@ -40846,8 +41218,18 @@ window.__NRLabels={
       interceptExtends:NRP.interceptExtends,backupBlends:NRP.backupBlends,
       bailEvents:NRP.bailEvents,officerCalls:NRP.officerCalls,officerSpawned:NRP.officerSpawned,
       searchRotations:NRP.searchRotations,searchTimeAdjusts:NRP.searchTimeAdjusts,
-      actorArrests:NRP.actorArrests,actorRefusals:NRP.actorRefusals,carArrestsPassed:NRP.carArrestsPassed
+      actorArrests:NRP.actorArrests,actorRefusals:NRP.actorRefusals,carArrestsPassed:NRP.carArrestsPassed,
+      navCalls:NRP.navCalls,accelLimited:NRP.accelLimited,brakeLimited:NRP.brakeLimited,
+      turnLimited:NRP.turnLimited,fullPaceFrames:NRP.fullPaceFrames,
+      paceViolations:NRP.paceViolations,maxCmdSpd:NRP.maxCmdSpd,maxShippedSpd:NRP.maxShippedSpd,
+      reverseEpisodes:NRP.reverseEpisodes,reverseFrames:NRP.reverseFrames,
+      reverseDist:Math.round(NRP.reverseDist),reverseBlocked:NRP.reverseBlocked
      },
+     motion:{accelLimit:NRP.accelLimit,brakeLimit:NRP.brakeLimit,latAccelCap:NRP.latAccelCap,
+      turnRateFloor:NRP.turnRateFloor,reverseSpeed:NRP.reverseSpeed,
+      cmdSpd:(typeof police!=='undefined'&&police&&police.ai&&Number.isFinite(police.ai.nrpCmd))?Math.round(police.ai.nrpCmd):null,
+      nrSpeed:(typeof police!=='undefined'&&police&&police.ai&&Number.isFinite(police.ai.nrSpeed))?Math.round(police.ai.nrSpeed):null,
+      reversing:(typeof police!=='undefined'&&police&&police.ai&&police.ai.nrpRevUntil)?nrpNow()<police.ai.nrpRevUntil:false},
      side:NRP.side,pendingOfficer:NRP.pendingOfficerAt>=0,
      playerSpd:Math.round(NRP.spd),turnRate:Math.round(NRP.turnRate*100)/100,
      live:live
@@ -41761,80 +42143,2786 @@ window.__NRSound={
 })();
 
 
-/* ===== FIX-PREVIEW SPLICE: fix-ui/ui_module.js ===== */
-/* ================= NR UI — simpler HUD (additive layer, HQ design pass 2026-12-10)
-   Owner ask: "make the ui better and simpler". Built from a live HUD inventory
-   (95 visible elements in-car / 94 on foot). Changes are presentation only:
-   no gameplay state, no handlers replaced, everything reversible by removing
-   this layer.
-     1. TASKS starts collapsed — the panel ships expanded (list + two big gold
-        buttons permanently on screen). The layer clicks the game's own header
-        toggle once when the HUD first appears, so all state stays the game's;
-        the owner taps TASKS to expand it, as designed.
-     2. Weapon chip vs tasks overlap fixed — the chip (nrGtaWeapon) and the
-        tasks panel occupied the same top-right block. The panel moves below
-        the chip: pills row, then weapon, then tasks.
-     3. Status pills slimmer — cash/rep/clock are read-only displays; 44px
-        tall pills become 36px. The three real buttons (menu/settings/camera)
-        keep their full 44px touch size.
-     4. Feed/Alerts slimmed — 44px buttons become 36px, panel slightly
-        transparent so the street reads through it.
-     5. Task list type tightened — 12px lines inside the panel.
-   Deliberately untouched: pedals and foot-action buttons (primary controls),
-   joystick, minimap, heat bar (safety status), HP/speed cluster, the in-world
-   place labels (canvas, not DOM — a different job). ================= */
+/* ===== FIX-PREVIEW SPLICE: fix-saves/saves_module.js ===== */
+/* ============================================================================
+   NORTHERN REIGN — SAVE SAFETY PACK (fix programme, audit qa-tech.md §7
+   items 2,3,4,5,8,9). Prototype for HQ staging/preview integration.
+   NOT live. No dale.* key is renamed; every existing key and the save
+   format are preserved byte-for-byte in shape. One NEW sessionStorage key
+   is added: 'nrSaves.freshConfirm.v1' (the in-session fresh-confirm token).
+
+   SPLICE INSTRUCTIONS (two cut points — see NOTES.md for why):
+     SECTION 0 (early #fresh guard): cut and splice in <head> immediately
+       AFTER the NR65 account script (live-stack-v8 L6–36) and BEFORE the
+       main game script. It must run before the save system's boot wipe
+       (L17650–17655). If it is accidentally left in the main splice it
+       no-ops (it checks window.__SAVE35, which exists by then).
+     SECTION 1 (main module): splice raw inside the main closure
+       immediately BEFORE the gameReady anchor (L41858), after the UI
+       layer. It relies on in-closure scope (S, toast, WEAPONS, CARS,
+       errBox) via typeof guards, and registers its capture listeners
+       before the menu layer (L41861+) and creator (L43235+) scripts run.
+   ============================================================================ */
+
+/* ============================ SECTION 0 ====================================
+   EARLY #fresh GUARD — splice in <head> after NR65, before the main script.
+   A cold-load '#fresh' hash alone must not wipe the save (audit S1.2): the
+   boot wipe at L17652 keys off location.hash, so stripping the hash here —
+   before the save system boots — is the only point where a bare shared /
+   bookmarked link can be neutralised. The in-game confirm flow arms a
+   one-shot sessionStorage token (Section 1); with a fresh token present the
+   hash is left alone and the shipped wipe proceeds exactly as today.
+   ========================================================================== */
+(function () {
+  'use strict';
+  try {
+    if (typeof window === 'undefined' || typeof location === 'undefined') return;
+    if (window.__SAVE35) return; /* spliced too late: save boot already ran */
+    if (location.hash !== '#fresh') return;
+    var nrsvToken = null;
+    try { nrsvToken = sessionStorage.getItem('nrSaves.freshConfirm.v1'); } catch (e) {}
+    var nrsvArmedAt = nrsvToken ? parseInt(nrsvToken, 10) : 0;
+    var nrsvFresh = nrsvArmedAt > 0 && (Date.now() - nrsvArmedAt) < 30 * 60 * 1000;
+    try { sessionStorage.removeItem('nrSaves.freshConfirm.v1'); } catch (e) {}
+    if (nrsvFresh) { window.__NRSavesFreshConfirmed = true; return; }
+    /* Bare link: strip the hash before the save system (and the home
+       picker at L2065) can act on it. The save is untouched; Section 1
+       reads the flag and tells the player what happened. */
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    window.__NRSavesFreshBlocked = true;
+  } catch (e) { /* never break boot for a guard */ }
+})();
+
+/* ============================ SECTION 1 ====================================
+   MAIN MODULE — splice inside the main closure before the gameReady anchor.
+   ========================================================================== */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.__NRSaves && window.__NRSaves.installed) return;
+
+  var NRSV_KEY = 'dale.save.v1';
+  var NRSV_BACKUP = 'dale.save.v1.backup';
+  var NRSV_CHARACTER = 'nr65.character';
+  var NRSV_TOKEN = 'nrSaves.freshConfirm.v1';
+  var NRSV_MAX_IMPORT = 2 * 1024 * 1024;
+
+  var nrsv = {
+    installed: true,
+    freshBlocked: !!window.__NRSavesFreshBlocked,
+    freshConfirmed: !!window.__NRSavesFreshConfirmed,
+    saveErr: null,
+    warnVisible: false,
+    corrupt: false,
+    validSave: false,
+    saveDay: 0,
+    recoveredBackup: false,
+    continueVisible: null,
+    lastExportAt: 0,
+    lastImportAt: 0,
+    npcPatches: 0,
+    npcLastDigest: '',
+    errorsSeen: 0,
+    errorsSuppressed: 0,
+    lastErrorToastAt: 0,
+    lastSaveToastAt: 0
+  };
+
+  function nrsvEl(id) { try { return document.getElementById(id); } catch (e) { return null; } }
+  function nrsvIsObj(o) { return !!o && typeof o === 'object' && !Array.isArray(o); }
+  function nrsvNum(v) { return (typeof v === 'number' && isFinite(v)) ? v : undefined; }
+  function nrsvPlaying() {
+    try { return (typeof S !== 'undefined' && !!S && !!S.playing); } catch (e) { return false; }
+  }
+  function nrsvDev() {
+    try {
+      if (window.NR_DEV) return true;
+      return /[?&]dev=1\b/.test(location.search || '');
+    } catch (e) { return false; }
+  }
+  function nrsvToast(msg) {
+    try { if (typeof toast === 'function') { toast(msg); return true; } } catch (e) {}
+    return false;
+  }
+  function nrsvGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+
+  /* svParse-equivalent (L17470): the game's own validity bar. */
+  function nrsvParse(raw) {
+    try {
+      var p = JSON.parse(raw);
+      return (p && p.version === 1 && nrsvIsObj(p.state) &&
+        typeof p.state.day === 'number' && isFinite(p.state.day) && p.state.day >= 1) ? p : null;
+    } catch (e) { return null; }
+  }
+
+  /* ---- save health snapshot: valid / recovered / corrupt / none ---- */
+  function nrsvHealth() {
+    var rawP = nrsvGet(NRSV_KEY), rawB = nrsvGet(NRSV_BACKUP);
+    var p = rawP ? nrsvParse(rawP) : null;
+    var recovered = false;
+    if (!p && rawB) { p = nrsvParse(rawB); recovered = !!p; }
+    var corrupt = !p && !!(rawP || rawB);
+    nrsv.validSave = !!p;
+    nrsv.recoveredBackup = recovered;
+    nrsv.corrupt = corrupt;
+    nrsv.saveDay = p ? Math.floor(p.state.day) : 0;
+    return {
+      payload: p, corrupt: corrupt, recovered: recovered, hasRaw: !!(rawP || rawB),
+      validSave: !!p, saveDay: p ? Math.floor(p.state.day) : 0
+    };
+  }
+
+  /* ======================================================================
+     1. #fresh requires the in-game confirm (token arming side).
+     The confirm panel's Start Fresh (menu layer L41991–41993) and the
+     creator submit (L43267) both reload with #fresh. Capture listeners
+     registered here run before both (module splices before those scripts),
+     so the token is armed before either reload. Cancelling the creator or
+     the confirm panel disarms it, so an abandoned confirm cannot leave a
+     live token for a later bare link in the same tab.
+     ====================================================================== */
+  function nrsvArmFresh() {
+    try { sessionStorage.setItem(NRSV_TOKEN, String(Date.now())); } catch (e) {}
+  }
+  function nrsvDisarmFresh() {
+    try { sessionStorage.removeItem(NRSV_TOKEN); } catch (e) {}
+  }
+  try {
+    document.addEventListener('click', function (e) {
+      var t = e && e.target;
+      if (!t || !t.id) return;
+      if (t.id === 'confirmFresh') nrsvArmFresh();
+      else if (t.id === 'nr21Back') nrsvDisarmFresh();
+      else if (t.hasAttribute && t.hasAttribute('data-close')) {
+        var panel = t.closest ? t.closest('#confirmPanel') : null;
+        if (panel) nrsvDisarmFresh();
+      }
+    }, true);
+    document.addEventListener('submit', function (e) {
+      if (e && e.target && e.target.id === 'nr21Form') {
+        nrsvArmFresh();
+        /* if the creator rejected the submit (e.g. character save failed)
+           there is no reload — disarm so no live token is left behind */
+        setTimeout(function () {
+          var creator = nrsvEl('nr21Creator');
+          if (creator && !creator.hidden) nrsvDisarmFresh();
+        }, 1500);
+      }
+    }, true);
+    document.addEventListener('keydown', function (e) {
+      if (e && e.key === 'Escape') nrsvDisarmFresh();
+    }, true);
+  } catch (e) {}
+
+  /* ======================================================================
+     2. Surface save failure: toast + persistent menu warning.
+     svSave records failures in SV.err (L17573) but nothing showed them.
+     We watch __SAVE35.status().err and also wrap localStorage.setItem
+     (outermost, chaining the NPC-memory/home interceptors) so a throwing
+     write to a save key flags immediately. The wrapper always rethrows,
+     so svSave's own handling is unchanged.
+     ====================================================================== */
+  var nrsvWarnEl = null, nrsvNoticeEl = null;
+  function nrsvMakeBanner(id, bg) {
+    var menu = nrsvEl('menuScreen');
+    if (!menu) return null;
+    var d = document.createElement('div');
+    d.id = id;
+    d.setAttribute('role', 'alert');
+    d.style.cssText = 'display:none;margin:10px auto 0;max-width:520px;width:92%;' +
+      'background:' + bg + ';color:#fff;border:1px solid rgba(255,255,255,.35);' +
+      'border-radius:10px;padding:10px 12px;font-size:14px;line-height:1.45;text-align:center;';
+    var btns = menu.querySelector ? menu.querySelector('.menuBtns') : null;
+    if (btns && btns.parentNode === menu) menu.insertBefore(d, btns);
+    else menu.appendChild(d);
+    return d;
+  }
+  function nrsvShowWarn(show) {
+    if (!nrsvWarnEl) nrsvWarnEl = nrsvMakeBanner('nrSavesWarn', 'rgba(92,20,20,.92)');
+    if (!nrsvWarnEl) return;
+    if (show) {
+      nrsvWarnEl.textContent = '⚠ Your progress could not be saved on this device ' +
+        '(storage may be full). Export your save from Save Data below to keep a copy.';
+      nrsvWarnEl.style.display = 'block';
+    } else {
+      nrsvWarnEl.style.display = 'none';
+    }
+    nrsv.warnVisible = !!show;
+  }
+  function nrsvNoteSaveError(err) {
+    var first = !nrsv.saveErr;
+    nrsv.saveErr = err ? String(err) : 'save failed';
+    nrsvShowWarn(true);
+    var now = Date.now();
+    if (first && nrsvPlaying() && now - nrsv.lastSaveToastAt > 30000) {
+      nrsv.lastSaveToastAt = now;
+      nrsvToast('⚠ Progress could not be saved — storage may be full. Export your save from the main menu (Save Data).');
+    }
+  }
+  function nrsvNoteSaveOk() {
+    if (nrsv.saveErr) { nrsv.saveErr = null; nrsvShowWarn(false); }
+  }
+  try {
+    var nrsvPrevSetItem = localStorage.setItem;
+    if (typeof nrsvPrevSetItem === 'function' && !nrsvPrevSetItem.__nrSavesWrapped) {
+      var nrsvWrappedSetItem = function (k, v) {
+        try {
+          var r = nrsvPrevSetItem.call(localStorage, k, v);
+          if (k === NRSV_KEY) nrsvNoteSaveOk();
+          return r;
+        } catch (e) {
+          if (k === NRSV_KEY || k === NRSV_BACKUP) nrsvNoteSaveError(e && e.message || e);
+          throw e;
+        }
+      };
+      nrsvWrappedSetItem.__nrSavesWrapped = true;
+      localStorage.setItem = nrsvWrappedSetItem;
+    }
+  } catch (e) {}
+  function nrsvPollSaveErr() {
+    try {
+      var st = (window.__SAVE35 && typeof window.__SAVE35.status === 'function')
+        ? window.__SAVE35.status() : null;
+      if (st && st.err) nrsvNoteSaveError(st.err);
+      else if (st && !st.err) nrsvNoteSaveOk();
+    } catch (e) {}
+  }
+
+  /* ======================================================================
+     3. Save export / import.
+     Export: envelope JSON {app, kind, exportVersion, exportedAt, payload,
+     backup, character} — payload/backup are the exact stored objects, so
+     an import writes back the identical format. Guest vs account is
+     automatic: reads/writes go through localStorage, which NR65 scopes
+     per account when signed in (L12–14).
+     Import validation is stricter than svParse (L17470): version, day
+     range, cash/rep sanity, top-level key allowlist, deep dangerous-key
+     scan, size/depth/count caps. Backup-first: the current primary is
+     copied to the backup key before the imported payload lands, and a
+     failed write attempts to restore the old primary.
+     ====================================================================== */
+  var NRSV_STATE_KEYS = {
+    mapVer: 1, day: 1, cash: 1, rep: 1, pendingHeat: 1, stock: 1, goods: 1,
+    tension: 1, weapon: 1, ownedWeapons: 1, outfit: 1, ownedClothes: 1,
+    tracksuitCW: 1, car: 1, ownedCars: 1, carMods: 1, carDamage: 1,
+    carDamageBy: 1, carRecords: 1, impounded: 1, record: 1, fines: 1,
+    banDays: 1, postTickets: 1, leaderMem: 1, raceRec: 1, snakeHi: 1,
+    ringtone: 1, phoneOn: 1, muted: 1, tokens: 1, seenCams: 1,
+    complaints: 1, dodgyTxt: 1, homeCash: 1, missedTotal: 1, camMode: 1,
+    camVer: 1, ui: 1, sections: 1
+  };
+  function nrsvDeepScan(o, depth, seen) {
+    if (depth > 8) return 'nested too deeply';
+    if (!o || typeof o !== 'object') {
+      if (typeof o === 'string' && o.length > 20000) return 'a text field is too long';
+      return null;
+    }
+    if (seen.indexOf(o) >= 0) return 'circular data';
+    seen.push(o);
+    var keys = Object.keys(o);
+    if (keys.length > 1000) return 'too many fields';
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') {
+        return 'blocked field name: ' + k;
+      }
+      var bad = nrsvDeepScan(o[k], depth + 1, seen);
+      if (bad) return bad;
+    }
+    seen.pop();
+    return null;
+  }
+  function nrsvValidatePayload(p, label, errors, warnings) {
+    if (!nrsvIsObj(p)) { errors.push(label + ' is not a save object.'); return null; }
+    if (p.version !== 1) { errors.push(label + ' has an unsupported version (' + String(p.version) + ').'); return null; }
+    if (p.savedAt !== undefined &&
+        (nrsvNum(p.savedAt) === undefined || p.savedAt < 0 || p.savedAt > Date.now() + 86400000)) {
+      warnings.push(label + ': save date looked wrong and was reset.');
+      p = { version: 1, savedAt: Date.now(), state: p.state };
+    }
+    var st = p.state;
+    if (!nrsvIsObj(st)) { errors.push(label + ' has no game state.'); return null; }
+    var deep = nrsvDeepScan(st, 0, []);
+    if (deep) { errors.push(label + ' rejected: ' + deep + '.'); return null; }
+    /* day / cash / rep sanity — hard rejects */
+    if (nrsvNum(st.day) === undefined || Math.floor(st.day) !== st.day || st.day < 1 || st.day > 36500) {
+      errors.push(label + ' has an impossible day (' + String(st.day) + ').'); return null;
+    }
+    if (st.cash !== undefined && (nrsvNum(st.cash) === undefined || st.cash < -1000000 || st.cash > 1e9)) {
+      errors.push(label + ' has impossible cash (' + String(st.cash) + ').'); return null;
+    }
+    if (st.rep !== undefined && (nrsvNum(st.rep) === undefined || st.rep < -1000 || st.rep > 1e6)) {
+      errors.push(label + ' has impossible Rep (' + String(st.rep) + ').'); return null;
+    }
+    /* secondary numerics: strip impossible values rather than reject */
+    var ranges = {
+      pendingHeat: [0, 1000], fines: [0, 1e7], banDays: [0, 3650],
+      homeCash: [0, 1e9], missedTotal: [0, 1e9], snakeHi: [0, 1e6],
+      camMode: [0, 20], camVer: [0, 99], mapVer: [0, 99]
+    };
+    Object.keys(ranges).forEach(function (k) {
+      if (st[k] === undefined) return;
+      var v = nrsvNum(st[k]);
+      if (v === undefined || v < ranges[k][0] || v > ranges[k][1]) {
+        delete st[k];
+        warnings.push(label + ': dropped impossible ' + k + '.');
+      }
+    });
+    if (st.carDamage !== undefined) {
+      var cd = nrsvNum(st.carDamage);
+      if (cd === undefined) { delete st.carDamage; warnings.push(label + ': dropped car damage.'); }
+      else st.carDamage = Math.max(0, Math.min(100, cd));
+    }
+    /* top-level key allowlist: unknown keys stripped, never imported */
+    Object.keys(st).forEach(function (k) {
+      if (!NRSV_STATE_KEYS[k]) {
+        delete st[k];
+        warnings.push(label + ': removed unknown field "' + k + '".');
+      }
+    });
+    /* owned weapons/cars: boolean values, keys checked against the game's
+       own tables when in scope (typeof-guarded), else a strict name shape */
+    [['ownedWeapons', (typeof WEAPONS !== 'undefined') ? WEAPONS : null],
+     ['ownedCars', (typeof CARS !== 'undefined') ? CARS : null]].forEach(function (pair) {
+      var field = pair[0], table = pair[1];
+      if (st[field] === undefined) return;
+      if (!nrsvIsObj(st[field])) { delete st[field]; warnings.push(label + ': dropped ' + field + '.'); return; }
+      Object.keys(st[field]).forEach(function (k) {
+        var known = table ? !!table[k] : /^[A-Za-z0-9_-]{1,64}$/.test(k);
+        if (!known || typeof st[field][k] !== 'boolean') {
+          delete st[field][k];
+          warnings.push(label + ': removed unknown entry "' + k + '" from ' + field + '.');
+        }
+      });
+    });
+    ['weapon', 'car', 'ringtone', 'tracksuitCW'].forEach(function (k) {
+      if (st[k] !== undefined && (typeof st[k] !== 'string' || st[k].length > 64)) {
+        delete st[k];
+        warnings.push(label + ': dropped invalid ' + k + '.');
+      }
+    });
+    ['postTickets', 'seenCams'].forEach(function (k) {
+      if (st[k] !== undefined && (!Array.isArray(st[k]) || st[k].length > 10000)) {
+        delete st[k];
+        warnings.push(label + ': dropped oversized ' + k + '.');
+      }
+    });
+    if (st.sections !== undefined) {
+      if (!nrsvIsObj(st.sections) || Object.keys(st.sections).length > 32) {
+        delete st.sections;
+        warnings.push(label + ': dropped malformed sections.');
+      } else {
+        Object.keys(st.sections).forEach(function (k) {
+          var sec = st.sections[k];
+          if (!nrsvIsObj(sec) || nrsvNum(sec.version) === undefined ||
+              sec.version < 1 || sec.version > 99 || !('data' in sec)) {
+            delete st.sections[k];
+            warnings.push(label + ': dropped malformed section "' + k + '".');
+          }
+        });
+      }
+    }
+    if (st.ui !== undefined && (!nrsvIsObj(st.ui) || Object.keys(st.ui).length > 200)) {
+      delete st.ui;
+      warnings.push(label + ': dropped malformed UI prefs.');
+    }
+    return p;
+  }
+  function nrsvValidateImport(text) {
+    var errors = [], warnings = [];
+    if (typeof text !== 'string' || !text.trim()) {
+      return { ok: false, errors: ['Nothing to import — paste a save or choose a file.'], warnings: warnings };
+    }
+    if (text.length > NRSV_MAX_IMPORT) {
+      return { ok: false, errors: ['That file is too large to be a Northern Reign save.'], warnings: warnings };
+    }
+    var root;
+    try { root = JSON.parse(text); } catch (e) {
+      return { ok: false, errors: ['That is not valid save data (could not be read).'], warnings: warnings };
+    }
+    var payload = null, backup = null, character = null;
+    if (nrsvIsObj(root) && root.kind === 'northern-reign-save') {
+      if (root.exportVersion !== 1) errors.push('Unsupported export version (' + String(root.exportVersion) + ').');
+      payload = nrsvValidatePayload(root.payload, 'Save', errors, warnings);
+      if (root.backup != null) backup = nrsvValidatePayload(root.backup, 'Backup save', errors, warnings);
+      if (root.character != null) {
+        var c = root.character;
+        if (nrsvIsObj(c) && typeof c.name === 'string' && c.name.length >= 1 && c.name.length <= 24 &&
+            !/[\x00-\x1f\x7f<>]/.test(c.name) &&
+            ['male', 'maleB', 'female', 'bulky'].indexOf(c.body) >= 0 &&
+            !nrsvDeepScan(c, 0, [])) {
+          character = c;
+        } else {
+          warnings.push('Character in the file was invalid and will not be imported.');
+        }
+      }
+    } else {
+      /* accept a raw stored payload pasted directly */
+      payload = nrsvValidatePayload(root, 'Save', errors, warnings);
+    }
+    if (errors.length || !payload) {
+      return { ok: false, errors: errors.length ? errors : ['No valid save found in that data.'], warnings: warnings };
+    }
+    return {
+      ok: true, errors: [], warnings: warnings,
+      payload: payload, backup: backup, character: character,
+      summary: {
+        day: payload.state.day,
+        cash: nrsvNum(payload.state.cash),
+        rep: nrsvNum(payload.state.rep),
+        savedAt: nrsvNum(payload.savedAt) || 0,
+        hasBackup: !!backup, hasCharacter: !!character
+      }
+    };
+  }
+  function nrsvExportText() {
+    var health = nrsvHealth();
+    if (!health.payload) return null;
+    var rawB = nrsvGet(NRSV_BACKUP);
+    var backup = rawB ? nrsvParse(rawB) : null;
+    var character = null;
+    try {
+      var rawC = nrsvGet(NRSV_CHARACTER);
+      if (rawC) { var parsedC = JSON.parse(rawC); if (nrsvIsObj(parsedC)) character = parsedC; }
+    } catch (e) {}
+    var signedIn = false;
+    try { signedIn = !!(window.NR65 && window.NR65.session && window.NR65.session()); } catch (e) {}
+    return JSON.stringify({
+      app: 'Northern Reign', kind: 'northern-reign-save', exportVersion: 1,
+      exportedAt: new Date().toISOString(),
+      account: signedIn ? 'signed-in' : 'guest',
+      note: 'Story save + backup + character. Street Circuit career/records are not included.',
+      payload: health.payload, backup: backup, character: character
+    }, null, 2);
+  }
+  function nrsvApplyImport(validated) {
+    /* Backup-first: current primary becomes the backup before anything
+       lands; on any write failure, try to put the old primary back. */
+    var oldPrimary = nrsvGet(NRSV_KEY);
+    var oldBackup = nrsvGet(NRSV_BACKUP);
+    var oldCharacter = nrsvGet(NRSV_CHARACTER);
+    try {
+      if (oldPrimary && nrsvParse(oldPrimary)) {
+        localStorage.setItem(NRSV_BACKUP, oldPrimary);
+      } else if (validated.backup) {
+        localStorage.setItem(NRSV_BACKUP, JSON.stringify(validated.backup));
+      }
+      localStorage.setItem(NRSV_KEY, JSON.stringify(validated.payload));
+      if (validated.character) {
+        localStorage.setItem(NRSV_CHARACTER, JSON.stringify(validated.character));
+      }
+    } catch (e) {
+      try {
+        if (oldPrimary != null) localStorage.setItem(NRSV_KEY, oldPrimary);
+        else localStorage.removeItem(NRSV_KEY);
+        if (oldBackup != null) localStorage.setItem(NRSV_BACKUP, oldBackup);
+        else localStorage.removeItem(NRSV_BACKUP);
+        if (oldCharacter != null) localStorage.setItem(NRSV_CHARACTER, oldCharacter);
+      } catch (e2) {}
+      nrsvNoteSaveError(e && e.message || e);
+      return { ok: false, error: 'Import failed while writing (storage may be full). Your previous save was restored.' };
+    }
+    nrsv.lastImportAt = Date.now();
+    nrsvHealth();
+    return { ok: true };
+  }
+
+  /* ---- Save Data panel + menu button ---- */
+  var nrsvPanel = null, nrsvPendingImport = null;
+  function nrsvPanelMsg(msg, isError) {
+    var m = nrsvEl('nrSavesMsg');
+    if (m) { m.textContent = msg; m.style.color = isError ? '#ff9a9a' : ''; }
+  }
+  function nrsvRefreshPanel() {
+    var health = nrsvHealth();
+    var line = nrsvEl('nrSavesCurrent');
+    if (line) {
+      line.textContent = health.payload
+        ? 'Current save: Day ' + health.payload.state.day +
+          (health.recovered ? ' (recovered from backup)' : '') +
+          (nrsv.saveErr ? ' — ⚠ last save failed' : '')
+        : (health.corrupt
+            ? 'Current save: unreadable — export is unavailable, but you can import a backup or start a new game.'
+            : 'Current save: none yet — start a story first.');
+    }
+    var exp = nrsvEl('nrSavesExport'), copy = nrsvEl('nrSavesCopy');
+    if (exp) exp.disabled = !health.payload;
+    if (copy) copy.disabled = !health.payload;
+  }
+  function nrsvOpenPanel() {
+    if (!nrsvPanel) return;
+    var panels = document.querySelectorAll('.menuPanel');
+    for (var i = 0; i < panels.length; i++) panels[i].classList.remove('on');
+    nrsvPendingImport = null;
+    var apply = nrsvEl('nrSavesApply');
+    if (apply) apply.style.display = 'none';
+    nrsvPanelMsg('');
+    nrsvRefreshPanel();
+    nrsvPanel.classList.add('on');
+  }
+  function nrsvDownload(text, filename) {
+    try {
+      var blob = new Blob([text], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () {
+        try { URL.revokeObjectURL(url); a.remove(); } catch (e) {}
+      }, 4000);
+      return true;
+    } catch (e) { return false; }
+  }
+  function nrsvBuildUI() {
+    var menu = nrsvEl('menuScreen');
+    if (!menu) return;
+    /* menu button after Settings */
+    var settingsBtn = nrsvEl('mbSettings');
+    if (settingsBtn && settingsBtn.parentNode && !nrsvEl('mbSaveData')) {
+      var b = document.createElement('button');
+      b.className = 'mBtn'; b.id = 'mbSaveData'; b.type = 'button';
+      b.innerHTML = '<span class="ic">🗄</span><span><span class="tt">Save Data</span>' +
+        '<span class="ss">Export / import your save</span></span>';
+      settingsBtn.parentNode.insertBefore(b, settingsBtn.nextSibling);
+      b.addEventListener('click', nrsvOpenPanel);
+    }
+    /* panel, sibling of the other menu panels (inside #root: rotates) */
+    var stats = nrsvEl('statsPanel');
+    var host = (stats && stats.parentNode) || nrsvEl('root') || document.body;
+    nrsvPanel = document.createElement('div');
+    nrsvPanel.className = 'menuPanel';
+    nrsvPanel.id = 'nrSavesPanel';
+    nrsvPanel.innerHTML =
+      '<div class="card">' +
+      '<h2>Save Data</h2>' +
+      '<p class="small" id="nrSavesCurrent">Current save: …</p>' +
+      '<p class="small">Export keeps a copy of your story save, its backup and your character ' +
+      'as a file you control — the safety net if this device clears site data. ' +
+      'Import replaces the current save; your current save is kept as the backup first.</p>' +
+      '<button class="btn gold" id="nrSavesExport" type="button">Export Save File</button>' +
+      '<button class="btn ghost" id="nrSavesCopy" type="button">Copy Save Text</button>' +
+      '<div class="rowline" style="margin-top:14px;"><span>Import a save</span></div>' +
+      '<input type="file" id="nrSavesFile" accept=".json,application/json,text/plain" ' +
+      'style="width:100%;margin:6px 0;font-size:14px;">' +
+      '<textarea id="nrSavesPaste" rows="4" placeholder="…or paste exported save text here" ' +
+      'style="width:100%;box-sizing:border-box;font-size:16px;border-radius:8px;padding:8px;"></textarea>' +
+      '<button class="btn ghost" id="nrSavesCheck" type="button">Check Import</button>' +
+      '<button class="btn red" id="nrSavesApply" type="button" style="display:none;">Replace My Save</button>' +
+      '<p class="small" id="nrSavesMsg" role="status"></p>' +
+      '<button class="btn gold" data-close type="button">Back</button>' +
+      '</div>';
+    host.appendChild(nrsvPanel);
+    /* own Back handler as belt-and-braces (menu layer also binds [data-close]
+       at its boot, L41969 — both simply remove 'on', so double-binding is safe) */
+    var nrsvBack = nrsvPanel.querySelector('[data-close]');
+    if (nrsvBack) nrsvBack.addEventListener('click', function () {
+      nrsvPanel.classList.remove('on');
+    });
+
+    nrsvEl('nrSavesExport').addEventListener('click', function () {
+      var text = nrsvExportText();
+      if (!text) { nrsvPanelMsg('No readable save to export yet.', true); return; }
+      var day = nrsvHealth().payload.state.day;
+      if (nrsvDownload(text, 'northern-reign-save-day' + day + '.json')) {
+        nrsv.lastExportAt = Date.now();
+        nrsvPanelMsg('Save exported (Day ' + day + '). Keep the file somewhere safe.');
+      } else {
+        var ta = nrsvEl('nrSavesPaste');
+        if (ta) { ta.value = text; ta.select(); }
+        nrsvPanelMsg('Download was blocked — your save text is in the box below; copy it somewhere safe.', true);
+      }
+    });
+    nrsvEl('nrSavesCopy').addEventListener('click', function () {
+      var text = nrsvExportText();
+      if (!text) { nrsvPanelMsg('No readable save to copy yet.', true); return; }
+      var ta = nrsvEl('nrSavesPaste');
+      function fallback() {
+        if (ta) { ta.value = text; ta.focus(); ta.select(); }
+        nrsvPanelMsg('Save text is in the box below — copy it somewhere safe.');
+      }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            nrsv.lastExportAt = Date.now();
+            nrsvPanelMsg('Save text copied. Paste it somewhere safe.');
+          }, fallback);
+        } else fallback();
+      } catch (e) { fallback(); }
+    });
+    function nrsvStageImport(text) {
+      var v = nrsvValidateImport(text);
+      var apply = nrsvEl('nrSavesApply');
+      if (!v.ok) {
+        nrsvPendingImport = null;
+        if (apply) apply.style.display = 'none';
+        nrsvPanelMsg(v.errors.join(' '), true);
+        return;
+      }
+      nrsvPendingImport = v;
+      var s = v.summary;
+      var when = s.savedAt ? new Date(s.savedAt).toLocaleString() : 'unknown date';
+      nrsvPanelMsg('Ready to import: Day ' + s.day +
+        (s.cash !== undefined ? ', £' + s.cash : '') +
+        (s.rep !== undefined ? ', Rep ' + s.rep : '') +
+        ', saved ' + when +
+        (s.hasCharacter ? ', with character' : '') + '.' +
+        (v.warnings.length ? ' Notes: ' + v.warnings.join(' ') : '') +
+        ' Your current save becomes the backup.');
+      if (apply) apply.style.display = '';
+    }
+    nrsvEl('nrSavesCheck').addEventListener('click', function () {
+      var ta = nrsvEl('nrSavesPaste');
+      nrsvStageImport(ta ? ta.value : '');
+    });
+    nrsvEl('nrSavesFile').addEventListener('change', function () {
+      var f = this.files && this.files[0];
+      if (!f) return;
+      if (f.size > NRSV_MAX_IMPORT) {
+        nrsvPanelMsg('That file is too large to be a Northern Reign save.', true);
+        return;
+      }
+      var reader = new FileReader();
+      reader.onload = function () { nrsvStageImport(String(reader.result || '')); };
+      reader.onerror = function () { nrsvPanelMsg('That file could not be read.', true); };
+      reader.readAsText(f);
+    });
+    nrsvEl('nrSavesApply').addEventListener('click', function () {
+      if (!nrsvPendingImport) return;
+      var r = nrsvApplyImport(nrsvPendingImport);
+      nrsvPendingImport = null;
+      this.style.display = 'none';
+      if (!r.ok) { nrsvPanelMsg(r.error, true); nrsvRefreshPanel(); return; }
+      nrsvPanelMsg('Save imported. Reloading so the game picks it up…');
+      setTimeout(function () { try { location.reload(); } catch (e) {} }, 600);
+    });
+  }
+
+  /* ======================================================================
+     4. Corrupt-save route + Continue single owner.
+     hasRun() in the creator (L43258) treats any raw payload as a run, so a
+     corrupt save bypasses the creator. Our capture listeners register
+     before the creator's, so on Play/New with a corrupt save we route to
+     the New Game confirm (which leads into the creator, L43263) with a
+     plain-English notice, instead of the default-Adam trap.
+     Continue visibility/label: the menu layer (L41976) and the save
+     layer's 600 ms interval (L17688) fight over it. This module is the
+     single owner of the final state: a MutationObserver corrects any
+     write that disagrees, and a slow reconcile covers label/day drift.
+     ====================================================================== */
+  function nrsvShowNotice(html) {
+    if (!nrsvNoticeEl) nrsvNoticeEl = nrsvMakeBanner('nrSavesNotice', 'rgba(90,64,10,.94)');
+    if (!nrsvNoticeEl) return;
+    nrsvNoticeEl.innerHTML = html;
+    nrsvNoticeEl.style.display = 'block';
+  }
+  function nrsvCorruptRoute(e) {
+    if (nrsvPlaying()) return;
+    var health = nrsvHealth();
+    if (!health.corrupt) return;
+    if (e) { e.preventDefault(); e.stopImmediatePropagation(); }
+    nrsvShowNotice('Your saved game could not be read, so it cannot be continued. ' +
+      'Import a backup from <b>Save Data</b>, or start a new game below — ' +
+      'nothing else on this device is affected.');
+    var panels = document.querySelectorAll('.menuPanel');
+    for (var i = 0; i < panels.length; i++) panels[i].classList.remove('on');
+    var cp = nrsvEl('confirmPanel');
+    if (cp) {
+      var note = cp.querySelector('p');
+      if (note) note.textContent = 'Your saved game could not be read. Starting a new game ' +
+        'replaces it. You will create a character first. Nothing is reset until you choose Start story.';
+      cp.classList.add('on');
+    }
+  }
+  try {
+    ['mbPlay', 'mbNew'].forEach(function (id) {
+      var btn = nrsvEl(id);
+      if (btn) btn.addEventListener('click', nrsvCorruptRoute, true);
+    });
+  } catch (e) {}
+
+  var nrsvContinueApplying = false;
+  function nrsvOwnContinue() {
+    if (nrsvContinueApplying) return;
+    var btn = nrsvEl('mbContinue');
+    if (!btn) return;
+    var health = nrsvHealth();
+    var playing = nrsvPlaying();
+    var wantVisible = playing || health.validSave;
+    var day = playing
+      ? ((typeof S !== 'undefined' && S && S.day) ? Math.floor(S.day) : health.saveDay)
+      : health.saveDay;
+    var wantLabel = (health.recovered && !playing ? 'Recovered save — Day ' : 'Resume — Day ') + day;
+    nrsvContinueApplying = true;
+    try {
+      if (btn.hidden === wantVisible) btn.hidden = !wantVisible;
+      var sub = nrsvEl('mbContinueSub');
+      if (sub && wantVisible && sub.textContent !== wantLabel) sub.textContent = wantLabel;
+    } catch (e) {}
+    nrsvContinueApplying = false;
+    nrsv.continueVisible = wantVisible;
+  }
+  try {
+    var nrsvContBtn = nrsvEl('mbContinue');
+    if (nrsvContBtn && typeof MutationObserver === 'function') {
+      var nrsvObs = new MutationObserver(function () { nrsvOwnContinue(); });
+      nrsvObs.observe(nrsvContBtn, { attributes: true, attributeFilter: ['hidden'] });
+      var nrsvSub = nrsvEl('mbContinueSub');
+      if (nrsvSub) nrsvObs.observe(nrsvSub, { childList: true, characterData: true, subtree: true });
+    }
+  } catch (e) {}
+
+  /* ======================================================================
+     5. NPC-memory changes reach disk.
+     svSave's identical-check (L17568) compares the collected state, but
+     the npcMemory section is injected afterwards by interceptor
+     (L19614–19632), so memory-only changes compare "identical" and are
+     skipped. Fix: every 45 s while playing (and on hide), digest the live
+     section via __NM39.serialize() (L19949); if it differs from the stored
+     section, patch just that section into the stored payload. Format and
+     keys unchanged; progression fields are not touched. With no stored
+     payload yet, a normal saveNow() creates the full save instead.
+     ====================================================================== */
+  function nrsvNpcDigest(data) {
+    try { return JSON.stringify(data); } catch (e) { return ''; }
+  }
+  function nrsvPatchNpcMemory() {
+    try {
+      if (!window.__NM39 || typeof window.__NM39.serialize !== 'function') return false;
+      var live = window.__NM39.serialize();
+      var liveDigest = nrsvNpcDigest(live);
+      if (!liveDigest || liveDigest === nrsv.npcLastDigest) return false;
+      var raw = nrsvGet(NRSV_KEY);
+      var payload = raw ? nrsvParse(raw) : null;
+      if (!payload) {
+        if (nrsvPlaying() && window.__SAVE35 && typeof window.__SAVE35.saveNow === 'function') {
+          if (window.__SAVE35.saveNow()) { nrsv.npcLastDigest = liveDigest; return true; }
+        }
+        return false;
+      }
+      var stored = (payload.state.sections && payload.state.sections.npcMemory)
+        ? payload.state.sections.npcMemory.data : null;
+      if (nrsvNpcDigest(stored) === liveDigest) { nrsv.npcLastDigest = liveDigest; return false; }
+      if (!nrsvIsObj(payload.state.sections)) payload.state.sections = {};
+      payload.state.sections.npcMemory = { version: 1, data: live };
+      payload.savedAt = Date.now();
+      localStorage.setItem(NRSV_KEY, JSON.stringify(payload));
+      nrsv.npcLastDigest = liveDigest;
+      nrsv.npcPatches++;
+      return true;
+    } catch (e) {
+      nrsvNoteSaveError(e && e.message || e);
+      return false;
+    }
+  }
+  try {
+    setInterval(function () { if (nrsvPlaying()) nrsvPatchNpcMemory(); }, 45000);
+    window.addEventListener('pagehide', function () { nrsvPatchNpcMemory(); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) nrsvPatchNpcMemory();
+    });
+  } catch (e) {}
+
+  /* ======================================================================
+     6. Player-proof error box.
+     Shipped handlers (L1665–1666) print raw error text to #errBox. Replace
+     them: players get one friendly, throttled toast; raw text only under
+     ?dev=1 (window.NR_DEV, L4). Direct errBox writes elsewhere (e.g.
+     L5002) are caught by an observer and converted the same way. Errors
+     before this module installs (boot) are out of reach — see NOTES.md.
+     ====================================================================== */
+  function nrsvHandleError(rawText) {
+    nrsv.errorsSeen++;
+    try { if (typeof console !== 'undefined' && console.error) console.error('[Northern Reign]', rawText); } catch (e) {}
+    if (nrsvDev()) {
+      var box = nrsvEl('errBox');
+      if (box) {
+        box.style.display = 'block';
+        box.textContent = /^[A-Za-z]*Error: /.test(rawText) ? rawText : 'Error: ' + rawText;
+      }
+      return;
+    }
+    var box2 = nrsvEl('errBox');
+    if (box2 && box2.style.display !== 'none') box2.style.display = 'none';
+    var now = Date.now();
+    if (now - nrsv.lastErrorToastAt < 10000) { nrsv.errorsSuppressed++; return; }
+    nrsv.lastErrorToastAt = now;
+    if (!nrsvToast('Something glitched — your progress is safe. If it keeps happening, export your save from the main menu (Save Data).')) {
+      nrsvShowNotice('Something glitched — your progress is safe. If it keeps happening, export your save from <b>Save Data</b>.');
+    }
+  }
+  function nrsvFmtErr(e) {
+    try {
+      if (typeof window.__daleFmtErr === 'function') return window.__daleFmtErr(e);
+    } catch (err) {}
+    return (e && e.message) ? String(e.message) : String(e);
+  }
+  try {
+    window.onerror = function (m, s, l, c, err) {
+      nrsvHandleError(nrsvFmtErr((err && typeof err === 'object') ? err : m));
+      return true; /* handled: no raw browser error surface */
+    };
+    window.addEventListener('unhandledrejection', function (e) {
+      nrsvHandleError(nrsvFmtErr(e && e.reason));
+    }, true);
+    var nrsvErrBox = nrsvEl('errBox');
+    if (nrsvErrBox && typeof MutationObserver === 'function') {
+      var nrsvErrObs = new MutationObserver(function () {
+        if (!nrsvDev() && nrsvErrBox.style.display === 'block' && nrsvErrBox.textContent) {
+          var text = nrsvErrBox.textContent;
+          nrsvErrBox.style.display = 'none';
+          nrsvHandleError(text);
+        }
+      });
+      nrsvErrObs.observe(nrsvErrBox, { attributes: true, attributeFilter: ['style'], childList: true, characterData: true, subtree: true });
+      /* an error that landed before this module installed */
+      if (!nrsvDev() && nrsvErrBox.style.display === 'block' && nrsvErrBox.textContent) {
+        var early = nrsvErrBox.textContent;
+        nrsvErrBox.style.display = 'none';
+        nrsvHandleError(early);
+      }
+    }
+  } catch (e) {}
+
+  /* ---- boot notices + reconcile loop ---- */
+  try {
+    nrsvBuildUI();
+    var bootHealth = nrsvHealth();
+    if (nrsv.freshBlocked) {
+      nrsvShowNotice('That link tried to start a fresh game, so it was ignored — ' +
+        'your saved game is untouched. Use <b>New Game</b> if you really want to start over.');
+    } else if (bootHealth.corrupt) {
+      nrsvShowNotice('Your saved game could not be read, so it cannot be continued. ' +
+        'Import a backup from <b>Save Data</b>, or start a new game — ' +
+        'nothing else on this device is affected.');
+    }
+    nrsvPollSaveErr();
+    nrsvOwnContinue();
+    setInterval(function () {
+      nrsvPollSaveErr();
+      nrsvOwnContinue();
+    }, 1000);
+  } catch (e) {}
+
+  window.__NRSaves = {
+    installed: true,
+    version: 'save-safety-1',
+    state: function () {
+      var health = nrsvHealth();
+      return {
+        installed: true,
+        freshBlocked: nrsv.freshBlocked,
+        freshConfirmed: nrsv.freshConfirmed,
+        saveErr: nrsv.saveErr,
+        warnVisible: nrsv.warnVisible,
+        corrupt: health.corrupt,
+        validSave: health.validSave || nrsv.validSave,
+        recoveredBackup: health.recovered,
+        saveDay: health.saveDay || nrsv.saveDay,
+        continueVisible: nrsv.continueVisible,
+        lastExportAt: nrsv.lastExportAt,
+        lastImportAt: nrsv.lastImportAt,
+        npcPatches: nrsv.npcPatches,
+        errorsSeen: nrsv.errorsSeen,
+        errorsSuppressed: nrsv.errorsSuppressed,
+        dev: nrsvDev()
+      };
+    },
+    exportText: nrsvExportText,
+    validateImport: nrsvValidateImport,
+    importText: function (text) {
+      var v = nrsvValidateImport(text);
+      if (!v.ok) return v;
+      var r = nrsvApplyImport(v);
+      return r.ok ? { ok: true, summary: v.summary, warnings: v.warnings } : r;
+    },
+    openPanel: nrsvOpenPanel,
+    patchNpcMemory: nrsvPatchNpcMemory
+  };
+})();
+
+
+/* ===== FIX-PREVIEW SPLICE: fix-economy/economy_module.js ===== */
+/* ================= ECONOMY COMPLETION (fix-economy, audit §7 items 1,2,3,6) =================
+   Splice: raw JS inside the main closure, immediately before the gameReady anchor
+   (after every shipped layer, so all wraps are outermost). Everything typeof-guarded;
+   any failure leaves the shipped game untouched. Save impact: ONE additive field,
+   S.ui.economy {v:1,...counters} — old saves default it on first use, nothing else
+   in the save shape changes. Free morning top-up (startDay) is NOT touched: it stays
+   as the broke-player safety net, so no save can soft-lock.
+   1. Supplier: STOCK phone view becomes the restock menu (buy prices under Line
+      prices, above Fareed's fence sell prices so no arbitrage loop).
+   2. Crew cuts: payoutWithCut wired into drop + side-job completion; loyalty +1
+      per mate per paid job; day-sheet crew line becomes true.
+   3. Objective line: mission/chapter/race precedence matches the map objective;
+      JOURNAL phone view mirrors chapters + discovery tasks, claimable in-phone.
+   4. Chapter reward parity: Rep option scales with the cash option (future claims).
+   Debug: window.__NREconomy.state() / .prices / .off() (off stops wraps' effects
+   from the next call; reload is pristine, same contract as other layers). */
+try{(function(){
+var EC={enabled:true,errors:0,error:null,wraps:{}};
+function ecErr(e){EC.errors++;EC.error=String(e&&e.message||e);}
+function has(name){try{return eval('typeof '+name)!=='undefined';}catch(e){return false;}}
+/* buy prices: Line base (PROD L8713-8716) crack22 heroin28 cigs6 alcohol14 vapes9;
+   fence sell (L8883) cigs3 alcohol8 vapes4. Buy sits between: margin on a Line drop
+   (payout already carries the x1.25, L8836), loss if fenced straight back. */
+var BUY={crack:12,heroin:16,cigs:4,alcohol:9,vapes:5};
+var ORDER=['crack','heroin','cigs','alcohol','vapes'];
+function ecState(){
+  if(typeof S==='undefined'||!S)return null;
+  S.ui=S.ui||{};
+  var e=S.ui.economy;
+  if(!e||typeof e!=='object'||e.v!==1){
+    e={v:1,restocks:0,unitsBought:0,spent:0,cutsPaid:0,cutTotal:0,
+       callsSeen:0,callsFilled:0,callsUnfillable:0,earlySwaps:0,chapterRepClaims:0};
+    S.ui.economy=e;
+  }
+  return e;
+}
+function save(){try{if(window.__SAVE35&&typeof window.__SAVE35.saveNow==='function')window.__SAVE35.saveNow();}catch(e){}}
+function say(m){try{if(typeof toast==='function')toast(m);}catch(e){}}
+function hud(){try{if(typeof updateHUD==='function')updateHUD();}catch(e){}}
+
+/* ---------- 1. supplier ---------- */
+function buy(p,n){
+  if(!EC.enabled||typeof S==='undefined'||!S||!S.playing)return false;
+  try{
+    var price=BUY[p];if(!price||!(n>0))return false;
+    if(typeof bootSpace==='function'&&bootSpace()<n){say('Boot full — no room for '+n+'x '+PROD[p].label);return false;}
+    var cost=price*n;
+    if(S.cash<cost){say('Need £'+cost+' for '+n+'x '+PROD[p].label+' — you have £'+S.cash);return false;}
+    S.cash-=cost;
+    if(typeof addStock==='function')addStock(p,n);
+    else if(p==='crack'||p==='heroin')S.stock[p]+=n; else S.goods[p]+=n;
+    var e=ecState();if(e){e.restocks++;e.unitsBought+=n;e.spent+=cost;}
+    try{if(typeof sfx==='function')sfx('good');}catch(x){}
+    say('Restocked '+n+'x '+PROD[p].label+' for £'+cost+' — cash £'+S.cash);
+    hud();save();
+    if(typeof renderPhone==='function'&&typeof phoneOpen!=='undefined'&&phoneOpen)renderPhone();
+    return true;
+  }catch(err){ecErr(err);return false;}
+}
+function stockView(m){
+  var e=ecState();
+  var boot=(typeof totalUnits==='function'&&typeof carSpec==='function')?(totalUnits()+'/'+carSpec().boot):'?';
+  var html='<span style="font-size:12px;">STOCK (boot '+boot+') · cash £'+S.cash+' · Rep '+S.rep+'\nRESTOCK — tap to buy (Line pays more):</span>\n';
+  ORDER.forEach(function(p){
+    var have=(typeof getStock==='function')?getStock(p):0;
+    html+='<span class="mi" data-ec-buy="'+p+'" data-ec-n="1">&gt; '+PROD[p].label+' x'+have+' — buy 1 · £'+BUY[p]+'</span>'
+         +'<span class="mi" data-ec-buy="'+p+'" data-ec-n="5" style="font-size:12px;">&nbsp;&nbsp;&nbsp;buy 5 · £'+(BUY[p]*5)+'</span>';
+  });
+  html+='<span style="font-size:11px;">Morning top-up still refills Crack/Heroin free. Fareed fences goods back at a loss — no free money.</span>';
+  m.innerHTML=html;
+  m.querySelectorAll('[data-ec-buy]').forEach(function(el){
+    el.onclick=function(){buy(el.getAttribute('data-ec-buy'),parseInt(el.getAttribute('data-ec-n'),10)||1);};
+  });
+  if(typeof document!=='undefined'){var sl=document.getElementById('softL');if(sl)sl.textContent='BUY';}
+}
+
+/* early calls: first 6 calls of the save (and any Day-1 call) are weighted to
+   stock the player actually holds, extending the shipped pre-first-sale swap
+   (which only covers S.drops===0, and drops resets daily). Counters record
+   fillable vs unfillable for every call so HQ can verify the fix landed. */
+if(has('makeCall')){
+  var ecOrigMakeCall=makeCall;
+  makeCall=function(){
+    var r=ecOrigMakeCall.apply(this,arguments);
+    try{
+      if(EC.enabled&&typeof ringing!=='undefined'&&ringing&&typeof S!=='undefined'&&S){
+        var e=ecState();
+        var early=e&&(e.callsSeen<6||S.day<=1);
+        if(early&&typeof getStock==='function'&&getStock(ringing.product)<ringing.qty){
+          var best=null;
+          ORDER.forEach(function(p){if(getStock(p)>0&&(!best||getStock(p)>getStock(best)))best=p;});
+          if(best){
+            var oq=ringing.qty,op=ringing.product;
+            var nq=Math.max(1,Math.min(getStock(best),best==='crack'||best==='heroin'?3:4));
+            ringing.payout=Math.max(5,Math.round(ringing.payout*(PROD[best].price*nq)/(PROD[op].price*oq)/5)*5);
+            ringing.product=best;ringing.qty=nq;
+            if(ringing.extra&&getStock(ringing.extra.product)<ringing.extra.qty){
+              ringing.payout=Math.max(5,ringing.payout-ringing.extra.pay);ringing.extra=null;
+            }
+            if(e)e.earlySwaps++;
+            var mt=document.getElementById('miniText');
+            if(mt)mt.innerHTML='CALLIN…<br>'+ringing.caller+'<br>wants '+nq+'x '+PROD[best].label.toUpperCase();
+          }
+        }
+        if(e){
+          e.callsSeen++;
+          if(typeof getStock==='function'&&getStock(ringing.product)>=ringing.qty)e.callsFilled++;
+          else e.callsUnfillable++;
+        }
+      }
+    }catch(err){ecErr(err);}
+    return r;
+  };
+  EC.wraps.makeCall=true;
+}
+
+/* ---------- 2. crew cuts ---------- */
+function applyCut(gross,label){
+  /* returns net; deducts the cut from cash+earned (earned = take-home, so the
+     day sheet cash/earned lines agree), pays loyalty, records counters.
+     payoutWithCut itself updates mateState cutToday/rodeToday (L9381-9384),
+     which is what makes the day-sheet crew line (L10204) true. */
+  if(!EC.enabled||!(gross>0)||typeof payoutWithCut!=='function')return gross;
+  try{
+    var net=payoutWithCut(gross);
+    var cut=gross-net;
+    if(cut>0){
+      S.cash-=cut;S.earned-=cut;
+      var names=[];
+      if(typeof crew!=='undefined'&&typeof mateState!=='undefined'){
+        crew.forEach(function(c){
+          if(c.withYou){
+            var st=mateState[c.def.id];
+            if(st)st.loyalty=Math.min(100,(st.loyalty||0)+1);
+            names.push(c.def.name);
+          }
+        });
+      }
+      var e=ecState();if(e){e.cutsPaid++;e.cutTotal+=cut;}
+      say('Crew cut −£'+cut+(names.length?' ('+names.join(', ')+')':'')+' — they eat too. Loyalty up.');
+      hud();
+    }
+    return net;
+  }catch(err){ecErr(err);return gross;}
+}
+if(has('completeJob')){
+  var ecOrigCompleteJob=completeJob;
+  completeJob=function(){
+    var before=(typeof S!=='undefined'&&S)?{cash:S.cash,drops:S.drops}:null;
+    var r=ecOrigCompleteJob.apply(this,arguments);
+    try{
+      if(before&&S.drops>before.drops)applyCut(S.cash-before.cash,'drop');
+    }catch(err){ecErr(err);}
+    return r;
+  };
+  EC.wraps.completeJob=true;
+}
+if(has('jobDone')){
+  var ecOrigJobDone=jobDone;
+  jobDone=function(text,pay){
+    var before=(typeof S!=='undefined'&&S)?{cash:S.cash,side:S.sideDone,jobs:(S.jobsToday||[]).length}:null;
+    var r=ecOrigJobDone.apply(this,arguments);
+    try{
+      /* mission completions settle inside the mission wrap and never reach the
+         shipped jobDone, so sideDone only moves for real side jobs */
+      if(before&&S.sideDone>before.side){
+        var gross=S.cash-before.cash;
+        var net=applyCut(gross,'side');
+        if(net<gross&&S.jobsToday&&S.jobsToday.length>before.jobs){
+          S.jobsToday[S.jobsToday.length-1]+=' (crew cut £'+(gross-net)+')';
+        }
+      }
+    }catch(err){ecErr(err);}
+    return r;
+  };
+  EC.wraps.jobDone=true;
+}
+if(has('jobDoneDebt')){
+  var ecOrigJobDoneDebt=jobDoneDebt;
+  jobDoneDebt=function(){
+    var before=(typeof S!=='undefined'&&S)?{cash:S.cash,side:S.sideDone}:null;
+    var r=ecOrigJobDoneDebt.apply(this,arguments);
+    try{if(before&&S.sideDone>before.side)applyCut(S.cash-before.cash,'debt');}
+    catch(err){ecErr(err);}
+    return r;
+  };
+  EC.wraps.jobDoneDebt=true;
+}
+
+/* ---------- 4. chapter reward parity (numbers only, future claims) ---------- */
+function repParity(pay){return Math.max(4,Math.min(12,Math.round((pay||0)/60)));}
+if(has('nr19StoryComplete')){
+  var ecOrigStoryComplete=nr19StoryComplete;
+  nr19StoryComplete=function(st,choice,cash,rep){
+    var tx=ecOrigStoryComplete.apply(this,arguments);
+    try{
+      if(tx&&choice==='rep'&&EC.enabled&&typeof NR19_CHAPTERS!=='undefined'){
+        var ch=NR19_CHAPTERS[st.history.length];
+        if(ch)tx.rep=rep+repParity(ch.pay); /* shipped grant was +2 (L37473) */
+        var e=ecState();if(e)e.chapterRepClaims++;
+      }
+    }catch(err){ecErr(err);}
+    return tx;
+  };
+  EC.wraps.nr19StoryComplete=true;
+}
+/* relax the pause-only gate so chapters can start/claim from the phone journal;
+   pause panel keeps working (same functions, wider gate). Custody still blocks. */
+function ecCanAct(){
+  return !!(typeof S!=='undefined'&&S&&S.playing&&
+    (typeof custody==='undefined'||!custody)&&
+    (typeof arrestSeq==='undefined'||!arrestSeq));
+}
+if(has('nr19StoryBegin')&&has('nr19StoryStart')&&has('nr19StoryState')){
+  nr19StoryBegin=function(){
+    if(!ecCanAct())return;
+    try{
+      var st=nr19StoryStart(nr19StoryState());if(!st)return;
+      nr19StoryWrite(st);
+      if(typeof nr19StoryPaint==='function')nr19StoryPaint();
+      var ch=NR19_CHAPTERS[st.history.length];
+      if(typeof nr30ChapterCard==='function')nr30ChapterCard(ch,st.history.length+1);
+      say('CHAPTER '+(st.history.length+1)+' · '+(ch?ch.title:''));
+    }catch(err){ecErr(err);}
+  };
+  EC.wraps.nr19StoryBegin=true;
+}
+if(has('nr19StoryFinish')&&has('nr19StoryComplete')&&has('nr19StoryState')){
+  nr19StoryFinish=function(choice){
+    if(!ecCanAct())return;
+    try{
+      var st=nr19StoryState(),ch=NR19_CHAPTERS[st.history.length];
+      var tx=nr19StoryComplete(st,choice,S.cash,S.rep);if(!tx)return;
+      S.cash=tx.cash;S.rep=tx.rep;nr19StoryWrite(tx.state);
+      if(typeof nr19StoryPaint==='function')nr19StoryPaint();
+      say('CHAPTER COMPLETE · '+(choice==='cash'?'Payment received':'Reputation +'+(ch?repParity(ch.pay):2)));
+      hud();save();
+    }catch(err){ecErr(err);}
+  };
+  EC.wraps.nr19StoryFinish=true;
+}
+if(has('nr17ClaimLive')&&has('nr17Claim')&&has('nr17State')){
+  nr17ClaimLive=function(id){
+    if(!ecCanAct())return false;
+    try{
+      var tx=nr17Claim(nr17State(),id,S.cash);if(!tx)return false;
+      S.ui=S.ui||{};S.ui.nr17Discovery=tx.state;S.cash=tx.cash;
+      if(typeof nr18Save==='function')nr18Save(); else save();
+      if(typeof nr18Paint==='function')nr18Paint();
+      say('Task reward claimed — cash £'+S.cash);hud();
+      return true;
+    }catch(err){ecErr(err);return false;}
+  };
+  EC.wraps.nr17ClaimLive=true;
+}
+
+/* ---------- 3. journal phone view + objective precedence ---------- */
+function journalView(m){
+  var html='<span style="font-size:12px;">JOURNAL</span>\n';
+  try{
+    if(typeof nr19StoryState==='function'&&typeof NR19_CHAPTERS!=='undefined'){
+      var st=nr19StoryState(),ch=NR19_CHAPTERS[st.history.length];
+      if(!ch){
+        html+='<span class="mi">A New Beginning — campaign complete ('+st.history.length+'/'+NR19_CHAPTERS.length+')</span>';
+      }else if(st.ready){
+        html+='<span class="mi">CHAPTER '+(st.history.length+1)+' READY: '+ch.title+'</span>'
+             +'<span class="mi" data-ec-ch="cash">&gt; Take £'+ch.pay+'</span>'
+             +'<span class="mi" data-ec-ch="rep">&gt; Take Rep +'+repParity(ch.pay)+' (trust)</span>';
+      }else if(st.active){
+        var goal=ch.goal;
+        if(ch.steps&&ch.steps[st.step])goal=(st.step+1)+'/'+ch.steps.length+' · '+ch.steps[st.step].label;
+        html+='<span class="mi">CHAPTER '+(st.history.length+1)+'/'+NR19_CHAPTERS.length+': '+ch.title+'\n'+goal+'</span>';
+      }else{
+        html+='<span class="mi" data-ec-ch="begin">&gt; Start chapter '+(st.history.length+1)+': '+ch.title+'\n'+ch.goal+'</span>';
+      }
+    }
+  }catch(err){ecErr(err);}
+  try{
+    var mi=window.__MI94&&window.__MI94.state?window.__MI94.state():null;
+    if(mi){
+      if(mi.job)html+='<span class="mi">THE FIRM: mission active ('+(mi.job.kind||'objective')+')</span>';
+      else if(mi.offer)html+='<span class="mi">THE FIRM: '+mi.offer.name+' · £'+mi.offer.pay+' — see JOBS / Kuzzo</span>';
+      else if(mi.done)html+='<span class="mi">THE FIRM: complete — Spotland drops +10%</span>';
+    }
+  }catch(err){ecErr(err);}
+  try{
+    if(typeof nr17State==='function'&&typeof NR17_TASKS!=='undefined'){
+      var ds=nr17State();
+      NR17_TASKS.forEach(function(t){
+        var n=Math.min(ds[t.field].length,t.count),done=ds.claimed.indexOf(t.id)>=0;
+        if(done)html+='<span class="mi" style="font-size:12px;">'+t.title+' · claimed</span>';
+        else if(n>=t.count)html+='<span class="mi" data-ec-task="'+t.id+'">&gt; '+t.title+' · '+n+'/'+t.count+' — claim £'+t.reward+'</span>';
+        else html+='<span class="mi" style="font-size:12px;">'+t.title+' · '+n+'/'+t.count+' · £'+t.reward+'</span>';
+      });
+    }
+  }catch(err){ecErr(err);}
+  m.innerHTML=html;
+  m.querySelectorAll('[data-ec-ch]').forEach(function(el){
+    el.onclick=function(){
+      var k=el.getAttribute('data-ec-ch');
+      if(k==='begin'&&typeof nr19StoryBegin==='function')nr19StoryBegin();
+      else if((k==='cash'||k==='rep')&&typeof nr19StoryFinish==='function')nr19StoryFinish(k);
+      if(typeof renderPhone==='function')renderPhone();
+    };
+  });
+  m.querySelectorAll('[data-ec-task]').forEach(function(el){
+    el.onclick=function(){
+      if(typeof nr17ClaimLive==='function')nr17ClaimLive(el.getAttribute('data-ec-task'));
+      if(typeof renderPhone==='function')renderPhone();
+    };
+  });
+  var sl=document.getElementById('softL');if(sl)sl.textContent='SELECT';
+}
+if(has('MENU')&&Array.isArray(MENU)&&MENU.indexOf('JOURNAL')<0)MENU.push('JOURNAL');
+if(has('renderPhone')){
+  var ecOrigRenderPhone=renderPhone;
+  renderPhone=function(){
+    var r=ecOrigRenderPhone.apply(this,arguments);
+    try{
+      if(EC.enabled&&typeof S!=='undefined'&&S&&S.playing&&typeof phoneView!=='undefined'){
+        var m=document.getElementById('bigMain');
+        if(m&&phoneView==='stock')stockView(m);
+        else if(m&&phoneView==='journal')journalView(m);
+      }
+    }catch(err){ecErr(err);}
+    return r;
+  };
+  EC.wraps.renderPhone=true;
+}
+/* objective precedence mirrors nr20Objective (map): drop > side job > race >
+   prologue > chapter > waypoint. Mission active already overrides via the
+   mission layer's own wrap; this adds race + chapter + mission-offer below it. */
+if(has('updateObjective')){
+  var ecOrigUpdateObjective=updateObjective;
+  updateObjective=function(){
+    var r=ecOrigUpdateObjective.apply(this,arguments);
+    try{
+      if(!EC.enabled||typeof S==='undefined'||!S||!S.playing)return r;
+      var o=document.getElementById('objLine');if(!o)return r;
+      var busy=(typeof job!=='undefined'&&job)||(typeof sideJob!=='undefined'&&sideJob)||
+               (typeof ringing!=='undefined'&&ringing);
+      if(busy)return r;
+      var mi=window.__MI94&&window.__MI94.state?window.__MI94.state():null;
+      if(mi&&mi.job)return r; /* mission wrap already wrote the line */
+      var racing=(typeof race!=='undefined'&&race)||
+                 (window.__CR64&&window.__CR64.active&&window.__CR64.active());
+      if(racing){o.innerHTML='🏁 <b>RACE:</b> follow the pin — first to the checkpoint';return r;}
+      var stage=(typeof nr216Stage==='function')?nr216Stage():null;
+      if(stage==='home'||stage==='phone')return r; /* prologue line stands */
+      if(typeof nr19StoryState==='function'&&typeof NR19_CHAPTERS!=='undefined'){
+        var st=nr19StoryState(),ch=NR19_CHAPTERS[st.history.length];
+        if(ch&&st.ready){o.innerHTML='📖 <b>CHAPTER READY:</b> '+ch.title+' — claim in phone JOURNAL';return r;}
+        if(ch&&st.active){
+          var goal=ch.goal;
+          if(ch.steps&&ch.steps[st.step])goal=ch.steps[st.step].label;
+          o.innerHTML='📖 <b>CHAPTER '+(st.history.length+1)+':</b> '+goal;return r;
+        }
+      }
+      if(mi&&mi.offer&&!mi.done){
+        o.innerHTML='🎯 <b>THE FIRM:</b> '+mi.offer.name+' · £'+mi.offer.pay+' — phone JOBS';return r;
+      }
+    }catch(err){ecErr(err);}
+    return r;
+  };
+  EC.wraps.updateObjective=true;
+}
+
+window.__NREconomy={
+  version:'1.0',
+  prices:BUY,
+  repParity:repParity,
+  buy:buy,
+  off:function(){EC.enabled=false;return EC.enabled;},
+  state:function(){
+    var e=(typeof S!=='undefined'&&S&&S.ui)?S.ui.economy:null;
+    return {enabled:EC.enabled,errors:EC.errors,error:EC.error,wraps:EC.wraps,
+      restocks:e?e.restocks:0,unitsBought:e?e.unitsBought:0,spent:e?e.spent:0,
+      cutsPaid:e?e.cutsPaid:0,cutTotal:e?e.cutTotal:0,
+      callsSeen:e?e.callsSeen:0,callsFilled:e?e.callsFilled:0,
+      callsUnfillable:e?e.callsUnfillable:0,earlySwaps:e?e.earlySwaps:0,
+      chapterRepClaims:e?e.chapterRepClaims:0};
+  }
+};
+})();
+}catch(e){try{window.__NREconomy={version:'1.0',state:function(){return{enabled:false,error:String(e&&e.message||e)};}};}catch(x){}}
+
+
+/* ===== FIX-PREVIEW SPLICE: fix-perf/perf_module.js ===== */
+/* ================= NR PERF — label texture churn + audio warm (additive layer,
+   in-IIFE splice; prototype from the fix-perf lane, NOT in the live build).
+   Splice point: inside the main closure, immediately before
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+   i.e. AFTER the labels layer (gfx-grade/labels_module.js) and the entry
+   hardening layer, whose seams this composes with. Audit §7 items 2, 3, 8.
+   Item 1 (grade compositor look) is deliberately NOT touched here.
+
+   1. LABELS. The labels layer redraws a 640x160 canvas and re-uploads its
+      texture every 250 ms tick for every label within 1,100 u whose rounded
+      metre value changed. This module does not replace that layer; it
+      governs it through the one field the layer itself reads, rec.distM:
+        - distance is quantised to 10 m buckets: while the exact metre value
+          stays in the bucket already on the plate, rec.distM is held at the
+          exact value the labels tick will compute, so its redraw check
+          (m !== rec.distM) does not fire;
+        - when a bucket does change, at most 2 labels (nearest first) are
+          allowed to redraw per 300 ms window; the rest stay suppressed
+          until a later window;
+        - each label's displayed texture is swapped once to a 512x128
+          canvas with mipmaps off (the labels layer's 640x160 canvas stays
+          as its drawing surface; after an allowed redraw this module
+          copies it down scaled and flags the small texture). rec.tex is
+          repointed at the small texture so the layer's own needsUpdate
+          uploads the small canvas, never the 640 one. The old texture is
+          disposed at takeover.
+      The plate therefore shows the exact distance at its last redraw and
+      updates in ~10 m steps, nearest labels first. Edge chips (DOM) are
+      untouched and still show the labels layer's exact value.
+   2. AUDIO WARM. Implements the window.__RS43.warm() handle the entry
+      hardening layer already polls for on foot, and narrows NR84 warm-up
+      from "decode all 38 sounds" to a driving subset, warmed while on
+      foot / idle so entry does not stack cold decodes. Everything else
+      still decodes on demand through the shipped urgent path.
+      NOTE: RS43's buffers live in its own IIFE closure; a module outside
+      it cannot populate them. If HQ adds the one-line native warm inside
+      RS43 (see NOTES.md), this module detects and uses it. Until then the
+      fallback decodes the same payload into a module cache — that warms
+      the MP3 decoder and proves the payload, but RS43 still decodes its
+      own copy at first drive (async, gated 1.2 s by hardening).
+   3. No save keys, no physics, no geometry, no look changes beyond the
+      label distance step. Every seam is typeof-guarded; a missing name
+      leaves that piece inert and state() says so. ================= */
+try{(function(){
+var VERSION='1.0';
+var ST={enabled:true,errors:0,lastError:null,
+  labelsTaken:0,labelRedrawsAllowed:0,labelRedrawsAvoided:0,labelCopies:0,
+  labelPolls:0,warmMode:'none',rsWarmCalls:0,rsWarmDone:false,
+  nr84SubsetWarmed:false,nr84Wrap:false,warmTicks:0};
+function err(e){ST.errors++;ST.lastError=String(e&&e.message||e);}
+
+/* ---------- 1. labels ---------- */
+var BUCKET_M=10;          /* distance quantisation step, metres */
+var MAX_REDRAW=2;         /* allowed label redraws per window, nearest first */
+var WINDOW_MS=300;
+var M_PER_UNIT=0.15;      /* mirrors labels layer constant */
+var RANGE_U=1100;         /* mirrors labels layer range */
+var SMALL_W=512,SMALL_H=128;
+var windowStart=0,windowUsed=0;
+
+function labelRecs(){
+  var out=[];
+  try{
+    if(typeof placeLabels!=='undefined'&&placeLabels)
+      for(var i=0;i<placeLabels.length;i++){
+        var lb=placeLabels[i];
+        if(lb&&lb.userData&&lb.userData.__nrLabel)out.push(lb.userData.__nrLabel);
+      }
+  }catch(e){err(e);}
+  try{
+    if(typeof pinLabel!=='undefined'&&pinLabel&&pinLabel.userData&&
+       pinLabel.userData.__nrLabel)out.push(pinLabel.userData.__nrLabel);
+  }catch(e){err(e);}
+  return out;
+}
+function takeOver(rec){
+  if(rec._nrPerf||!rec.sprite||!rec.canvas||typeof THREE==='undefined')return;
+  try{
+    var c=document.createElement('canvas');c.width=SMALL_W;c.height=SMALL_H;
+    var g=c.getContext('2d');g.drawImage(rec.canvas,0,0,SMALL_W,SMALL_H);
+    var tex=new THREE.CanvasTexture(c);
+    tex.generateMipmaps=false;
+    tex.minFilter=THREE.LinearFilter;tex.magFilter=THREE.LinearFilter;
+    if('encoding' in tex&&THREE.sRGBEncoding!==undefined)tex.encoding=THREE.sRGBEncoding;
+    var old=rec.tex;
+    rec.sprite.material.map=tex;rec.sprite.material.needsUpdate=true;
+    rec.tex=tex;
+    if(old&&old!==tex&&old.dispose)old.dispose();
+    rec._nrPerf={canvas:c,tex:tex,
+      bucket:(rec.distM===null||rec.distM===undefined)?null:Math.round(rec.distM/BUCKET_M),
+      shown:(rec.distM===undefined?null:rec.distM),
+      pending:false,lastSuppressed:null};
+    ST.labelsTaken++;
+  }catch(e){err(e);}
+}
+function copyDown(rec){
+  var p=rec._nrPerf;if(!p)return;
+  try{
+    var g=p.canvas.getContext('2d');
+    g.clearRect(0,0,SMALL_W,SMALL_H);
+    g.drawImage(rec.canvas,0,0,SMALL_W,SMALL_H);
+    p.tex.needsUpdate=true;ST.labelCopies++;
+  }catch(e){err(e);}
+}
+function labelTick(){
+  if(!ST.enabled)return;
+  try{
+    ST.labelPolls++;
+    var recs=labelRecs();
+    recs.forEach(takeOver);
+    /* mirror the labels layer's own inputs so m matches its computation */
+    var pos=null,playing=false;
+    try{
+      if(typeof player!=='undefined'&&player&&isFinite(player.x)&&isFinite(player.z))
+        pos={x:player.x,z:player.z};
+    }catch(e){}
+    try{playing=!!(typeof S!=='undefined'&&S&&S.playing&&!S.paused);}catch(e){}
+    if(!pos)return;
+    var now=performance.now();
+    if(now-windowStart>=WINDOW_MS){windowStart=now;windowUsed=0;}
+    var cands=[];
+    recs.forEach(function(rec){
+      var p=rec._nrPerf,lb=rec.sprite;if(!p||!lb)return;
+      var wx=(lb.userData.x!==undefined)?lb.userData.x:lb.position.x;
+      var wz=(lb.userData.z!==undefined)?lb.userData.z:lb.position.z;
+      var d=Math.hypot(pos.x-wx,pos.z-wz);
+      var pinLive=!rec.isPin;
+      try{pinLive=!rec.isPin||(typeof pinGroup!=='undefined'&&pinGroup&&pinGroup.visible);}catch(e){}
+      var m=(playing&&pinLive&&d<RANGE_U)?Math.round(d*M_PER_UNIT):null;
+      if(p.pending){
+        /* labels layer has redrawn (distM moved off the sentinel): copy */
+        if(rec.distM!==p.sentinel){
+          p.pending=false;p.shown=rec.distM;
+          p.bucket=(rec.distM===null)?null:Math.round(rec.distM/BUCKET_M);
+          copyDown(rec);
+          /* fall through: spoof this same poll, or the labels tick
+             immediately redraws for the next metre step */
+        }else return; /* labels layer has not redrawn yet */
+      }
+      if(m===null){
+        if(rec.distM!==null){ /* pill must come off: allow once */
+          p.pending=true;p.sentinel=-987654;rec.distM=p.sentinel;
+          ST.labelRedrawsAllowed++;
+        }
+        return;
+      }
+      var bucket=Math.round(m/BUCKET_M);
+      if(bucket===p.bucket){
+        if(m!==p.shown&&m!==p.lastSuppressed){
+          p.lastSuppressed=m;ST.labelRedrawsAvoided++;
+        }
+        rec.distM=m; /* hold: labels tick sees no change, no redraw */
+      }else{
+        cands.push({rec:rec,p:p,d:d,m:m,bucket:bucket});
+        rec.distM=m; /* suppress until granted a redraw slot below */
+      }
+    });
+    cands.sort(function(a,b){return a.d-b.d;});
+    for(var i=0;i<cands.length&&windowUsed<MAX_REDRAW;i++){
+      var c=cands[i];
+      c.p.pending=true;c.p.sentinel=-987654;c.p.lastSuppressed=null;
+      c.rec.distM=c.p.sentinel; /* labels tick redraws with exact m */
+      windowUsed++;ST.labelRedrawsAllowed++;
+    }
+  }catch(e){err(e);}
+}
+var labelTimer=setInterval(labelTick,100);
+
+/* ---------- 2. audio warm ---------- */
+var NR84_SUBSET=['engine_idle_loop','engine_cruise_loop','engine_high_rev_loop',
+  'ignition','gear_shift','door_latch','door_shut','two_tone_loop',
+  'distant_ring_road_loop','rain_on_pavement_loop','horn','handbrake_skid'];
+var origPackWarm=null;
+try{
+  if(typeof nrPackWarm==='function'&&typeof nrPackQueue==='function'&&
+     typeof nrPackPump==='function'&&typeof nrPackSync==='function'){
+    origPackWarm=nrPackWarm;
+    nrPackWarm=function(){
+      try{
+        if(typeof nr62On==='function'&&!nr62On())return;
+        var a=nrPackSync();
+        NR84_SUBSET.forEach(function(k){nrPackQueue(a,k,false);});
+        nrPackPump(a,a.decode);
+        ST.nr84SubsetWarmed=true;
+      }catch(e){err(e);}
+    };
+    ST.nr84Wrap=(nrPackWarm!==origPackWarm);
+  }
+}catch(e){err(e);}
+
+var rsCache={ctx:null,bufs:{},decoding:false};
+function rsFallbackWarm(){
+  try{
+    if(typeof AC==='undefined'||!AC||AC.state!=='running')return false;
+    if(rsCache.ctx===AC&&(ST.rsWarmDone||rsCache.decoding))return true;
+    if(typeof RS43_SND_B64==='undefined'||!RS43_SND_B64)return false;
+    rsCache.ctx=AC;rsCache.decoding=true;ST.rsWarmDone=false;
+    var left=2;
+    ['idle','load'].forEach(function(k){
+      var bin=atob(RS43_SND_B64[k]),u=new Uint8Array(bin.length);
+      for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+      AC.decodeAudioData(u.buffer,function(b){
+        rsCache.bufs[k]=b;if(--left===0){rsCache.decoding=false;ST.rsWarmDone=true;}
+      },function(e){rsCache.decoding=false;err(e);});
+    });
+    return true;
+  }catch(e){err(e);return false;}
+}
+function installRsWarm(){
+  try{
+    var rs=window.__RS43;if(!rs)return false;
+    if(typeof rs.warm==='function'){
+      if(!rs.warm.__nrPerf){ST.warmMode='native';}
+      return true;
+    }
+    rs.warm=function(){ST.rsWarmCalls++;return rsFallbackWarm();};
+    rs.warm.__nrPerf=true;ST.warmMode='fallback-decode';
+    return true;
+  }catch(e){err(e);return false;}
+}
+installRsWarm();
+
+var warmedCtx=null;
+function warmTick(){
+  if(!ST.enabled)return;
+  try{
+    ST.warmTicks++;
+    installRsWarm(); /* RS43 may register after us on some splices */
+    var onFoot=false,playing=false;
+    try{onFoot=!!(typeof footMode!=='undefined'&&footMode);}catch(e){}
+    try{playing=!!(typeof S!=='undefined'&&S&&S.playing&&!S.paused&&!S.muted);}catch(e){}
+    if(!playing||!onFoot)return; /* warm on foot/idle only, never at entry */
+    if(typeof AC==='undefined'||!AC||AC.state!=='running')return;
+    if(warmedCtx===AC&&ST.rsWarmDone)return;
+    warmedCtx=AC;
+    if(window.__RS43&&typeof window.__RS43.warm==='function')
+      window.__RS43.warm();
+    if(typeof nrPackWarm==='function')nrPackWarm(); /* subset via wrap above */
+  }catch(e){err(e);}
+}
+var warmTimer=setInterval(warmTick,1000);
+
+window.__NRPerf={
+  version:VERSION,
+  state:function(){
+    return {version:VERSION,enabled:ST.enabled,
+      labelsTaken:ST.labelsTaken,
+      labelRedrawsAllowed:ST.labelRedrawsAllowed,
+      labelRedrawsAvoided:ST.labelRedrawsAvoided,
+      labelCopies:ST.labelCopies,labelPolls:ST.labelPolls,
+      bucketM:BUCKET_M,maxRedrawPerWindow:MAX_REDRAW,
+      warmMode:ST.warmMode,rsWarmCalls:ST.rsWarmCalls,
+      rsWarmDone:ST.rsWarmDone,nr84Wrap:ST.nr84Wrap,
+      nr84Subset:NR84_SUBSET.slice(),
+      nr84SubsetWarmed:ST.nr84SubsetWarmed,
+      errors:ST.errors,lastError:ST.lastError};
+  },
+  off:function(){
+    ST.enabled=false;
+    clearInterval(labelTimer);clearInterval(warmTimer);
+    /* nrPackWarm wrap stays: restoring it would queue all 38 decodes.
+       Label textures stay small; reload is pristine. */
+    return 'perf off (label textures + NR84 subset wrap remain; reload for pristine)';
+  },
+  on:function(){
+    if(ST.enabled)return 'perf already on';
+    ST.enabled=true;
+    labelTimer=setInterval(labelTick,100);
+    warmTimer=setInterval(warmTick,1000);
+    return 'perf on';
+  }
+};
+})();}catch(e){console.error('NR perf module failed',e);}
+
+
+/* ===== FIX-PREVIEW SPLICE: fix-driving/driving_module.js ===== */
+/* ============================================================================
+   NR DRIVING FIX — brake dwell + OBB building collision + single steer
+   dead zone (driving audit 2026-12-10, §7 items 2, 3, 5; owner approved
+   the full fix programme, delegated fixes — dev copy only, HQ integrates
+   into staging/preview, live only on his later word, phone verdict gates
+   feel).
+
+   SPLICE: raw JS inside the main closure, immediately before the
+   `if(window.__daleBoot)window.__daleBoot.gameReady();` anchor
+   (live-stack-v8 L41858), i.e. after the motion (L39846) and NPC
+   (L41013) layers so this wrap sits OUTSIDE theirs. Everything is
+   typeof-guarded; a missing seam disables that fix and is reported in
+   __NRDriving.state().installed, never throws into boot.
+
+   SEAMS (no shipped line edited):
+   - rollWheels wrap (player call L11041, after physics + mesh sync):
+     the one per-driving-frame seam where player.x/z/vx/vz can still be
+     corrected before render and before the next physics frame reads
+     them. Call-original-first, compose order = outermost.
+   - pf89DriveList wrap (L20463): while OBB is on and the player is
+     driving in free roam, the shipped point+margin building loop
+     (L10949-10990) is fed an empty candidate list, and this module
+     resolves buildings itself at the rollWheels seam using the
+     ORIGINAL pf89DriveList for candidates. Race mode is never
+     suppressed (race loop L36774 keeps shipped collision).
+     LIMITATION: if the perf pass is off (pf89On() false, L20414) the
+     shipped loop full-scans and cannot be suppressed from here; the
+     OBB pass then runs as a correction only (state().obbMode says so).
+     HQ may prefer the exact in-loop splice — see NOTES.md.
+   - nr15Steer wrap (L7706): second-stage dead zone removed (below).
+
+   PACE/SPEED NUMBERS: untouched. No top speed, brake force, reverse
+   cap, traffic or police pace is read for tuning or written.
+   ============================================================================ */
 try{(function(){
 'use strict';
-var VERSION='ui-2';
-var PLATE='background:rgba(8,13,24,.86) !important;border:1px solid rgba(217,168,78,.45) !important;box-shadow:0 4px 18px rgba(0,0,0,.45) !important;backdrop-filter:blur(3px) !important;';
+
+var CFG={
+  enabled:true,
+  /* 1 · brake stop-and-hold dwell */
+  brakeDwell:true,
+  dwellSec:0.45,          /* short, tunable: hold at zero before reverse */
+  dwellArmSpeed:30,       /* u/s: dwell only arms when braking from speed,
+                             so a brake tap from standstill/crawl still
+                             reverses immediately (3-point turns) */
+  dwellHoldSpeed:12,      /* u/s: engage once forward speed falls to this
+                             (shipped brake branch floors vf at 10, L10865) */
+  dwellCancelReverse:30,  /* u/s backwards (e.g. collision shove) cancels */
+  /* 2 · OBB building collision */
+  obbBuildings:true,      /* false = config fallback to shipped point test */
+  obbSkin:0.5,            /* push-out skin, matches shipped +.5 (L10970) */
+  obbPasses:3,            /* corner resolution passes per frame */
+  crashGateSec:0.65,      /* onCrash re-trigger gate (vehicle path parity,
+                             L10526; shipped building path had none) */
+  /* 3 · single steering dead zone */
+  singleDeadZone:true,
+  steerDeadZone:0.12      /* TOTAL dead zone, = the thumbstick's SD.DEAD
+                             (L21970). The stick already applies it and
+                             rescales (L21991-21993), so the nr15Steer
+                             stage must contribute 0 for the total to be
+                             0.12 — see nrDrvSteer below. */
+};
+
+var ST={
+  installed:{rollWheels:false,pf89DriveList:false,nr15Steer:false},
+  errors:0,lastError:'',
+  dwellEngagements:0,dwellReleases:0,dwellCancels:0,dwellActive:false,
+  obbContacts:0,obbResolutions:0,obbCrashCalls:0,obbMaxDepth:0,
+  obbSuppressedFrames:0,obbMode:'off',
+  steerCalls:0
+};
+function nrDrvErr(where,e){ST.errors++;ST.lastError=where+': '+((e&&e.message)||e);}
+function nrDrvFin(v){return typeof v==='number'&&isFinite(v);}
+function nrDrvClamp(v,a,b){return v<a?a:(v>b?b:v);}
+function nrDrvNow(){try{return performance.now()/1000;}catch(e){return Date.now()/1000;}}
+function nrDrvRace(){
+  try{return !!(typeof window!=='undefined'&&window.__DALE_RACE&&
+    window.__DALE_RACE.active&&window.__DALE_RACE.active());}catch(e){return false;}
+}
+function nrDrvDriving(){
+  try{
+    if(typeof player==='undefined'||!player||!nrDrvFin(player.x)||!nrDrvFin(player.z))return false;
+    if(typeof footMode!=='undefined'&&footMode)return false;
+    if(typeof carDead!=='undefined'&&carDead)return false;
+    if(typeof S!=='undefined'&&S&&(!S.playing||S.paused))return false;
+    return true;
+  }catch(e){return false;}
+}
+
+/* ---------- 3 · single steering dead zone ----------
+   Shipped: stick DEAD 0.12 + rescale (L21991-21993), THEN nr15Steer
+   dead 0.10 + softening curve (L7706) — total raw dead travel
+   0.12 + 0.88*0.10 ≈ 0.21 of throw. Buttons/keys bypass nr15Steer
+   (L10823-10824), so nr15Steer is purely the analog path: removing
+   its dead zone leaves exactly one dead zone (the stick's 0.12,
+   = CFG.steerDeadZone) and keeps the shipped softening curve shape
+   t*(0.72+0.28t) with t=|v|. Race physics shares nr15Steer
+   (L36666) and gets the same single-dead-zone behaviour. */
+var nrDrvOrigSteer=null;
+try{
+  if(typeof nr15Steer==='function'){
+    nrDrvOrigSteer=nr15Steer;
+    nr15Steer=function(v){
+      try{
+        if(!CFG.enabled||!CFG.singleDeadZone)return nrDrvOrigSteer(v);
+        ST.steerCalls++;
+        v=nrDrvClamp(nrDrvFin(v)?v:0,-1,1);
+        var a=Math.abs(v);
+        return (v<0?-1:1)*a*(0.72+0.28*a);
+      }catch(e){nrDrvErr('steer',e);return nrDrvOrigSteer(v);}
+    };
+    ST.installed.nr15Steer=true;
+  }
+}catch(e){nrDrvErr('install-steer',e);}
+
+/* ---------- 2 · OBB building collision ----------
+   Car OBB from the real spec footprint (L4796-4800) via nr43Shape
+   (L10465); building OBB from its true rect when rotated
+   (mw/md/msn/mcs, shipped frame L10958-10972) or its AABB
+   (hw/hd, L10978). SAT via shipped nr43SAT (L10466-10470).
+   Scrape response preserved verbatim from L10966-10989: kill the
+   into-wall velocity component, keep the along-wall component,
+   shed by impact tier (>170: .35, >90: .5, else .78), onCrash at
+   impact>40 with impact*.8 — plus the 0.65 s gate the vehicle
+   path already has (L10526). */
+var nrDrvOrigDriveList=null,nrDrvInternalList=false,lastCrashAt=-99;
+function nrDrvCarSpec(){
+  try{if(typeof carSpec==='function'){var s=carSpec();if(s&&nrDrvFin(s.w)&&nrDrvFin(s.l))return s;}}catch(e){}
+  try{if(typeof CARS!=='undefined'&&typeof S!=='undefined'&&S&&CARS[S.car])return CARS[S.car];}catch(e){}
+  return {w:15,l:30};
+}
+function nrDrvBuildingShape(b){
+  if(b.mw!==undefined&&nrDrvFin(b.msn)&&Math.abs(b.msn)>0.02&&nrDrvFin(b.mcs)){
+    /* shipped rotated frame: localX=(mcs,-msn), localZ=(msn,mcs)
+       (inverse of L10971-10972). nr43Shape wants forward (fx,fz) +
+       right (rx,rz) with hw across right, hl along forward. */
+    return {x:b.x,z:b.z,fx:b.msn,fz:b.mcs,rx:b.mcs,rz:-b.msn,
+            hw:b.mw/2,hl:b.md/2};
+  }
+  return {x:b.x,z:b.z,fx:0,fz:-1,rx:1,rz:0,hw:b.hw,hl:b.hd};
+}
+function nrDrvCandidates(){
+  /* original pf89 candidate list (indices into buildings) when the
+     perf pass is on; else a broadphase linear scan */
+  try{
+    if(nrDrvOrigDriveList&&typeof pf89On==='function'&&pf89On()){
+      nrDrvInternalList=true;
+      var idx=nrDrvOrigDriveList(player.x,player.z);
+      nrDrvInternalList=false;
+      ST.obbMode='replace';
+      return idx.map(function(i){return buildings[i];});
+    }
+  }catch(e){nrDrvInternalList=false;nrDrvErr('candidates',e);}
+  ST.obbMode='correction-only (pf89 off)';
+  var out=[];
+  try{
+    for(var i=0;i<buildings.length;i++){
+      var b=buildings[i];
+      if(Math.abs(b.x-player.x)<(b.hw||0)+(b.hd||0)+90&&
+         Math.abs(b.z-player.z)<(b.hw||0)+(b.hd||0)+90)out.push(b);
+    }
+  }catch(e){nrDrvErr('candidates-scan',e);}
+  return out;
+}
+function nrDrvObbPass(now){
+  if(typeof buildings==='undefined'||typeof nr43Shape!=='function'||
+     typeof nr43SAT!=='function')return;
+  var spec=nrDrvCarSpec(),cands=nrDrvCandidates(),contact=false;
+  for(var pass=0;pass<CFG.obbPasses;pass++){
+    var moved=false;
+    for(var i=0;i<cands.length;i++){
+      var b=cands[i];
+      if(!b||!nrDrvFin(b.x)||!nrDrvFin(b.z))continue;
+      try{if(typeof r1HiddenBld==='function'&&r1HiddenBld(b))continue;}catch(e){}
+      var car=nr43Shape(player.x,player.z,player.h,spec.w/2,spec.l/2);
+      var c=nr43SAT(car,nrDrvBuildingShape(b));
+      if(!c)continue;
+      contact=true;moved=true;ST.obbResolutions++;
+      if(c.depth>ST.obbMaxDepth)ST.obbMaxDepth=c.depth;
+      /* push out along the SAT normal (building -> car) + skin */
+      player.x+=c.x*(c.depth+CFG.obbSkin);
+      player.z+=c.z*(c.depth+CFG.obbSkin);
+      var vn=player.vx*c.x+player.vz*c.z; /* <0 = into the wall */
+      var impact=Math.max(0,-vn);
+      if(impact>40&&now-lastCrashAt>=CFG.crashGateSec){
+        lastCrashAt=now;ST.obbCrashCalls++;
+        try{if(typeof onCrash==='function')onCrash(impact*0.8,'building');}catch(e){nrDrvErr('onCrash',e);}
+      }
+      var shed=impact>170?0.35:(impact>90?0.5:0.78); /* shipped tiers */
+      if(vn<0){player.vx-=c.x*vn;player.vz-=c.z*vn;}
+      player.vx*=shed;player.vz*=shed;
+    }
+    if(!moved)break;
+  }
+  if(contact){
+    ST.obbContacts++;
+    try{
+      if(player.mesh&&player.mesh.position)
+        player.mesh.position.set(player.x,player.mesh.position.y||0,player.z);
+    }catch(e){nrDrvErr('mesh-sync',e);}
+  }
+}
+try{
+  if(typeof pf89DriveList==='function'){
+    nrDrvOrigDriveList=pf89DriveList;
+    pf89DriveList=function(x,z){
+      try{
+        if(CFG.enabled&&CFG.obbBuildings&&!nrDrvInternalList&&
+           nrDrvDriving()&&!nrDrvRace()){
+          ST.obbSuppressedFrames++;
+          return []; /* shipped point loop idles; OBB pass resolves */
+        }
+      }catch(e){nrDrvErr('driveList',e);}
+      return nrDrvOrigDriveList(x,z);
+    };
+    ST.installed.pf89DriveList=true;
+  }
+}catch(e){nrDrvErr('install-driveList',e);}
+
+/* ---------- 1 · brake stop-and-hold dwell ----------
+   Shipped: brake above vf 10 brakes (floored at 10), at/below 10
+   the same pedal builds reverse (L10863-10869). This layer holds
+   the car at zero for CFG.dwellSec once a brake-from-speed has
+   brought vf down to CFG.dwellHoldSpeed, by removing any negative
+   forward-velocity component at the rollWheels seam before the
+   next physics frame can build on it. Reverse then engages
+   naturally if the pedal stays down. Brake pressed from
+   standstill/crawl (vf <= dwellArmSpeed) never arms, so
+   manoeuvring reverse is immediate as shipped. Throttle, pedal
+   release, foot mode or a hard backwards shove cancel. */
+var dwell={prevBrake:false,armed:false,active:false,done:false,until:0};
+function nrDrvInputs(){
+  var brake=false,thr=false;
+  try{
+    if(typeof input!=='undefined'&&input){
+      brake=!!(input.brake||(input.keys&&(input.keys.s||input.keys.arrowdown)));
+      thr=!!(input.throttle||(input.keys&&(input.keys.w||input.keys.arrowup)));
+    }
+    if(typeof stickVec!=='undefined'&&stickVec){
+      if(stickVec.y>0.55)brake=true;      /* shipped read, L10828 */
+      if(stickVec.y<-0.05)thr=true;       /* shipped throttleIn, L10825 */
+    }
+  }catch(e){nrDrvErr('inputs',e);}
+  return {brake:brake,thr:thr};
+}
+function nrDrvDwellReset(countCancel){
+  if(dwell.active&&countCancel)ST.dwellCancels++;
+  dwell.armed=false;dwell.active=false;dwell.done=false;
+  ST.dwellActive=false;
+}
+function nrDrvDwellTick(now){
+  var inp=nrDrvInputs();
+  var fx=Math.sin(player.h),fz=-Math.cos(player.h);
+  var vf=player.vx*fx+player.vz*fz;
+  if(!inp.brake||inp.thr){
+    if(dwell.active)nrDrvDwellReset(true);
+    else{dwell.armed=false;dwell.done=false;}
+    dwell.prevBrake=inp.brake;
+    return;
+  }
+  if(!dwell.prevBrake){ /* pedal rising edge */
+    dwell.armed=vf>CFG.dwellArmSpeed;
+    dwell.done=false;dwell.active=false;
+  }
+  dwell.prevBrake=true;
+  if(!dwell.armed||dwell.done)return;
+  if(!dwell.active&&vf<=CFG.dwellHoldSpeed&&vf>-CFG.dwellCancelReverse){
+    dwell.active=true;dwell.until=now+CFG.dwellSec;
+    ST.dwellEngagements++;ST.dwellActive=true;
+  }
+  if(dwell.active){
+    if(vf<-CFG.dwellCancelReverse){nrDrvDwellReset(true);dwell.done=true;return;}
+    if(now>=dwell.until){
+      dwell.active=false;dwell.done=true;ST.dwellActive=false;
+      ST.dwellReleases++; /* reverse now builds as shipped */
+      return;
+    }
+    if(vf<0){ /* hold at zero: strip the reverse component only,
+                 lateral velocity (slide/scrape) is left alone */
+      player.vx-=fx*vf;player.vz-=fz*vf;
+    }
+  }
+}
+
+/* ---------- per-frame seam ---------- */
+try{
+  if(typeof rollWheels==='function'){
+    var nrDrvOrigRoll=rollWheels;
+    rollWheels=function(grp,dist,steerA){
+      var ret=nrDrvOrigRoll.apply(this,arguments);
+      try{
+        if(CFG.enabled&&typeof player!=='undefined'&&player&&
+           grp===player.mesh&&steerA!==null&&steerA!==undefined&&
+           nrDrvDriving()&&!nrDrvRace()){
+          var now=nrDrvNow();
+          if(CFG.obbBuildings)nrDrvObbPass(now);
+          if(CFG.brakeDwell)nrDrvDwellTick(now);
+          else if(dwell.active)nrDrvDwellReset(true);
+        }else if(dwell.active||dwell.armed){
+          nrDrvDwellReset(false);dwell.prevBrake=false;
+        }
+      }catch(e){nrDrvErr('frame',e);}
+      return ret;
+    };
+    ST.installed.rollWheels=true;
+  }
+}catch(e){nrDrvErr('install-rollWheels',e);}
+
+try{
+  if(typeof window!=='undefined'){
+    window.__NRDriving={
+      config:CFG,
+      setEnabled:function(on){CFG.enabled=!!on;if(!CFG.enabled)nrDrvDwellReset(false);return CFG.enabled;},
+      state:function(){
+        return {
+          version:'driving-fix-1',
+          enabled:CFG.enabled,
+          installed:{rollWheels:ST.installed.rollWheels,
+                     pf89DriveList:ST.installed.pf89DriveList,
+                     nr15Steer:ST.installed.nr15Steer},
+          dwellEngagements:ST.dwellEngagements,
+          dwellReleases:ST.dwellReleases,
+          dwellCancels:ST.dwellCancels,
+          dwellActive:ST.dwellActive,
+          obbContacts:ST.obbContacts,
+          obbResolutions:ST.obbResolutions,
+          obbCrashCalls:ST.obbCrashCalls,
+          obbMaxDepth:Math.round(ST.obbMaxDepth*100)/100,
+          obbSuppressedFrames:ST.obbSuppressedFrames,
+          obbMode:CFG.obbBuildings?ST.obbMode:'off (config fallback)',
+          steerCalls:ST.steerCalls,
+          errors:ST.errors,lastError:ST.lastError,
+          config:{brakeDwell:CFG.brakeDwell,dwellSec:CFG.dwellSec,
+                  dwellArmSpeed:CFG.dwellArmSpeed,
+                  dwellHoldSpeed:CFG.dwellHoldSpeed,
+                  obbBuildings:CFG.obbBuildings,obbSkin:CFG.obbSkin,
+                  crashGateSec:CFG.crashGateSec,
+                  singleDeadZone:CFG.singleDeadZone,
+                  steerDeadZone:CFG.steerDeadZone}
+        };
+      }
+    };
+  }
+}catch(e){nrDrvErr('install-state',e);}
+
+})();}catch(e){try{console.error('NR driving fix module failed',e);}catch(_){}}
+
+
+/* ===== FIX-PREVIEW SPLICE: gfx-grade/world_module.js ===== */
+/* ================= NR WORLD — dressing fixes (audit §7 items 1,2,3,6)
+   Additive in-IIFE splice, same anchor as grade/labels modules:
+   inside the main closure immediately before
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+   Visual/dressing only: no footprint or geography changes.
+   State: window.__NRWorld.state() / off() / on().
+
+   1. Re-anchor stranded dressing: the nine pre-transplant slabs/props
+      (live-stack-v8 4121-4133) still render at old coordinates. Each
+      original is found by exact position+geometry match and hidden; a
+      copy is placed at old + its district's R1 offset (R1A, 1884-1898).
+   2. Tweedale Street: REGISTER the Zeeshan's stub in ROADS (appended
+      last, exact name). Chosen over re-siting because re-siting moves a
+      must-have building (footprint change, out of scope), while
+      registration makes streetAt/minimap/GPS agree with the sign:
+      street grid, minimap cache and GPS graph all key off ROADS.length
+      (2218, 12188, 12235) and rebuild on change; byName first-match
+      (3607) keeps existing 'Tweedale Street' lookups on the real
+      street. The stub's visual tarmac already exists (37745).
+   3. Street-name signs at district entries/main junctions + green
+      A-road direction plates naming real destinations. Posts are one
+      InstancedMesh; plates are individual canvas textures, double-
+      sided. Placement offsets from the road centreline and skips
+      (counted) if both sides are inside a building footprint.
+   4. Night signage glow: additive halo plane behind each NR22 fascia
+      panel + per-place cloned glazing material for food places, driven
+      by P5 night + venue open hours on a 500 ms tick. Places spawn
+      lazily, so the tick rescans and applies once per place. The
+      shipped nr95Signs colour modulation (2828) is left untouched. */
+try{(function(){
+var WS={enabled:true,moved:0,hidden:0,notFound:0,tweedaleRegistered:false,
+        streetSigns:0,directionSigns:0,signsSkipped:0,glowPlaces:0,
+        foodGlazing:0,errors:0,lastError:null,details:[]};
+function err(e){WS.errors++;WS.lastError=String(e&&e.message||e);}
+function clamp(v,a,b){v=Number(v);return isFinite(v)?Math.max(a,Math.min(b,v)):a;}
+var group=null;
+try{group=new THREE.Group();group.name='NR_WORLD';scene.add(group);}catch(e){err(e);}
+
+/* ---------- 1. re-anchor stranded dressing ---------- */
+var STRANDED=[
+ {name:'Norden Green',        district:'norden',    x:-668, z:-884, w:150,d:110,mat:'lawn'},
+ {name:'Heywood pocket',      district:'heywood',   x:-1000,z:240,  w:80, d:60, mat:'lawn'},
+ {name:'Spotland hillside bank',district:'spotland',x:-540, z:-252, w:250,d:34, mat:'grass',ry:-0.03},
+ {name:'Spotland retaining wall',district:'spotland',x:-540,z:-271, w:250,d:3,  mat:'stone',h:7,ry:-0.03},
+ {name:'Back Chichester court',district:'newbold',  x:640,  z:415,  w:70, d:40, mat:'court'},
+ {name:'Deeplish flats court',district:'deeplish',  x:398,  z:650,  w:64, d:46, mat:'court',ry:-2.36},
+ {name:'Castleton yard',      district:'castleton', x:-620, z:508,  w:150,d:44, mat:'court'},
+ {name:'Used-car forecourt',  district:'castleton', x:-528, z:442,  w:96, d:64, mat:'court'},
+ {name:'Fence yard',          district:'deeplish',  x:372,  z:632,  w:54, d:40, mat:'court',ry:0.78},
+ {name:'Tweedale post box',   district:'deeplish',  x:52,   z:364,  w:4,  d:4,  mat:'postbox',h:7.5},
+ {name:'Tweedale bin A',      district:'deeplish',  x:46,   z:368,  w:3.6,d:3.6,mat:'bin',h:4.6,cyl:true},
+ {name:'Tweedale bin B',      district:'deeplish',  x:302,  z:394,  w:3.6,d:3.6,mat:'bin',h:4.6,cyl:true}
+];
+function worldMat(kind){
+  var cols={lawn:0x89986b,grass:0x82926a,court:0xc5c6c3,stone:0x8a8578,
+            postbox:0xa31616,bin:0x2f3337};
+  var m=new THREE.MeshLambertMaterial({color:cols[kind]||0x888888});
+  try{
+    if(typeof nr90Surface==='function'&&(kind==='lawn'||kind==='grass'||kind==='court'))
+      m.map=nr90Surface(kind==='court'?'court':'green');
+    if(typeof nr84Surface==='function'&&kind==='stone')m.map=nr84Surface('stone');
+  }catch(e){}
+  return m;
+}
+function hideOriginal(s){
+  var found=false;
+  try{
+    scene.traverse(function(o){
+      if(found||!o.isMesh||o.parent!==scene||!o.geometry)return;
+      if(Math.abs(o.position.x-s.x)>1||Math.abs(o.position.z-s.z)>1)return;
+      var p=o.geometry.parameters||{};
+      var gw=p.width||(p.radiusTop?p.radiusTop*2:0);
+      var gd=p.depth||(p.radiusTop?p.radiusTop*2:0);
+      if(Math.abs(gw-s.w)<1.5&&Math.abs(gd-s.d)<1.5){
+        o.visible=false;o.userData.__nrWorldStranded=s.name;
+        found=true;WS.hidden++;
+      }
+    });
+  }catch(e){err(e);}
+  return found;
+}
+try{
+  if(group&&typeof R1A==='function'){
+    STRANDED.forEach(function(s){
+      var a=R1A(s.district);
+      var nx=s.x+a.dx,nz=s.z+a.dz;
+      var wasHidden=hideOriginal(s);
+      if(!wasHidden)WS.notFound++;
+      var h=s.h||1.2,mesh;
+      if(s.cyl)mesh=new THREE.Mesh(
+        new THREE.CylinderGeometry(1.8,1.8,h,8),worldMat(s.mat));
+      else mesh=new THREE.Mesh(
+        new THREE.BoxGeometry(s.w,h,s.d),worldMat(s.mat));
+      mesh.position.set(nx,h/2,nz);
+      if(s.ry)mesh.rotation.y=s.ry;
+      mesh.name='NR_WORLD_'+s.name;
+      group.add(mesh);WS.moved++;
+      WS.details.push({name:s.name,from:[s.x,s.z],to:[nx,nz],
+                       originalHidden:wasHidden});
+    });
+  }
+}catch(e){err(e);}
+
+/* ---------- 2. register Zeeshan's Tweedale stub in ROADS ---------- */
+try{
+  if(typeof ROADS!=='undefined'&&ROADS&&ROADS.push){
+    var already=ROADS.some(function(r){
+      return r.name==='Tweedale Street'&&r.pts&&r.pts.length===2&&
+             Math.abs(r.pts[0][1]-1056)<2;});
+    if(!already){
+      /* stub geometry from v2BuildZeeshans (37740-37745):
+         Milkstone x at z=1056 is ~356, stub runs west to x~146 */
+      ROADS.push({name:'Tweedale Street',cls:'S',w:8,
+                  pts:[[146,1056],[356,1056]],nrWorld:1});
+      WS.tweedaleRegistered=true;
+    }
+  }
+}catch(e){err(e);}
+
+/* ---------- 3. street-name + direction signs ---------- */
+function roadByName(name){
+  if(typeof ROADS==='undefined')return null;
+  for(var i=0;i<ROADS.length;i++)if(ROADS[i].name===name)return ROADS[i];
+  return null;
+}
+function pathPointOwn(pts,t){
+  var lens=[],total=0,i;
+  for(i=1;i<pts.length;i++){
+    var l=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
+    lens.push(l);total+=l;
+  }
+  var want=clamp(t,0,1)*total;
+  for(i=0;i<lens.length;i++){
+    if(want<=lens[i]||i===lens.length-1){
+      var f=lens[i]?want/lens[i]:0;
+      var dx=pts[i+1][0]-pts[i][0],dz=pts[i+1][1]-pts[i][1];
+      var L=Math.hypot(dx,dz)||1;
+      return {x:pts[i][0]+dx*f,z:pts[i][1]+dz*f,dx:dx/L,dz:dz/L};
+    }
+    want-=lens[i];
+  }
+  return null;
+}
+function inBuilding(x,z,pad){
+  try{
+    if(typeof buildings==='undefined'||!buildings)return false;
+    for(var i=0;i<buildings.length;i++){
+      var b=buildings[i];
+      if(Math.abs(x-b.x)<b.hw+pad&&Math.abs(z-b.z)<b.hd+pad)return true;
+    }
+  }catch(e){}
+  return false;
+}
+function signTexture(lines,bg,fg,border){
+  var c=document.createElement('canvas');c.width=512;c.height=128;
+  var g=c.getContext('2d');
+  g.fillStyle=bg;g.fillRect(0,0,512,128);
+  g.strokeStyle=border;g.lineWidth=8;g.strokeRect(4,4,504,120);
+  g.fillStyle=fg;g.textAlign='center';g.textBaseline='middle';
+  if(lines.length===1){
+    g.font='700 52px "Barlow Condensed", sans-serif';
+    g.fillText(lines[0],256,66,484);
+  }else{
+    g.font='700 44px "Barlow Condensed", sans-serif';
+    g.fillText(lines[0],256,38,484);
+    g.font='700 38px "Barlow Condensed", sans-serif';
+    g.fillText(lines[1],256,90,484);
+  }
+  var t=new THREE.CanvasTexture(c);
+  if(THREE.sRGBEncoding!==undefined)t.encoding=THREE.sRGBEncoding;
+  return t;
+}
+var postMats=[];
+function placeSign(roadName,t,lines,kind){
+  var r=roadByName(roadName);if(!r)return false;
+  var p=pathPointOwn(r.pts,t);if(!p)return false;
+  var half=(r.w!==undefined?r.w:15);
+  var px=p.dz,pz=-p.dx,placed=null;
+  [1,-1].forEach(function(side){
+    if(placed)return;
+    var x=p.x+px*side*(half+7),z=p.z+pz*side*(half+7);
+    if(!inBuilding(x,z,3))placed={x:x,z:z,side:side};
+  });
+  if(!placed){WS.signsSkipped++;return false;}
+  var dir=(kind==='direction');
+  var tex=signTexture(lines,dir?'#0b6e3c':'#f4f1e8',
+                      dir?'#ffffff':'#14161a',dir?'#ffffff':'#14161a');
+  var w=dir?34:27,h=dir?11:6.5,y=dir?13:9.5;
+  var plate=new THREE.Mesh(new THREE.PlaneGeometry(w,h),
+    new THREE.MeshBasicMaterial({map:tex,side:THREE.DoubleSide}));
+  plate.position.set(placed.x,y,placed.z);
+  /* face along the road so approaching traffic reads it */
+  plate.rotation.y=Math.atan2(p.dx,p.dz)+(dir?0:Math.PI/2);
+  plate.name='NR_WORLD_SIGN_'+lines[0];
+  group.add(plate);
+  postMats.push({x:placed.x-p.dx*(w/2-2),z:placed.z-p.dz*(w/2-2),h:y});
+  postMats.push({x:placed.x+p.dx*(w/2-2),z:placed.z+p.dz*(w/2-2),h:y});
+  if(dir)WS.directionSigns++;else WS.streetSigns++;
+  return true;
+}
+try{
+  if(group){
+    /* street-name signs: district entries + main junctions */
+    [['B6223 · Milkstone Road',.30,['MILKSTONE ROAD']],
+     ['Tweedale Street',.06,['TWEEDALE STREET']],
+     ['Ann Street',.06,['ANN STREET']],
+     ['Moss Street',.08,['MOSS STREET']],
+     ['Chichester Street',.08,['CHICHESTER STREET']],
+     ['Spotland Road',.30,['SPOTLAND ROAD']],
+     ['Ings Lane',.10,['INGS LANE']],
+     ['A680 · Edenfield Road',.55,['EDENFIELD ROAD']],
+     ['Bamford Road',.15,['BAMFORD ROAD']],
+     ['Norden Road',.15,['NORDEN ROAD']],
+     ['Manchester Road',.62,['MANCHESTER ROAD']],
+     ['Queensway',.12,['QUEENSWAY']],
+     ['Bridge Street',.12,['BRIDGE STREET']],
+     ['Yorkshire Street',.15,['YORKSHIRE STREET']],
+     ['Drake Street',.15,['DRAKE STREET']],
+     ['The Esplanade',.15,['THE ESPLANADE']],
+     ['A664 · Kingsway',.45,['KINGSWAY']],
+     ['Long Street',.15,['LONG STREET']],
+     ['Townley Street',.15,['TOWNLEY STREET']],
+     ['Deansgate',.15,['DEANSGATE']],
+     ['Oxford Street',.15,['OXFORD STREET']],
+     ['College Bank',.15,['COLLEGE BANK']]
+    ].forEach(function(s){placeSign(s[0],s[1],s[2],'street');});
+    /* direction plates naming real destinations */
+    [['A58 · St Mary’s Gate',.30,['Heywood  Bury','Rochdale →']],
+     ['A58 · St Mary’s Gate',.78,['← Rochdale','Oldham  Milnrow']],
+     ['A680 · Edenfield Road',.25,['Spotland  Norden','Edenfield →']],
+     ['A664 · Kingsway',.30,['Kingsway','Middleton  Manchester →']],
+     ['A640 · Milnrow Road',.30,['Newbold  Belfield','Milnrow  Oldham →']],
+     ['A671 · Oldham Road',.30,['Belfield','Oldham →']],
+     ['Manchester Road',.45,['Castleton','Middleton  Manchester →']],
+     ['A664 · Manchester New Road',.40,['Middleton','Manchester →']],
+     ['B6223 · Milkstone Road',.55,['Deeplish','Kingsway →']]
+    ].forEach(function(s){placeSign(s[0],s[1],s[2],'direction');});
+    /* one InstancedMesh for every post */
+    if(postMats.length){
+      var postGeo=new THREE.CylinderGeometry(.45,.45,1,6);
+      var postMat=new THREE.MeshLambertMaterial({color:0x3c4247});
+      var inst=new THREE.InstancedMesh(postGeo,postMat,postMats.length);
+      var dummy=new THREE.Object3D();
+      postMats.forEach(function(p,i){
+        dummy.position.set(p.x,p.h/2,p.z);
+        dummy.scale.set(1,p.h,1);dummy.rotation.set(0,0,0);
+        dummy.updateMatrix();inst.setMatrixAt(i,dummy.matrix);
+      });
+      inst.instanceMatrix.needsUpdate=true;inst.frustumCulled=false;
+      inst.name='NR_WORLD_SIGN_POSTS';group.add(inst);
+    }
+  }
+}catch(e){err(e);}
+
+/* ---------- 4. night signage glow + food glazing variation ---------- */
+var glowRecs=[];
+function applyGlow(key,place){
+  var f=place&&place.fascia;
+  if(!f||!f.mount||!f.panel||f.__nrWorldGlow)return;
+  f.__nrWorldGlow=true;
+  var rec={key:key,kind:f.kind||'shop',halo:null,glazing:null,phase:0};
+  for(var i=0;i<key.length;i++)rec.phase+=key.charCodeAt(i)*.37;
+  try{
+    var halo=new THREE.Mesh(
+      new THREE.PlaneGeometry((f.width||20)*1.12,(f.height||5)*1.7),
+      new THREE.MeshBasicMaterial({color:0xffd9a0,transparent:true,
+        opacity:0,depthWrite:false,blending:THREE.AdditiveBlending}));
+    halo.position.set(0,f.y||16,-.06);
+    f.mount.add(halo);rec.halo=halo;WS.glowPlaces++;
+  }catch(e){err(e);}
+  try{
+    if(f.kind==='food'&&f.glazing&&f.glazing.material&&
+       f.glazing.material.clone){
+      f.glazing.material=f.glazing.material.clone();
+      rec.glazing=f.glazing.material;WS.foodGlazing++;
+    }
+  }catch(e){err(e);}
+  glowRecs.push(rec);
+}
+function tick(){
+  if(!WS.enabled)return;
+  try{
+    if(typeof NR22!=='undefined'&&NR22&&NR22.places)
+      Object.keys(NR22.places).forEach(function(k){
+        applyGlow(k,NR22.places[k]);});
+    var hour=13,night=0;
+    try{
+      var info=(window.__daleP5&&window.__daleP5.info)?
+               window.__daleP5.info():null;
+      if(info){hour=info.hour;night=info.night;}
+      else if(typeof P5!=='undefined'&&P5){hour=P5.hour;night=P5.night;}
+    }catch(e){}
+    glowRecs.forEach(function(rec){
+      var open=true;
+      try{
+        if(typeof nr15VenueOpen==='function')
+          open=nr15VenueOpen(rec.kind,hour);
+      }catch(e){}
+      var flicker=.92+.08*Math.sin(rec.phase+hour*3.1);
+      if(rec.halo)
+        rec.halo.material.opacity=night*(open?.30:.07)*flicker;
+      if(rec.glazing&&'emissiveIntensity' in rec.glazing){
+        /* food rows: warm and bright while open, dim after close;
+           slight per-place variation so the row doesn't pulse as one */
+        var base=open?1:.18;
+        rec.glazing.emissiveIntensity=
+          (0.25+night*0.95)*base*(0.85+0.15*Math.sin(rec.phase));
+      }
+    });
+  }catch(e){err(e);}
+}
+tick();
+var timer=setInterval(tick,500);
+
+window.__NRWorld={
+  version:'1.0',
+  state:function(){
+    return {enabled:WS.enabled,moved:WS.moved,hidden:WS.hidden,
+      notFound:WS.notFound,tweedaleRegistered:WS.tweedaleRegistered,
+      streetSigns:WS.streetSigns,directionSigns:WS.directionSigns,
+      signsSkipped:WS.signsSkipped,glowPlaces:WS.glowPlaces,
+      foodGlazing:WS.foodGlazing,details:WS.details,
+      errors:WS.errors,lastError:WS.lastError};
+  },
+  off:function(){
+    WS.enabled=false;clearInterval(timer);
+    if(group)group.visible=false;
+    glowRecs.forEach(function(r){if(r.halo)r.halo.material.opacity=0;});
+    return 'world dressing off (hidden originals + ROADS entry remain; reload for pristine)';
+  },
+  on:function(){
+    WS.enabled=true;if(group)group.visible=true;
+    timer=setInterval(tick,500);tick();
+    return 'world dressing on';
+  }
+};
+})();}catch(e){console.error('NR world module failed',e);}
+
+
+/* ===== FIX-PREVIEW SPLICE: gfx-motion/art_module.js ===== */
+/* =====================================================================
+   NR ART — terrace silhouette kit, lampposts + night pools, face detail,
+   traffic variety dressing (additive layer, in-IIFE splice)
+   =====================================================================
+   Art audit §7 items 2-5 (audit-2026-12-10/art.md), owner-approved fix
+   programme 2026-12-10. Prototype for HQ integration; splice at the same
+   anchor as motion_module.js (just before the gameReady() call, inside
+   the closure), AFTER the motion module so wrap order is deterministic.
+   Presentation only: no gameplay numbers, no collision, no save keys.
+   Phone discipline: everything instanced or shared-material; per-cell
+   InstancedMesh (700u cells) so the renderer frustum-culls by chunk;
+   no real lights; no per-frame allocation in steady state.
+
+   Seams used (live-stack-v8 line refs):
+   - P5_BUILD registry (L3406, entries L3603): {x,z,w,d,h,rot,type} for
+     every mfEmit building; front face is local +Z (door step at
+     -w*.28, d/2+1, L3588), terraces already have a chimney at the
+     party line (-w/2+3, h+roofH-2) and semis already have a bay.
+   - ROADS + rh() (L1699/L2213) for lamppost placement; buildings[] for
+     footprint rejection; S.clock via nr15WorldHour (7..24 over the day).
+   - CM pivots (cmAttach L5767): u.cmb.pivots.Head, GLB faces +Z inside
+     the flip wrapper; hat anchor at Head-local y .235. Procedural
+     fallback head is FIG_SPHERE r3.6 at headG y3.4, forward -Z.
+   - traffic[] (L6754) + grp.userData.bodyMat (L5153); police/police2
+     meshes (L6850/L11471) already carry Battenburg + light bar
+     (makePoliceMesh L5158) — this layer refreshes, never replaces.
+   Face-detail deviation, documented: painting a face into the NR83
+   atlas skin cell would put faces on hands — nr83UV (L5717) normalises
+   every skin part's UVs into the same cell. A shared-texture decal
+   plane parented to the head pivot is the same cost class (2 tris,
+   4 shared materials) with none of that risk. Sunny/Chiko
+   (heroSunny/heroChico) are release gates: NO face decal, ever.
+   Kill switch: window.__NRArt.enabled=false hides everything built.
+   ===================================================================== */
+(function(){
+'use strict';
+if(window.__NRArt)return;
+var ART={
+  version:'0.1-prototype',enabled:true,
+  cell:700,               /* instancing chunk size, world units */
+  maxKit:900,             /* per part type, deterministic thinning above */
+  maxLamps:700,
+  lampSpacing:{A:170,B:210,S:240,R:0},
+  stats:{kitBays:0,kitPorches:0,kitRidges:0,kitPots:0,kitCells:0,
+         lamps:0,lampCells:0,night:0,faces:0,facesSkippedHero:0,
+         taxis:0,vans:0,signage:0,policeRefreshed:0,errors:0,built:false}
+};
+window.__NRArt=ART;
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+function fin(v){return typeof v==='number'&&isFinite(v);}
+function hash(n){var h=Math.imul(n|0,2654435761)>>>0;return (h%1000)/1000;}
+var root=null; /* THREE.Group holding everything, for the kill switch */
+
+/* ---------- shared canvas textures (signage / faces) ---------- */
+function canvasTex(w,h,draw){
+  try{
+    var c=document.createElement('canvas');c.width=w;c.height=h;
+    draw(c.getContext('2d'),w,h);
+    var t=new THREE.CanvasTexture(c);
+    if(THREE.sRGBEncoding!==undefined)t.encoding=THREE.sRGBEncoding;
+    return t;
+  }catch(e){ART.stats.errors++;return null;}
+}
+function signMat(text,bg,fg){
+  var tex=canvasTex(256,64,function(g,w,h){
+    g.fillStyle=bg;g.fillRect(0,0,w,h);
+    g.fillStyle=fg;g.font='bold 30px Arial';g.textAlign='center';g.textBaseline='middle';
+    g.fillText(text,w/2,h/2,w-12);
+  });
+  return new THREE.MeshBasicMaterial({map:tex});
+}
+
+/* ---------- 1 · TERRACE SILHOUETTE KIT (instanced, per cell) ---------- */
+function kitTransform(b,lx,ly,lz,sx,sy,sz){
+  var c=Math.cos(b.rot),s=Math.sin(b.rot);
+  return {x:b.x+lx*c+lz*s,y:ly,z:b.z-lx*s+lz*c,ry:b.rot,sx:sx,sy:sy,sz:sz};
+}
+function buildInstanced(parts,geo,mat,tintBase){
+  /* parts: [{x,y,z,ry,sx,sy,sz,tint}] -> per-cell InstancedMesh set */
+  var cells={};
+  parts.forEach(function(p){
+    var k=Math.floor(p.x/ART.cell)+','+Math.floor(p.z/ART.cell);
+    (cells[k]=cells[k]||[]).push(p);
+  });
+  var m4=new THREE.Matrix4(),q=new THREE.Quaternion(),e=new THREE.Euler(),
+      v=new THREE.Vector3(),sc=new THREE.Vector3(),col=new THREE.Color();
+  var meshes=0;
+  Object.keys(cells).forEach(function(k){
+    var list=cells[k];
+    var im=new THREE.InstancedMesh(geo,mat,list.length);
+    list.forEach(function(p,i){
+      e.set(0,p.ry||0,0);q.setFromEuler(e);
+      v.set(p.x,p.y,p.z);sc.set(p.sx,p.sy,p.sz);
+      m4.compose(v,q,sc);im.setMatrixAt(i,m4);
+      if(tintBase&&im.setColorAt){col.setHex(tintBase).multiplyScalar(p.tint||1);im.setColorAt(i,col);}
+    });
+    im.instanceMatrix.needsUpdate=true;
+    if(im.instanceColor)im.instanceColor.needsUpdate=true;
+    im.computeBoundingSphere&&im.computeBoundingSphere();
+    root.add(im);meshes++;
+  });
+  return meshes;
+}
+function buildKit(){
+  if(typeof P5_BUILD==='undefined'||!P5_BUILD)return;
+  var bays=[],porches=[],ridges=[],pots=[];
+  for(var i=0;i<P5_BUILD.length;i++){
+    var b=P5_BUILD[i];
+    if(!b||!fin(b.x)||!fin(b.w))continue;
+    var roofH=Math.round(Math.min(13,Math.max(6,Math.min(b.w,b.d)*0.34)));
+    var tint=0.82+hash(i*7+1)*0.3;
+    if(b.type==='terrace'){
+      /* bay window on the frontage (semis already ship one) */
+      var bay=kitTransform(b,b.w*0.20,b.h*0.24,b.d/2+2.2,b.w*0.34,b.h*0.48,4.6);
+      bay.tint=tint;bays.push(bay);
+      /* porch canopy + posts over the door (step sits at -w*.28) */
+      var porch=kitTransform(b,-b.w*0.28,b.h*0.42,b.d/2+2.6,b.w*0.30,1.1,5.6);
+      porch.tint=tint;porches.push(porch);
+      /* ridge cap along the roof peak */
+      var ridge=kitTransform(b,0,b.h+roofH+0.4,0,b.w+3.4,1.2,2.6);
+      ridge.tint=0.9+hash(i*13)*0.2;ridges.push(ridge);
+      /* chimney pots on the shipped party-line stack */
+      for(var pI=0;pI<2;pI++){
+        var pot=kitTransform(b,-b.w/2+3+(pI?1.8:-1.8),b.h+roofH+2.6,0,1.5,3.4,1.5);
+        pot.tint=0.85+hash(i+pI)*0.25;pots.push(pot);
+      }
+    }else if(b.type==='semi'){
+      var porch2=kitTransform(b,-b.w*0.26,b.h*0.42,b.d/2+2.6,b.w*0.28,1.1,5.6);
+      porch2.tint=tint;porches.push(porch2);
+      var ridge2=kitTransform(b,0,b.h+roofH+0.4,0,b.w+3.4,1.2,2.6);
+      ridge2.tint=0.9+hash(i*13)*0.2;ridges.push(ridge2);
+    }
+  }
+  function thin(list){
+    if(list.length<=ART.maxKit)return list;
+    var step=list.length/ART.maxKit,out=[];
+    for(var j=0;j<list.length;j+=step)out.push(list[Math.floor(j)]);
+    return out;
+  }
+  bays=thin(bays);porches=thin(porches);ridges=thin(ridges);pots=thin(pots);
+  var box=new THREE.BoxGeometry(1,1,1);
+  var brick=new THREE.MeshLambertMaterial({color:0xffffff});
+  var trim=new THREE.MeshLambertMaterial({color:0xffffff});
+  var slate=new THREE.MeshLambertMaterial({color:0xffffff});
+  var cells=0;
+  cells+=buildInstanced(bays,box,brick,0x8a6a58);
+  cells+=buildInstanced(porches,box,trim,0xd8d2c4);
+  cells+=buildInstanced(ridges,box,slate,0x4a5058);
+  cells+=buildInstanced(pots,new THREE.CylinderGeometry(0.5,0.62,1,7),brick,0x9a7a5e);
+  ART.stats.kitBays=bays.length;ART.stats.kitPorches=porches.length;
+  ART.stats.kitRidges=ridges.length;ART.stats.kitPots=pots.length;
+  ART.stats.kitCells=cells;
+}
+
+/* ---------- 2 · LAMPPOSTS + NIGHT POOLS (instanced, no real lights) ---------- */
+var lampHeadMat=null,poolMat=null;
+function buildLamps(){
+  if(typeof ROADS==='undefined'||!ROADS)return;
+  /* building footprint rejection grid */
+  var grid={};
+  try{
+    (typeof buildings!=='undefined'?buildings:[]).forEach(function(b){
+      if(!b||!fin(b.x))return;
+      var k=Math.floor(b.x/200)+','+Math.floor(b.z/200);
+      (grid[k]=grid[k]||[]).push(b);
+    });
+  }catch(e){}
+  function insideBuilding(x,z){
+    var cx=Math.floor(x/200),cz=Math.floor(z/200);
+    for(var gx=cx-1;gx<=cx+1;gx++)for(var gz=cz-1;gz<=cz+1;gz++){
+      var list=grid[gx+','+gz];if(!list)continue;
+      for(var i=0;i<list.length;i++){var b=list[i];
+        if(Math.abs(x-b.x)<b.hw+3&&Math.abs(z-b.z)<b.hd+3)return true;}
+    }
+    return false;
+  }
+  var poles=[],heads=[],pools=[],side=1;
+  for(var r=0;r<ROADS.length&&poles.length<ART.maxLamps;r++){
+    var road=ROADS[r],spacing=ART.lampSpacing[road.cls]||0;
+    if(!spacing||!road.pts||road.pts.length<2)continue;
+    var half=(typeof rh==='function')?rh(road):20;
+    var carry=spacing*hash(r*31+5); /* de-sync rows between roads */
+    for(var s=0;s<road.pts.length-1&&poles.length<ART.maxLamps;s++){
+      var ax=road.pts[s][0],az=road.pts[s][1],bx=road.pts[s+1][0],bz=road.pts[s+1][1];
+      var segLen=Math.hypot(bx-ax,bz-az);if(segLen<1)continue;
+      var dx=(bx-ax)/segLen,dz=(bz-az)/segLen;
+      for(var d=carry;d<segLen;d+=spacing){
+        side=-side;
+        var px=ax+dx*d-dz*side*(half+5),pz=az+dz*d+dx*side*(half+5);
+        if(insideBuilding(px,pz))continue;
+        var ry=Math.atan2(-dz*side,dx*side); /* arm reaches over the road */
+        poles.push({x:px,y:13,z:pz,ry:ry,sx:1,sy:26,sz:1});
+        heads.push({x:px+Math.cos(ry)*4.4,y:26.4,z:pz-Math.sin(ry)*4.4,ry:ry,sx:5.4,sy:1.1,sz:2.2});
+        pools.push({x:px+Math.cos(ry)*6,y:0.55,z:pz-Math.sin(ry)*6,ry:0,sx:1,sy:1,sz:1});
+        if(poles.length>=ART.maxLamps)break;
+      }
+      carry=(carry+segLen)%spacing;
+    }
+  }
+  var poleMat=new THREE.MeshLambertMaterial({color:0x3c4248});
+  lampHeadMat=new THREE.MeshBasicMaterial({color:0x8b9096});
+  poolMat=new THREE.MeshBasicMaterial({color:0xffc98a,transparent:true,opacity:0,
+    blending:THREE.AdditiveBlending,depthWrite:false});
+  var cells=0;
+  cells+=buildInstanced(poles,new THREE.CylinderGeometry(0.42,0.55,1,6),poleMat,0);
+  cells+=buildInstanced(heads,new THREE.BoxGeometry(1,1,1),lampHeadMat,0);
+  /* pools: flat circles; buildInstanced composes Y-rotation only, so bake
+     the -90deg X into the geometry */
+  var poolGeo=new THREE.CircleGeometry(27,18);poolGeo.rotateX(-Math.PI/2);
+  cells+=buildInstanced(pools,poolGeo,poolMat,0);
+  ART.stats.lamps=poles.length;ART.stats.lampCells=cells;
+}
+function nightFactor(){
+  var hour=12;
+  try{hour=(typeof nr15WorldHour==='function')?nr15WorldHour(S.clock):12;}catch(e){}
+  return clamp((hour-17.5)/2,0,1); /* dusk ramp 17:30 -> 19:30, holds */
+}
+var lastNight=-1;
+function lampTick(){
+  var n=nightFactor();
+  if(Math.abs(n-lastNight)<0.01)return;
+  lastNight=n;ART.stats.night=Math.round(n*100)/100;
+  if(poolMat)poolMat.opacity=n*0.16;
+  if(lampHeadMat)lampHeadMat.color.setRGB(
+    0.55+0.45*n,0.57+0.32*n,0.59-0.05*n); /* grey -> warm sodium */
+}
+
+/* ---------- 3 · FACE DETAIL (shared-texture head decal) ---------- */
+var faceMats=null,faceGeo=null;
+function makeFaceMats(){
+  if(faceMats)return faceMats;
+  faceMats=[];
+  var variants=[
+    {brow:0.16,beard:0.0,mouth:0.72},
+    {brow:0.22,beard:0.35,mouth:0.70},
+    {brow:0.13,beard:0.0,mouth:0.74},
+    {brow:0.19,beard:0.55,mouth:0.71}
+  ];
+  variants.forEach(function(v){
+    var tex=canvasTex(128,160,function(g,w,h){
+      g.clearRect(0,0,w,h);
+      g.fillStyle='rgba(24,18,14,0.92)';
+      /* brows */
+      g.fillRect(w*0.20,h*v.brow,w*0.22,h*0.035);
+      g.fillRect(w*0.58,h*v.brow,w*0.22,h*0.035);
+      /* eyes */
+      g.beginPath();g.ellipse(w*0.31,h*0.34,w*0.055,h*0.038,0,0,7);g.fill();
+      g.beginPath();g.ellipse(w*0.69,h*0.34,w*0.055,h*0.038,0,0,7);g.fill();
+      /* nose shadow */
+      g.fillStyle='rgba(60,40,28,0.45)';
+      g.fillRect(w*0.475,h*0.40,w*0.05,h*0.16);
+      /* mouth */
+      g.fillStyle='rgba(70,34,30,0.85)';
+      g.fillRect(w*0.38,h*v.mouth,w*0.24,h*0.028);
+      /* beard shadow */
+      if(v.beard>0){
+        g.fillStyle='rgba(26,20,16,'+(0.35*v.beard+0.2)+')';
+        g.beginPath();g.ellipse(w*0.5,h*0.86,w*0.34,h*0.20,0,0,7);g.fill();
+      }
+    });
+    faceMats.push(new THREE.MeshBasicMaterial({map:tex,transparent:true,
+      depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2}));
+  });
+  faceGeo=new THREE.PlaneGeometry(1,1.25);
+  return faceMats;
+}
+function faceTick(fig){
+  try{
+    var u=fig&&fig.userData;if(!u)return;
+    var arch=u.cmb&&u.cmb.arch;
+    if(arch==='heroChico'||arch==='heroSunny'){
+      if(!u.nrArtFaceSkip){u.nrArtFaceSkip=true;ART.stats.facesSkippedHero++;}
+      return; /* release gates: owner-supplied models, untouched */
+    }
+    var mats=makeFaceMats();
+    var seed=Math.abs(Math.floor((u.seed||0)*997))%4;
+    if(u.cmb&&u.cmbOn&&u.cmb.pivots&&u.cmb.pivots.Head){
+      var head=u.cmb.pivots.Head;
+      if(u.nrArtFace&&u.nrArtFace.parent===head)return;
+      if(u.nrArtFace&&u.nrArtFace.parent)u.nrArtFace.parent.remove(u.nrArtFace);
+      var m=new THREE.Mesh(faceGeo,mats[seed]);
+      m.name='NRART_FACE';
+      m.position.set(0,0.10,0.108); /* GLB faces +Z in the flip wrapper */
+      m.scale.setScalar(0.135);
+      head.add(m);u.nrArtFace=m;ART.stats.faces++;
+    }else if(!u.cmb&&u.head&&u.head.parent){
+      if(u.nrArtFace&&u.nrArtFace.parent===u.head.parent)return;
+      if(u.nrArtFace&&u.nrArtFace.parent)u.nrArtFace.parent.remove(u.nrArtFace);
+      var m2=new THREE.Mesh(faceGeo,mats[seed]);
+      m2.name='NRART_FACE';
+      m2.position.set(0,3.5,-3.62);m2.rotation.y=Math.PI; /* forward -Z */
+      m2.scale.setScalar(4.4);
+      u.head.parent.add(m2);u.nrArtFace=m2;ART.stats.faces++;
+    }
+  }catch(e){ART.stats.errors++;}
+}
+
+/* ---------- 4 · TRAFFIC VARIETY DRESSING ---------- */
+function hasGLBDress(mesh){
+  var found=false;
+  try{mesh.traverse(function(o){
+    if(o.name&&/MC65|RC40|NR48_CHARGER|NR55/.test(o.name))found=true;
+  });}catch(e){}
+  return found;
+}
+function roofY(mesh,fallback){
+  try{
+    if(THREE.Box3){var bb=new THREE.Box3().setFromObject(mesh);
+      if(isFinite(bb.max.y)&&bb.max.y>8&&bb.max.y<30)return bb.max.y;}
+  }catch(e){}
+  return fallback;
+}
+function dressTaxi(mesh){
+  var sign=new THREE.Mesh(new THREE.BoxGeometry(6.4,2.2,2.6),
+    signMat('TAXI','#f5d90a','#14161a'));
+  sign.position.set(0,roofY(mesh,16.5)+1.1,0);sign.name='NRART_TAXI_SIGN';mesh.add(sign);
+  for(var s=-1;s<=1;s+=2){
+    var roundel=new THREE.Mesh(new THREE.CircleGeometry(2.6,16),
+      signMat('PRIVATE HIRE','#f2f3f5','#14161a'));
+    roundel.position.set(s*8.15,8.6,-1);roundel.rotation.y=s*Math.PI/2;
+    mesh.add(roundel);
+  }
+  if(mesh.userData.bodyMat&&mesh.userData.bodyMat.color)
+    mesh.userData.bodyMat.color.setHex(0xf2f3f5); /* white private-hire */
+  ART.stats.taxis++;
+}
+function dressVan(mesh){
+  /* trades conversion: solid cargo box over the rear, side signage */
+  var cargo=new THREE.Mesh(new THREE.BoxGeometry(14.6,9.5,17),
+    new THREE.MeshLambertMaterial({color:0xe8e6df}));
+  cargo.position.set(0,13.6,7.5);cargo.name='NRART_CARGO';mesh.add(cargo);
+  var panelMat=signMat('ROCHDALE REMOVALS','#e8e6df','#244f75');
+  for(var s=-1;s<=1;s+=2){
+    var panel=new THREE.Mesh(new THREE.PlaneGeometry(15,4.6),panelMat);
+    panel.position.set(s*7.36,14.4,7.5);panel.rotation.y=s*Math.PI/2;
+    mesh.add(panel);
+  }
+  var seam=new THREE.Mesh(new THREE.BoxGeometry(0.3,8.6,0.3),
+    new THREE.MeshLambertMaterial({color:0x3c4248}));
+  seam.position.set(0,13.4,16.1);mesh.add(seam);
+  ART.stats.vans++;
+}
+function dressService(mesh,role){
+  var text=role==='delivery'?'CASH & CARRY':role==='council'?'ROCHDALE COUNCIL':null;
+  if(!text)return;
+  var mat=signMat(text,'#f0eee8','#244f75');
+  for(var s=-1;s<=1;s+=2){
+    var panel=new THREE.Mesh(new THREE.PlaneGeometry(16,4.8),mat);
+    panel.position.set(s*8.12,14.6,4);panel.rotation.y=s*Math.PI/2;
+    mesh.add(panel);
+  }
+  ART.stats.signage++;
+}
+function refreshPolice(mesh){
+  if(!mesh||mesh.userData.nrArtPolice)return;
+  mesh.userData.nrArtPolice=true;
+  /* second Battenburg row + POLICE flank text + rear chevrons, over the
+     shipped checks (makePoliceMesh) — refresh, not replacement */
+  var blue=new THREE.MeshBasicMaterial({color:0x2456c8});
+  var yel=new THREE.MeshBasicMaterial({color:0xf5d90a});
+  for(var bs=0;bs<6;bs++){
+    var bz=-12.5+bs*5;
+    [-1,1].forEach(function(s){
+      var cell=new THREE.Mesh(new THREE.BoxGeometry(0.5,2.2,4.6),
+        (bs%2?blue:yel));
+      cell.position.set(s*8.15,9.9,bz);mesh.add(cell);
+    });
+  }
+  var mat=signMat('POLICE','#f4f6f8','#2456c8');
+  [-1,1].forEach(function(s){
+    var panel=new THREE.Mesh(new THREE.PlaneGeometry(11,2.6),mat);
+    panel.position.set(s*8.18,12.6,1);panel.rotation.y=s*Math.PI/2;
+    mesh.add(panel);
+  });
+  for(var cI=0;cI<4;cI++){
+    var chev=new THREE.Mesh(new THREE.BoxGeometry(3.4,1.7,0.4),
+      cI%2?yel:new THREE.MeshBasicMaterial({color:0xd8342a}));
+    chev.position.set(-5.4+cI*3.6,7.6,18.2);chev.rotation.z=cI%2?0.5:-0.5;
+    mesh.add(chev);
+  }
+  ART.stats.policeRefreshed++;
+}
+var lastTrafficScan=0;
+function trafficTick(now){
+  if(now-lastTrafficScan<2000)return;
+  lastTrafficScan=now;
+  try{
+    if(typeof traffic!=='undefined'&&traffic){
+      traffic.forEach(function(t){
+        if(!t||!t.mesh||t.mesh.userData.nrArtDressed)return;
+        if(t.nr44Service){
+          t.mesh.userData.nrArtDressed='service';
+          dressService(t.mesh,t.nr44Service);return;
+        }
+        if(!t.mesh.userData.nr102CivilianCar||hasGLBDress(t.mesh))return;
+        var id=Math.abs(t.nr17Id||0)%9;
+        if(id===4){t.mesh.userData.nrArtDressed='taxi';dressTaxi(t.mesh);}
+        else if(id===7){t.mesh.userData.nrArtDressed='van';dressVan(t.mesh);}
+      });
+    }
+  }catch(e){ART.stats.errors++;}
+  try{
+    if(typeof police!=='undefined'&&police)refreshPolice(police.mesh);
+    if(typeof police2!=='undefined'&&police2)refreshPolice(police2.mesh);
+  }catch(e){ART.stats.errors++;}
+}
+
+/* ---------- build + ticks ---------- */
+function build(){
+  if(ART.stats.built)return;
+  try{
+    if(typeof THREE==='undefined'||typeof scene==='undefined'||!scene)return;
+    root=new THREE.Group();root.name='NRART_ROOT';scene.add(root);
+    buildKit();
+    buildLamps();
+    ART.stats.built=true;
+    lampTick();
+  }catch(e){ART.stats.errors++;}
+}
+build();
+/* faces ride the existing animator; lamp/traffic ticks ride camPlace.
+   Both wraps call the original first and compose with the motion
+   module's wraps in either splice order. */
+if(typeof animateFigure==='function'){
+  var origAnimate=animateFigure;
+  animateFigure=function(fig,dt,speed,run,dive,ambient){
+    var r=origAnimate(fig,dt,speed,run,dive,ambient);
+    if(ART.enabled)faceTick(fig);
+    return r;
+  };
+}
+if(typeof camPlace==='function'){
+  var origCamPlace=camPlace;
+  camPlace=function(cx,cz,h,tilt,hMin,hMax){
+    var r=origCamPlace(cx,cz,h,tilt,hMin,hMax);
+    if(!ART.stats.built)build();
+    if(root)root.visible=ART.enabled;
+    if(ART.enabled){
+      var now=(typeof performance!=='undefined'&&performance.now)?performance.now():Date.now();
+      lampTick();trafficTick(now);
+    }
+    return r;
+  };
+}
+ART.state=function(){
+  return {version:ART.version,enabled:ART.enabled,built:ART.stats.built,
+    kit:{bays:ART.stats.kitBays,porches:ART.stats.kitPorches,
+         ridges:ART.stats.kitRidges,pots:ART.stats.kitPots,cells:ART.stats.kitCells},
+    lamps:{count:ART.stats.lamps,cells:ART.stats.lampCells,night:ART.stats.night},
+    faces:ART.stats.faces,facesSkippedHero:ART.stats.facesSkippedHero,
+    traffic:{taxis:ART.stats.taxis,vans:ART.stats.vans,
+             signage:ART.stats.signage,policeRefreshed:ART.stats.policeRefreshed},
+    errors:ART.stats.errors};
+};
+})();
+
+
+/* ===== FIX-PREVIEW SPLICE: fix-ui/ui_module.js ===== */
+/* ================= NR UI — GTA-streamlined HUD (ui-3, owner ask 2026-12-10)
+   "Make the hud more streamlined like gta." Presentation only, CSS reposition
+   + restyle, no handlers replaced, reversible by removing this layer.
+   GTA grammar applied: no plates where text+shadow reads fine; money green
+   and right-aligned top-right with weapon under it; minimap top-left with
+   health/car bars directly beneath it; heat as a slim bar under location;
+   objective as plain small-caps text down the left column; speed as plain
+   numbers above the pedals; pedals translucent. Tasks still start collapsed
+   via the game's own toggle, and the spawn re-expand settle-click now
+   cancels if the player touches the header first (QA finding). ============ */
+try{(function(){
+'use strict';
+var VERSION='ui-3-gta';
+var SH='text-shadow:0 1px 3px rgba(0,0,0,.9),0 0 8px rgba(0,0,0,.55) !important;';
+var CLEAR='background:transparent !important;border:none !important;box-shadow:none !important;backdrop-filter:none !important;';
 var css=[
-/* ---- v1 simplification ---- */
-'#tasksPanel{top:112px !important;width:308px !important;}',
-'#nrGtaWeapon{top:64px !important;}',
-'.pill{height:36px !important;}',
-'.pill .k{font-size:10px !important;}',
-'.pill .v{font-size:15px !important;}',
-'#feed41Btn,#h24HistBtn{height:36px !important;font-size:12px !important;}',
-'#sideFeed{opacity:.92;}',
-'#taskList{font-size:12px !important;line-height:1.25 !important;}',
-'#tasksActions .btn{height:38px !important;}',
-/* ---- v2 mockup reskin: dark navy plates, gold trim ---- */
 '#hud{font-family:"Segoe UI",system-ui,Roboto,Arial,sans-serif !important;}',
-'.bar{'+PLATE+'border-radius:14px !important;padding:4px 6px !important;}',
-'.bar .pill{background:transparent !important;border:none !important;border-right:1px solid rgba(217,168,78,.25) !important;border-radius:0 !important;color:#f4ecd9 !important;}',
-'.bar .pill:last-of-type{border-right:none !important;}',
-'.iconBtn{background:rgba(20,28,44,.9) !important;border:1px solid rgba(217,168,78,.35) !important;border-radius:10px !important;color:#f0cd7a !important;}',
-'#nrGtaWeapon{'+PLATE+'border-radius:10px !important;letter-spacing:.12em !important;text-transform:uppercase !important;}',
-'#nrGtaWeapon .wn{color:#f4ecd9 !important;font-size:12px !important;}',
-'#tasksPanel{'+PLATE+'border-radius:12px !important;}',
-'#tasksHead{letter-spacing:.18em !important;color:#f0cd7a !important;font-size:14px !important;}',
-'#h24MmWrap{border-radius:50% !important;border:2px solid rgba(217,168,78,.55) !important;overflow:hidden !important;box-shadow:0 4px 16px rgba(0,0,0,.5) !important;}',
-'#h24Loc{'+PLATE+'border-radius:10px !important;}',
-'#h24LocName{color:#f4ecd9 !important;letter-spacing:.06em !important;text-transform:uppercase !important;font-size:13px !important;}',
-'#h24Heat{'+PLATE+'border-radius:9px !important;}',
-'#h24HeatBarO{height:3px !important;border-radius:2px !important;}',
-'#feed41Btn,#h24HistBtn{'+PLATE+'border-radius:9px !important;color:#f4ecd9 !important;}',
-'.feedItem{'+PLATE+'border-radius:8px !important;}',
-'#cr64Chip{'+PLATE+'border-radius:10px !important;color:#f4ecd9 !important;}',
-/* ---- bottom dashboard: bars + speed dial ---- */
-'#hpDock{left:50% !important;right:auto !important;transform:translateX(-315px) !important;bottom:26px !important;top:auto !important;'+PLATE+'border-radius:12px !important;padding:6px 10px !important;}',
-'#hpOuter{height:10px !important;border-radius:5px !important;}',
-'#carOuter{height:7px !important;border-radius:4px !important;}',
-'#speedCluster{left:50% !important;right:auto !important;transform:translateX(-50%) !important;bottom:8px !important;top:auto !important;}',
-'#spdMain{width:96px !important;height:96px !important;border-radius:50% !important;'+PLATE.replace('rgba(8,13,24,.86)','rgba(8,13,24,.92)')+'border:3px solid rgba(217,168,78,.65) !important;display:flex !important;align-items:center !important;justify-content:center !important;}',
-'#spdVal{font-size:36px !important;color:#f4ecd9 !important;font-weight:700 !important;}',
-'#spdUnit{font-size:11px !important;color:#f0cd7a !important;letter-spacing:.15em !important;}',
-/* ---- pedals panel + joystick ---- */
-'#pedals{'+PLATE+'border-radius:16px !important;padding:6px !important;}',
-'.btn.pedal{border-radius:10px !important;border:1px solid rgba(217,168,78,.3) !important;background:rgba(20,28,44,.88) !important;color:#f4ecd9 !important;}',
-'#gasBtn{background:rgba(22,90,52,.85) !important;}',
-'#brakeBtn{background:rgba(120,32,32,.85) !important;}',
-'#dStick42{border-radius:50% !important;border:2px solid rgba(217,168,78,.4) !important;background:rgba(8,13,24,.55) !important;}',
-'#dStickKnob42{background:radial-gradient(circle at 35% 35%, #3a465e, #141c2c) !important;border:1px solid rgba(217,168,78,.5) !important;}'
+/* ---- top-right: money / rep / clock, no plate ---- */
+'.bar{'+CLEAR+'padding:2px 4px !important;}',
+'.bar .pill{background:transparent !important;border:none !important;color:#fff !important;height:auto !important;'+SH+'}',
+'.pill .k{display:none !important;}',
+'#dayClock .k{display:inline !important;font-size:11px !important;color:#d8d8d8 !important;margin-right:4px !important;}',
+'#hCash{color:#8ee06a !important;font-size:21px !important;font-weight:700 !important;}',
+'#hRep{color:#fff !important;font-size:17px !important;font-weight:600 !important;}',
+'#hClock{color:#fff !important;font-size:16px !important;font-weight:600 !important;}',
+'.iconBtn{width:36px !important;height:36px !important;background:rgba(10,14,22,.45) !important;border:1px solid rgba(255,255,255,.18) !important;border-radius:50% !important;color:#eee !important;}',
+/* ---- weapon under money, plain text ---- */
+'#nrGtaWeapon{top:52px !important;right:14px !important;'+CLEAR+SH+'}',
+'#nrGtaWeapon .wn{color:#fff !important;font-size:13px !important;letter-spacing:.1em !important;text-transform:uppercase !important;}',
+/* ---- left column: minimap, location, heat, bars ---- */
+'#h24MmWrap{border-radius:50% !important;border:2px solid rgba(255,255,255,.35) !important;overflow:hidden !important;box-shadow:0 2px 10px rgba(0,0,0,.5) !important;}',
+'#h24Loc{'+CLEAR+SH+'}',
+'#h24LocName{color:#fff !important;font-size:14px !important;font-weight:600 !important;letter-spacing:.04em !important;}',
+'#h24LocSub{color:#cfd6e4 !important;font-size:12px !important;}',
+'#h24Heat{'+CLEAR+SH+'opacity:1 !important;}',
+'#h24HeatBarO{height:4px !important;border-radius:2px !important;background:rgba(255,255,255,.18) !important;}',
+'#hpDock{left:10px !important;right:auto !important;top:162px !important;bottom:auto !important;transform:none !important;width:196px !important;'+CLEAR+'padding:0 !important;}',
+'.hpLbl{display:none !important;}',
+'#hpOuter{height:7px !important;border-radius:2px !important;background:rgba(255,255,255,.18) !important;}',
+'#hpFill{background:#57c84c !important;}',
+'#carOuter{height:5px !important;border-radius:2px !important;background:rgba(255,255,255,.18) !important;margin-top:3px !important;}',
+'#carFill{background:#4aa3e0 !important;}',
+/* ---- feed/alerts: small text buttons ---- */
+'#sideFeed{top:196px !important;opacity:.95;}',
+'#feed41Btn,#h24HistBtn{height:28px !important;font-size:12px !important;'+CLEAR+'color:#e8ecf4 !important;'+SH+'text-align:left !important;padding:0 6px !important;}',
+'.feedItem{background:rgba(8,12,20,.55) !important;border:none !important;border-radius:6px !important;color:#eef2f8 !important;}',
+/* ---- objective/tasks: plain text down the left ---- */
+'#tasksPanel{left:10px !important;right:auto !important;top:262px !important;width:252px !important;'+CLEAR+'}',
+'#tasksHead{height:auto !important;padding:2px 0 !important;letter-spacing:.16em !important;color:#f0cd7a !important;font-size:12px !important;'+SH+'}',
+'#tasksBody{background:rgba(8,12,20,.6) !important;border-radius:8px !important;padding:6px 8px !important;}',
+'#taskList{font-size:12px !important;line-height:1.3 !important;color:#eef2f8 !important;}',
+'#tasksActions .btn{height:36px !important;}',
+'#cr64Chip{'+CLEAR+'color:#fff !important;'+SH+'}',
+/* ---- speed: plain numbers above pedals ---- */
+'#speedCluster{left:auto !important;right:16px !important;bottom:152px !important;top:auto !important;transform:none !important;}',
+'#spdMain{width:auto !important;height:auto !important;'+CLEAR+'display:block !important;text-align:right !important;}',
+'#spdVal{font-size:34px !important;color:#fff !important;font-weight:700 !important;'+SH+'}',
+'#spdUnit{font-size:12px !important;color:#d8d8d8 !important;letter-spacing:.12em !important;'+SH+'}',
+/* ---- pedals + joystick: translucent ---- */
+'#pedals{background:rgba(8,12,20,.45) !important;border:1px solid rgba(255,255,255,.12) !important;border-radius:14px !important;padding:5px !important;backdrop-filter:none !important;}',
+'.btn.pedal{border-radius:9px !important;border:1px solid rgba(255,255,255,.16) !important;background:rgba(16,22,34,.62) !important;color:#f2f4f8 !important;}',
+'#gasBtn{background:rgba(22,90,52,.72) !important;}',
+'#brakeBtn{background:rgba(120,32,32,.72) !important;}',
+'#dStick42{border-radius:50% !important;border:2px solid rgba(255,255,255,.22) !important;background:rgba(8,12,20,.35) !important;}',
+'#dStickKnob42{background:radial-gradient(circle at 35% 35%, #3a465e, #141c2c) !important;border:1px solid rgba(255,255,255,.3) !important;}'
 ].join('\n');
 var st=document.createElement('style');st.id='nrUiStyle';st.textContent=css;
 (document.body||document.head||document.documentElement).appendChild(st);
-var collapsed=false, clicks=0;
+var collapsed=false, clicks=0, playerTouched=false;
 function bodyVisible(){
   var b=document.getElementById('tasksBody');
   return !!b&&b.getBoundingClientRect().height>4;
@@ -41845,14 +44933,17 @@ function tryCollapse(force){
   if(bodyVisible()&&(force||clicks===0)){head.click();clicks++;}
   collapsed=!bodyVisible();
 }
+document.addEventListener('pointerdown',function(e){
+  if(e.target&&e.target.closest&&e.target.closest('#tasksHead'))playerTouched=true;
+},true);
 var iv=setInterval(function(){
   var hud=document.getElementById('hud');
   if(hud&&hud.className.indexOf('on')>=0)tryCollapse(false);
 },900);
-/* the objective system re-expands the panel once at spawn; click again after it settles */
-setTimeout(function(){tryCollapse(true);},9000);
+/* objective system re-expands once at spawn; settle-click only if untouched */
+setTimeout(function(){if(!playerTouched)tryCollapse(true);},9000);
 setTimeout(function(){clearInterval(iv);collapsed=!bodyVisible();},15000);
-window.__NRUI={version:VERSION,state:function(){return {version:VERSION,tasksCollapsed:collapsed,collapseClicks:clicks,styleApplied:!!document.getElementById('nrUiStyle')};}};
+window.__NRUI={version:VERSION,state:function(){return {version:VERSION,tasksCollapsed:collapsed,collapseClicks:clicks,playerTouched:playerTouched,styleApplied:!!document.getElementById('nrUiStyle')};}};
 })();}catch(e){}
 
 if(window.__daleBoot)window.__daleBoot.gameReady();
