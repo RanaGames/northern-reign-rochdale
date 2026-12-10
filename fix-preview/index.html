@@ -39305,6 +39305,185 @@ if(window.__NRClimb&&typeof window.__NRClimb.registerSegment==='function'){
 window.__NRClimbSegPack={version:'segments-1',registered:done,total:SEGS.length};
 })();
 
+
+/* ===== FIX-PREVIEW SPLICE: fix-entry/hardening_module.js ===== */
+/* ================= NR ENTRY HARDENING — insurance pass for the on-foot -> driving
+   shut-off (additive layer, in-IIFE splice; prototype from the fix-entry lane, NOT in
+   the live build). Owner reports the shut-offs have stopped; this spreads the entry
+   cold-starts that DIAGNOSIS.md ranked, using only hooks reachable from module scope:
+
+   1. Flip detection by polling `footMode` every 30 ms (the flip itself is NOT
+      hookable from module scope — see NOTES.md for the minimal splice that would
+      make it exact; window.__NRHardening.noteFlip() is provided for that splice).
+   2. RS43 real-car-sound start is gated for 1200 ms after a flip, via the one
+      handle RS43 exposes: window.__RS43.ok is read by its own 100 ms tick.
+   3. NR84 pack engine (nrPackMotor) is deferred for 700 ms after a flip by
+      wrapping the function; nr62Motor already falls back to the synth engine
+      when nrPackMotor returns false, so the gap is inaudible as a failure.
+   4. NR85 gets a REAL kill on mobile: NR85.disabled=true (the flag nr85Render
+      actually gates on) + nrHotDisposePost() to free any allocated target.
+      This supersedes __NRMobilePerf's NR85.active toggling, which the renderer
+      ignores. Desktop untouched.
+   5. The adaptive pixel-ratio governor (nr15PerfTick) is frozen for 3000 ms
+      after a flip so it cannot answer the entry transient with a canvas
+      reallocation.
+   6. NR86 LOD repartition (nr86Tick) is skipped for 1200 ms after a flip.
+   7. NR41 driver dent rebuild (nr41DentUpdate, primary/driver only) is
+      deferred for 1000 ms after a flip on mobile.
+   8. Mobile only: backdrop-filter is stripped from the driving HUD cluster /
+      pedals / steer buttons (per-frame compositor cost over the WebGL canvas).
+
+   Deliberately NOT touched: physics, entry sites, the vehicle animation, save
+   keys, the NR84 warm queue (see NOTES.md), RS43's buffers (closure — see
+   NOTES.md), traffic/police, the camera. Every wrap is guarded and read back;
+   if a name is not in scope at the splice point the piece stays inert and
+   state() reports wrapped:false for it. ================= */
+try{(function(){
+var VERSION='1.0';
+var isMobile=false;
+try{isMobile=!!(typeof NRHot!=='undefined'&&NRHot&&NRHot.mobile);}catch(e){}
+if(!isMobile){try{isMobile=/iPhone|iPad|iPod|Android/i.test(navigator.userAgent||'')||(!!window.matchMedia&&matchMedia('(pointer:coarse)').matches&&Math.min(screen.width,screen.height)<900);}catch(e){}}
+
+var RSGATE_MS=1200, PACK_MS=700, PERF_MS=3000, LOD_MS=1200, DENT_MS=1000;
+var flips=0, lastFlipAt=0, wasFoot=null;
+var rsGates=0, rsHeld=false, rsPrevOk=null;
+var packDeferred=0, perfSkipped=0, lodSkipped=0, dentDeferred=0;
+var nr85Kills=0, nr85Disposed=0;
+var wrapped={pack:false, perf:false, lod:false, dent:false};
+var cssOn=false;
+
+function sinceFlip(){return lastFlipAt?performance.now()-lastFlipAt:1e9;}
+function inWindow(ms){return sinceFlip()<ms;}
+
+/* ---------- 4. NR85 real kill (mobile only) ---------- */
+function killNR85(){
+  if(!isMobile)return;
+  try{
+    if(typeof NR85!=='undefined'&&NR85){
+      if(!NR85.disabled){NR85.disabled=true;nr85Kills++;}
+      if(NR85.rt&&typeof nrHotDisposePost==='function'){nrHotDisposePost();nr85Disposed++;}
+    }
+  }catch(e){}
+}
+killNR85();
+
+/* ---------- 8. driving HUD backdrop-filter strip (mobile only) ---------- */
+if(isMobile){
+  try{
+    var st=document.createElement('style');st.id='nrHardeningStyle';
+    st.textContent='body.driving #speedCluster,body.driving .pedal,body.driving .steerBtn{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}';
+    document.head.appendChild(st);cssOn=true;
+  }catch(e){}
+}
+
+/* ---------- 3. defer the NR84 pack engine right after a flip ---------- */
+try{
+  if(typeof nrPackMotor==='function'){
+    var origPackMotor=nrPackMotor;
+    var packWrap=function(p,gas,maxSpd,dt,enabled){
+      if(enabled&&inWindow(PACK_MS)){packDeferred++;return false;}
+      return origPackMotor(p,gas,maxSpd,dt,enabled);
+    };
+    nrPackMotor=packWrap;
+    wrapped.pack=(nrPackMotor===packWrap);
+    if(!wrapped.pack)nrPackMotor=origPackMotor;
+  }
+}catch(e){}
+
+/* ---------- 5. freeze the adaptive pixel-ratio governor across the flip ---------- */
+try{
+  if(typeof nr15PerfTick==='function'){
+    var origPerfTick=nr15PerfTick;
+    var perfWrap=function(ms,active){
+      if(active&&inWindow(PERF_MS)){perfSkipped++;return;}
+      return origPerfTick(ms,active);
+    };
+    nr15PerfTick=perfWrap;
+    wrapped.perf=(nr15PerfTick===perfWrap);
+    if(!wrapped.perf)nr15PerfTick=origPerfTick;
+  }
+}catch(e){}
+
+/* ---------- 6. skip NR86 LOD repartition during the entry window ---------- */
+try{
+  if(typeof nr86Tick==='function'){
+    var origLodTick=nr86Tick;
+    var lodWrap=function(now){
+      if(inWindow(LOD_MS)){lodSkipped++;return;}
+      return origLodTick(now);
+    };
+    nr86Tick=lodWrap;
+    wrapped.lod=(nr86Tick===lodWrap);
+    if(!wrapped.lod)nr86Tick=origLodTick;
+  }
+}catch(e){}
+
+/* ---------- 7. defer the driver's NR41 dent rebuild (mobile, primary only) ---------- */
+try{
+  if(typeof nr41DentUpdate==='function'){
+    var origDentUpdate=nr41DentUpdate;
+    var dentWrap=function(a,zones,damage,q){
+      var primary=!q||(typeof NR41Dent!=='undefined'&&q===NR41Dent);
+      if(isMobile&&primary&&a&&a.kind==='driver'&&inWindow(DENT_MS)){dentDeferred++;return;}
+      return origDentUpdate(a,zones,damage,q);
+    };
+    nr41DentUpdate=dentWrap;
+    wrapped.dent=(nr41DentUpdate===dentWrap);
+    if(!wrapped.dent)nr41DentUpdate=origDentUpdate;
+  }
+}catch(e){}
+
+/* ---------- 1+2. flip polling + RS43 gate ---------- */
+function noteFlip(){
+  lastFlipAt=performance.now();flips++;
+  killNR85();
+  /* gate RS43 for this entry: its tick reads RS.ok before doing anything.
+     Only gate a start (not playing); never resurrect an errored module —
+     rsPrevOk restores exactly the value found. */
+  try{
+    var rs=window.__RS43;
+    if(rs&&!rs.playing&&rs.ok){rsPrevOk=rs.ok;rs.ok=false;rsHeld=true;rsGates++;}
+    /* opportunistic: if a future RS43 exposes warm() (see NOTES.md splice),
+       buffers get decoded on foot instead of at entry. Absent today. */
+  }catch(e){}
+}
+function poll(){
+  try{
+    var foot=(typeof footMode!=='undefined'&&!!footMode);
+    if(wasFoot===true&&foot===false)noteFlip();
+    wasFoot=foot;
+    if(rsHeld&&sinceFlip()>=RSGATE_MS){
+      var rs2=window.__RS43;
+      if(rs2&&rsPrevOk!==null)rs2.ok=rsPrevOk;
+      rsHeld=false;rsPrevOk=null;
+    }
+    /* RS43 warm-on-foot, if the optional handle ever exists */
+    if(foot&&window.__RS43&&typeof window.__RS43.warm==='function'){
+      try{window.__RS43.warm();}catch(e){}
+    }
+  }catch(e){}
+}
+setInterval(poll,30);
+
+window.__NRHardening={
+  version:VERSION,
+  noteFlip:noteFlip,
+  state:function(){
+    var rs=null;try{rs=window.__RS43?{ok:window.__RS43.ok,playing:window.__RS43.playing,started:window.__RS43.started,err:window.__RS43.err}:null;}catch(e){}
+    var post=null;try{post=(typeof NR85!=='undefined'&&NR85)?{disabled:!!NR85.disabled,active:!!NR85.active,hasRT:!!NR85.rt}:null;}catch(e){}
+    return {version:VERSION,mobile:isMobile,flips:flips,sinceFlipMs:Math.round(Math.min(sinceFlip(),999999)),
+      windows:{rsGate:RSGATE_MS,pack:PACK_MS,perf:PERF_MS,lod:LOD_MS,dent:DENT_MS},
+      rs43:{state:rs,held:rsHeld,gates:rsGates},
+      packMotor:{wrapped:wrapped.pack,deferredCalls:packDeferred},
+      perfTick:{wrapped:wrapped.perf,skippedCalls:perfSkipped},
+      lodTick:{wrapped:wrapped.lod,skippedCalls:lodSkipped},
+      dent:{wrapped:wrapped.dent,deferredCalls:dentDeferred},
+      nr85:{state:post,kills:nr85Kills,disposed:nr85Disposed},
+      cssStripped:cssOn};
+  }
+};
+})();}catch(e){console.error('NR entry hardening module failed',e);}
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
