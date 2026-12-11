@@ -45346,7 +45346,7 @@ ART.state=function(){
 if(window.__NRCast)return;
 var CAST={
   version:'0.1-prototype',enabled:true,
-  base:(typeof window!=='undefined'&&window.__NRCastBase)||'cast-preview/',
+  base:(typeof window!=='undefined'&&window.__NRCastBase)||((typeof location!=='undefined'&&/fix-preview/.test(location.pathname))?'../cast-preview/':'cast-preview/'),
   figureH:16.7,           /* game figure height, world units */
   roadmanCap:6,roadmanRange:280,roadmanKeep:360,
   assets:{
