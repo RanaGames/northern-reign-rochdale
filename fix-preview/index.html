@@ -36893,6 +36893,453 @@ window.addEventListener('keydown',function(e){if(!R)return;var k=e.key.toLowerCa
  window.addEventListener('pagehide',function(){if(state.room)fetch(state.base+path('leave'),{method:'POST',headers:{Authorization:'Bearer '+state.token,'Content-Type':'application/json'},body:'{}',keepalive:true}).catch(function(){});});
 })();
 
+/* ===== NR RACE (waypoints off, finish-line laps, barricades) ===== */
+/* ============================================================================
+   NR RACE FIX — checkpoints OFF, first-to-finish / lap-on-crossing,
+   barricaded course (owner directive 2026-12-10, verbatim in NOTES.md).
+   HQ integrates; dev copy only, no live/staging edits, no probes.
+
+   *** SPLICE POINT — READ THIS ***
+   Street Circuit is its own IIFE (live-stack-v8 L36295-36897) inside
+   the main closure. R, frame, gateUpdate, complete, tickBot, at,
+   projection etc. exist ONLY in that scope; from the usual
+   gameReady anchor they are unreachable (only window.__DALE_RACE
+   {active,focus,frame,quit,audit,sessionSnapshot} escapes, L36896,
+   and it cannot change lap/gate logic). Therefore this module must
+   be spliced INSIDE the Street Circuit IIFE, immediately before
+   `window.__DALE_RACE={...}` at L36896. Spliced anywhere else it
+   installs nothing, reports installed.internal=false in
+   __NRRace.state(), and fakes nothing. See NOTES.md seam map.
+
+   WHAT IT DOES (wraps only, no shipped line edited):
+   1. Checkpoints off: nr81GateCheck -> false (player never gated),
+      gateUpdate -> gate marker hidden, nr58Decorate -> course arrows
+      never spawn, turn-arrow HUD hidden, CP HUD repurposed to
+      lap/finish-distance, checkpoint warning copy scrubbed.
+      Bots were never checkpoint-gated (distance-based, tickBot
+      L36643 / nr56BotProgress L36647) and still drive the route.
+   2. Win/laps: own finish-line crossing detection for the player
+      (bots already finish on distance). Position/progress from
+      nearest point on the course polyline, unwrapped and credited
+      only while near the course; a lap counts only on a genuine
+      crossing in race direction after covering >=85% of the course
+      since the last crossing. complete()/classification()/rank()
+      and all rewards/records (dale.streetCircuit.*) untouched.
+   3. Barricades: instanced red/white barrier segments lining both
+      course edges (offset from nr58Width), continuous across side-
+      street mouths, skipped where a building already blocks or a
+      neighbouring course leg would be fouled; collidable OBBs
+      resolved for player + bots; spawned into R.group so shipped
+      end() cleanup removes/disposes them. Ambient traffic/peds
+      inside the course corridor are hidden during the race.
+      Finish gantry added over the shipped checker line.
+   Preserved: start/countdown, opponents, rewards, records, quit/
+   cleanup, roam mode and every non-race mode (module stands down
+   unless a non-roam Street Circuit race is active).
+   ============================================================================ */
+try{(function(){
+'use strict';
+
+var CFG={
+  enabled:true,
+  lapCoverFrac:0.85,     /* course fraction that must be covered per lap */
+  creditOffMax:120,      /* u from polyline: beyond this, progress freezes */
+  finishLatMax:32,       /* u lateral tolerance at the finish line */
+  barricades:true,
+  barricadeStepMax:56,   /* u between barrier segment centres (scaled) */
+  barricadeMargin:7,     /* u beyond nr58Width drivable edge */
+  clearAmbient:true      /* hide ambient traffic/peds inside corridor */
+};
+
+var ST={
+  installed:{internal:false,frame:false,start:false,end:false,
+             gateCheck:false,gateUpdate:false,decorate:false,resetDriver:false},
+  errors:0,lastError:'',
+  mode:'idle',lapsTotal:0,lapsDone:0,position:0,
+  barricadesSpawned:0,barricadeContacts:0,
+  checkpointVisualsHidden:0,ambientCleared:0,
+  lapCrossings:0,invalidCrossings:0,coveredFrac:0
+};
+function nrRcErr(w,e){ST.errors++;ST.lastError=w+': '+((e&&e.message)||e);}
+function nrRcFin(v){return typeof v==='number'&&isFinite(v);}
+function nrRcClamp(v,a,b){return v<a?a:(v>b?b:v);}
+
+/* Internal-scope detection: every seam below is typeof-guarded. If
+   this file is spliced outside the Street Circuit IIFE, R/frame/at
+   are undefined here and the module reports unreachable, not fake. */
+var INTERNAL=(typeof frame==='function'&&typeof at==='function'&&
+              typeof projection==='function'&&typeof complete==='function');
+ST.installed.internal=INTERNAL;
+
+var SESS=null; /* per-race session, rebuilt on start, dropped on end */
+function nrRcActive(){
+  try{return !!(CFG.enabled&&INTERNAL&&typeof R!=='undefined'&&R&&
+    R.driver&&R.track&&R.mode!=='roam');}catch(e){return false;}
+}
+function nrRcEl(id){try{return document.getElementById(id);}catch(e){return null;}}
+
+/* ---------- barricades + gantry ---------- */
+function nrRcSpawnCourse(r){
+  var t=r.track,parts=[],solids=[];
+  var step=nrRcClamp(t.len/160,34,CFG.barricadeStepMax);
+  for(var d=step/2;d<t.len;d+=step){
+    var p=at(t,d);
+    for(var si=0;si<2;si++){
+      var side=si?1:-1;
+      var off=30;
+      try{if(typeof nr58Width==='function')off=nr58Width(t,d,side);}catch(e){}
+      off+=CFG.barricadeMargin;
+      var x=p.x+p.dz*side*off,z=p.z-p.dx*side*off;
+      try{if(typeof footBlocked==='function'&&footBlocked(x,z))continue;}catch(e){}
+      /* never foul a neighbouring leg of the course (hairpins,
+         shared carriageway): the barrier must sit off every leg */
+      var near=projection(t,x,z);
+      if(near.off<off-9)continue;
+      parts.push({x:x,y:3,z:z,h:Math.atan2(p.dx,p.dz),
+                  sx:4.4,sy:6,sz:step+2,red:((Math.round(d/step)+si)%2===0)});
+      solids.push({x:x,z:z,fx:p.dx,fz:p.dz,rx:p.dz,rz:-p.dx,
+                   hw:2.2,hl:step/2+1});
+    }
+  }
+  if(CFG.barricades&&parts.length&&typeof nr58Batch==='function'&&
+     typeof THREE!=='undefined'){
+    try{
+      var red=parts.filter(function(q){return q.red;});
+      var white=parts.filter(function(q){return !q.red;});
+      /* nr58Batch: instanced, nr85Owned, added to R.group, so shipped
+         end() traverse removes + disposes (L36613) */
+      if(red.length)nr58Batch(r.group,new THREE.BoxGeometry(1,1,1),mat(0xd43a2a),red);
+      if(white.length)nr58Batch(r.group,new THREE.BoxGeometry(1,1,1),mat(0xf2f2f2),white);
+    }catch(e){nrRcErr('barricade-visual',e);}
+  }
+  ST.barricadesSpawned=CFG.barricades?solids.length:0;
+  /* finish gantry over the shipped checker line (finishLine L36559) */
+  try{
+    if(typeof THREE!=='undefined'&&r.group){
+      var f=at(t,t.closed?0:t.len);
+      var half=34,gh=26;
+      var postGeo=new THREE.BoxGeometry(3,gh,3);
+      var postMat=new THREE.MeshBasicMaterial({color:0x22282e});
+      [-1,1].forEach(function(side){
+        var post=new THREE.Mesh(postGeo,postMat);
+        post.position.set(f.x+f.dz*side*half,gh/2,f.z-f.dx*side*half);
+        post.userData.nr85Owned=true;r.group.add(post);
+      });
+      var banner=new THREE.Mesh(new THREE.BoxGeometry(half*2+3,7,2),
+        new THREE.MeshBasicMaterial({color:0xffcd55}));
+      banner.position.set(f.x,gh+2,f.z);
+      banner.rotation.y=Math.atan2(f.dx,f.dz);
+      banner.userData.nr85Owned=true;r.group.add(banner);
+    }
+  }catch(e){nrRcErr('gantry',e);}
+  return solids;
+}
+function nrRcResolveBarricades(r){
+  if(!SESS||!SESS.solids||!SESS.solids.length)return;
+  if(typeof nr43Shape!=='function'||typeof nr43SAT!=='function')return;
+  var racers=[r.driver].concat(r.bots||[]);
+  for(var i=0;i<racers.length;i++){
+    var b=racers[i];
+    if(!b||b.finished||!nrRcFin(b.x)||!nrRcFin(b.z))continue;
+    var spec={w:16,l:34};
+    try{if(typeof CARS!=='undefined'&&CARS[b.key])spec=CARS[b.key];}catch(e){}
+    for(var j=0;j<SESS.solids.length;j++){
+      var s=SESS.solids[j];
+      if(Math.abs(s.x-b.x)>80||Math.abs(s.z-b.z)>80)continue;
+      var car=nr43Shape(b.x,b.z,b.h,spec.w/2,spec.l/2);
+      var c=nr43SAT(car,s);
+      if(!c)continue;
+      ST.barricadeContacts++;
+      b.x+=c.x*(c.depth+0.5);b.z+=c.z*(c.depth+0.5);
+      var vn=(b.vx||0)*c.x+(b.vz||0)*c.z;
+      var impact=Math.max(0,-vn);
+      var shed=impact>170?0.35:(impact>90?0.5:0.78);
+      if(b===r.driver){
+        if(vn<0){b.vx-=c.x*vn;b.vz-=c.z*vn;}
+        b.vx*=shed;b.vz*=shed;
+      }else if(nrRcFin(b.botSpeed)){
+        b.botSpeed*=shed; /* bots are distance-driven; pose follows */
+      }
+      try{if(b.mesh&&b.mesh.position)
+        b.mesh.position.set(b.x,b.mesh.position.y||0,b.z);}catch(e){}
+    }
+  }
+}
+function nrRcClearAmbient(r){
+  if(!CFG.clearAmbient)return;
+  try{
+    (r.nr883Traffic||[]).forEach(function(c){
+      if(c&&c.mesh&&c.mesh.visible&&
+         projection(r.track,c.x,c.z).off<36){
+        c.mesh.visible=false;ST.ambientCleared++;
+      }
+    });
+  }catch(e){nrRcErr('clear-traffic',e);}
+  try{
+    (r.nr89Peds||[]).forEach(function(q){
+      if(q&&q.fig&&q.fig.visible&&
+         projection(r.track,q.x,q.z).off<30){
+        q.fig.visible=false;ST.ambientCleared++;
+      }
+    });
+  }catch(e){nrRcErr('clear-peds',e);}
+}
+
+/* ---------- lap / progress ---------- */
+function nrRcSetup(r){
+  var t=r.track;
+  SESS={
+    track:t,closed:!!t.closed,len:t.len,
+    solids:nrRcSpawnCourse(r),
+    lastLocal:null,unwrapped:0,covered:0,prevS:null,prevLocal:null,
+    lapsDone:0,started:false
+  };
+  /* gates collapse to the finish only: shipped missed/stall/HUD
+     references then point at the finish, never a checkpoint */
+  try{r.gates=[t.len];r.gate=0;}catch(e){}
+  try{if(r.gateMesh)r.gateMesh.visible=false;}catch(e){}
+  ST.mode=r.mode;ST.lapsTotal=r.laps;ST.lapsDone=0;
+  ST.checkpointVisualsHidden=3; /* gate marker + arrow batch + turn HUD */
+  ST.coveredFrac=0;
+}
+function nrRcFinishPoint(r){
+  return at(r.track,r.track.closed?0:r.track.len);
+}
+function nrRcLapComplete(r){
+  var p=r.driver;
+  try{if(typeof nr81FinishLap==='function')nr81FinishLap(r);}catch(e){}
+  try{if(typeof nr63Lap==='function')nr63Lap(r,p,r.elapsed);}catch(e){}
+  r.bestLap=Math.min(r.bestLap,r.elapsed-r.lapStart);
+  r.lapStart=r.elapsed;
+  r.lap++;SESS.lapsDone=r.lap;ST.lapsDone=r.lap;
+  ST.lapCrossings++;
+  SESS.covered=0;SESS.unwrapped=0;
+  if(r.lap>=r.laps){
+    try{if(typeof nr62Effect==='function')nr62Effect('finish');}catch(e){}
+    p.progress=r.track.len*r.laps;
+    complete(); /* shipped rewards/records/classification, untouched */
+  }else{
+    try{if(typeof nr62Effect==='function')
+      nr62Effect(r.lap===r.laps-1?'final_lap':'checkpoint');}catch(e){}
+    try{if(typeof notify==='function')
+      notify('LAP '+(r.lap+1)+' / '+r.laps+
+             (r.lap===r.laps-1?' · FINAL LAP':''));}catch(e){}
+  }
+}
+function nrRcTick(dt){
+  if(!nrRcActive()){if(SESS&&(!R||R.mode==='roam'))SESS=null;return;}
+  var r=R,p=r.driver,t=r.track;
+  if(!SESS||SESS.track!==t)nrRcSetup(r);
+  /* HUD scrub every frame (shipped HUD rewrites at 10 Hz) */
+  try{
+    var turn=nrRcEl('nr54Turn');if(turn)turn.style.display='none';
+    var cp=nrRcEl('dscCP');
+    if(cp&&!r.finished){
+      var f0=nrRcFinishPoint(r);
+      var fd=Math.round(Math.hypot(p.x-f0.x,p.z-f0.z));
+      cp.textContent=(t.closed?'LAP '+Math.min(r.lap+1,r.laps)+'/'+r.laps
+                               :'FINISH')+' · '+fd+'u';
+    }
+    var status=nrRcEl('nr81RaceStatus');
+    if(status&&/CHECKPOINT/.test(status.textContent||'')){
+      status.textContent='';status.hidden=true;
+    }
+  }catch(e){nrRcErr('hud',e);}
+  if(r.paused||r.finished||r.count>0)return;
+  nrRcResolveBarricades(r);
+  nrRcClearAmbient(r);
+
+  var proj=projection(t,p.x,p.z);
+  var local=nrRcClamp(proj.d,0,t.len);
+  if(SESS.lastLocal===null){
+    SESS.lastLocal=local;
+    /* grid sits behind the line: local near len means unwrapped
+       is negative, not a nearly-complete lap */
+    SESS.unwrapped=(t.closed&&local>t.len/2)?local-t.len:local;
+  }
+  var delta=local-SESS.lastLocal;
+  if(t.closed){
+    if(delta<-t.len/2)delta+=t.len;
+    else if(delta>t.len/2)delta-=t.len;
+  }
+  /* credit only genuine travel near the course: off-course or a
+     projection jump (shortcut/rejoin ahead) freezes progress and
+     resyncs without credit */
+  var speedCap=520*Math.max(dt,0.001)+14;
+  if(proj.off<=CFG.creditOffMax&&Math.abs(delta)<=speedCap){
+    SESS.unwrapped+=delta;
+    if(SESS.unwrapped>SESS.covered)SESS.covered=SESS.unwrapped;
+  }
+  SESS.lastLocal=local;
+  ST.coveredFrac=t.len?nrRcClamp(SESS.covered/t.len,0,1):0;
+  p.progress=r.lap*t.len+nrRcClamp(SESS.unwrapped,0,t.len);
+  try{ST.position=(typeof rank==='function')?rank():0;}catch(e){}
+
+  /* finish-line crossing. Closed course: polyline-origin wrap
+     (prevLocal near len -> local near 0 moving forward) — signed
+     distance alone fails when the approach leg is angled to the
+     start leg. Sprint: signed-distance crossing at the end point.
+     Both need lateral closeness to the line and race-direction
+     heading against the local course direction. */
+  var f=nrRcFinishPoint(r);
+  var s=(p.x-f.x)*f.dx+(p.z-f.z)*f.dz;
+  var lat=Math.hypot(p.x-f.x,p.z-f.z);
+  var here=at(t,local);
+  var headingDot=Math.sin(p.h)*here.dx-Math.cos(p.h)*here.dz;
+  var sCross=(SESS.prevS!==null&&SESS.prevS<0&&s>=0);
+  var crossed=t.closed
+    ? ((SESS.prevLocal!==null&&SESS.prevLocal>t.len-80&&local<80&&delta>0)||sCross)
+    : sCross;
+  if(crossed&&lat<=CFG.finishLatMax+40&&headingDot>0.3){
+    if(SESS.covered>=CFG.lapCoverFrac*t.len){
+      nrRcLapComplete(r);
+    }else if(SESS.covered>t.len*0.2){
+      /* genuine crossing but course not covered: shortcut. Lap
+         does not count; coverage restarts from here. (Covered
+         <=20% is the grid/start crossing, silently ignored.) */
+      ST.invalidCrossings++;
+      SESS.covered=0;SESS.unwrapped=local;
+      try{if(typeof notify==='function')
+        notify('LAP NOT COUNTED · COVER THE COURSE');}catch(e){}
+    }
+  }
+  SESS.prevS=s;SESS.prevLocal=local;
+}
+
+/* ---------- wraps ---------- */
+if(INTERNAL){
+  try{
+    if(typeof nr81GateCheck==='function'){
+      nr81GateCheck=function(){return false;}; /* checkpoints OFF */
+      ST.installed.gateCheck=true;
+    }
+  }catch(e){nrRcErr('install-gateCheck',e);}
+  try{
+    if(typeof gateUpdate==='function'){
+      var nrRcOrigGate=gateUpdate;
+      gateUpdate=function(){
+        if(nrRcActive()){
+          try{if(R.gateMesh)R.gateMesh.visible=false;}catch(e){}
+          return;
+        }
+        return nrRcOrigGate.apply(this,arguments);
+      };
+      ST.installed.gateUpdate=true;
+    }
+  }catch(e){nrRcErr('install-gateUpdate',e);}
+  try{
+    if(typeof nr58Decorate==='function'){
+      var nrRcOrigDecorate=nr58Decorate;
+      nr58Decorate=function(r){
+        if(CFG.enabled&&r&&r.mode!=='roam')return; /* no arrows */
+        return nrRcOrigDecorate.apply(this,arguments);
+      };
+      ST.installed.decorate=true;
+    }
+  }catch(e){nrRcErr('install-decorate',e);}
+  try{
+    if(typeof resetDriver==='function'){
+      var nrRcOrigReset=resetDriver;
+      resetDriver=function(){
+        if(!nrRcActive()||!SESS)return nrRcOrigReset.apply(this,arguments);
+        try{
+          if(typeof raceInputAllowed==='function'&&!raceInputAllowed())return false;
+          if(R.count>0)return false;
+          var dist=nrRcClamp(SESS.unwrapped,0,R.track.len-5);
+          var q=at(R.track,dist);
+          placeCar(R.driver,q.x,q.z,q.dx,q.dz);
+          try{nrStableRecoverMem(nr59Mem(R.driver.mesh));}catch(e){}
+          try{NR69_DYN.delete(R.driver);}catch(e){}
+          R.nr91Cam=null;R.cameraSet=false;R.prevX=q.x;R.prevZ=q.z;
+          R.driver.progress=R.lap*R.track.len+dist;
+          R.driver.slow=0;R.driver.nr82Draft=0;R.offT=0;
+          R.elapsed+=2;R.nr81Recover++;
+          R.nr81Wrong=0;R.nr81Stall=0;R.nr85Miss=false;R.nr85Off=false;
+          SESS.lastLocal=dist;SESS.prevS=null;SESS.prevLocal=null;
+          if(typeof notify==='function')notify('RECOVERED · +2 SEC');
+          return true;
+        }catch(e){nrRcErr('reset',e);return nrRcOrigReset.apply(this,arguments);}
+      };
+      ST.installed.resetDriver=true;
+    }
+  }catch(e){nrRcErr('install-reset',e);}
+  try{
+    if(typeof start==='function'){
+      var nrRcOrigStart=start;
+      start=function(){
+        var ret=nrRcOrigStart.apply(this,arguments);
+        try{
+          SESS=null;
+          if(nrRcActive())nrRcSetup(R);
+        }catch(e){nrRcErr('start-setup',e);}
+        return ret;
+      };
+      ST.installed.start=true;
+    }
+  }catch(e){nrRcErr('install-start',e);}
+  try{
+    if(typeof end==='function'){
+      var nrRcOrigEnd=end;
+      end=function(){
+        /* barricade/gantry visuals live in R.group: shipped end()
+           removes + disposes them; module state just drops */
+        SESS=null;ST.mode='idle';ST.barricadesSpawned=0;
+        return nrRcOrigEnd.apply(this,arguments);
+      };
+      ST.installed.end=true;
+    }
+  }catch(e){nrRcErr('install-end',e);}
+  try{
+    if(typeof frame==='function'){
+      var nrRcOrigFrame=frame;
+      frame=function(dt){
+        var ret=nrRcOrigFrame.apply(this,arguments);
+        try{nrRcTick(nrRcFin(dt)?dt:0.016);}catch(e){nrRcErr('tick',e);}
+        return ret;
+      };
+      ST.installed.frame=true;
+    }
+  }catch(e){nrRcErr('install-frame',e);}
+}
+
+try{
+  if(typeof window!=='undefined'){
+    window.__NRRace={
+      config:CFG,
+      setEnabled:function(on){CFG.enabled=!!on;return CFG.enabled;},
+      state:function(){
+        return {
+          version:'race-fix-1',
+          enabled:CFG.enabled,
+          installed:{internal:ST.installed.internal,frame:ST.installed.frame,
+                     start:ST.installed.start,end:ST.installed.end,
+                     gateCheck:ST.installed.gateCheck,
+                     gateUpdate:ST.installed.gateUpdate,
+                     decorate:ST.installed.decorate,
+                     resetDriver:ST.installed.resetDriver},
+          mode:ST.mode,lapsTotal:ST.lapsTotal,lapsDone:ST.lapsDone,
+          position:ST.position,
+          barricadesSpawned:ST.barricadesSpawned,
+          barricadeContacts:ST.barricadeContacts,
+          checkpointVisualsHidden:ST.checkpointVisualsHidden,
+          ambientCleared:ST.ambientCleared,
+          lapCrossings:ST.lapCrossings,
+          invalidCrossings:ST.invalidCrossings,
+          coveredFrac:Math.round(ST.coveredFrac*1000)/1000,
+          errors:ST.errors,lastError:ST.lastError,
+          config:{lapCoverFrac:CFG.lapCoverFrac,
+                  creditOffMax:CFG.creditOffMax,
+                  finishLatMax:CFG.finishLatMax,
+                  barricades:CFG.barricades,
+                  clearAmbient:CFG.clearAmbient}
+        };
+      }
+    };
+  }
+}catch(e){nrRcErr('install-state',e);}
+
+})();}catch(e){try{console.error('NR race fix module failed',e);}catch(_){}}
+
 window.__DALE_RACE={careerSnapshot:function(){return JSON.parse(JSON.stringify(profile.career));},sessionSnapshot:function(){return nr63Snapshot(R);},sessionProtocol:1,audioPolice:function(){return R&&!R.paused&&!R.finished&&R.count<=0?R.racePolice||[]:[];},active:function(){return !!R;},focus:function(){return R&&R.driver;},lighting:function(){return R?(R.lighting==='night'?22:13):null;},isHidden:function(o){return !!R&&R.hidden.some(function(a){return a[0]===o;});},frame:frame,open:open,quit:abandon,audit:function(){initTracks();return {tracks:trackList.map(function(t){return {name:t.name,len:t.len,closed:t.closed,points:t.p};}),state:R?{racePolice:(R.racePolice||[]).map(function(c){return {mode:c.mode,x:c.x,z:c.z,progress:c.distance};}),intro:R.intro?{phase:R.intro.phase,ready:R.intro.entries.filter(function(e){return e.ready;}).length,total:R.intro.entries.length,visibleDrivers:R.intro.entries.filter(function(e){return e.fig&&e.fig.visible;}).length}:null,mode:R.mode,closedCourse:R.mode!=='roam',hiddenActors:R.hidden.length,count:R.count,elapsed:R.elapsed,x:R.driver.x,z:R.driver.z,speed:speed(R.driver),lap:R.lap,gate:R.gate,rank:rank(),brickCount:R.driver.brickCount,bricks:R.bricks.length,spectators:R.meetCount||0,models:[R.driver].concat(R.bots).map(function(b){return {name:b.name||'YOU',key:b.key,car:nr55CarName(b),model:b.model,visible:!!(b.mesh.getObjectByName('MC65_DRESS')||b.mesh.getObjectByName('NR55_RACE_CHARGER'))};})}:null};}};
 })();
 
