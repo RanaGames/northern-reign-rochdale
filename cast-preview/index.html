@@ -1,46 +1,109 @@
 <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Northern Reign — Cast Preview</title>
+<title>Northern Reign — Cast Moving</title>
 <style>body{margin:0;background:#12141c;color:#f0cd7a;font-family:system-ui;overflow:hidden}
-#bar{position:fixed;top:0;left:0;right:0;display:flex;gap:8px;padding:10px;z-index:2;flex-wrap:wrap}
+.bar{position:fixed;left:0;right:0;display:flex;gap:8px;padding:10px;z-index:2;flex-wrap:wrap}
+#cast{top:0}#anim{bottom:34px}
 button{background:#1d2130;color:#f0cd7a;border:1px solid #f0cd7a55;border-radius:8px;padding:10px 14px;font-size:15px}
 button.on{background:#f0cd7a;color:#12141c}
-#msg{position:fixed;bottom:12px;left:0;right:0;text-align:center;font-size:14px;color:#cfd3e0}
+#msg{position:fixed;bottom:8px;left:0;right:0;text-align:center;font-size:14px;color:#cfd3e0}
 canvas{display:block}</style></head><body>
-<div id="bar"></div><div id="msg">Loading…</div>
+<div class="bar" id="cast"></div><div class="bar" id="anim"></div><div id="msg">Loading…</div>
 <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
 <script type="module">
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
-const cast=[['YOU','you.glb',1.9],['KOBE','kobe.glb',1.9],['SUNNY (bust)','sunny.glb',0.95]];
+const cast=[['YOU','you',2],['CHIKO','chiko',3],['SUNNY','sunny',3],['ROADMAN','roadman',3]];
 const scene=new THREE.Scene(); scene.background=new THREE.Color(0x12141c);
-const cam=new THREE.PerspectiveCamera(42,innerWidth/innerHeight,0.1,100); cam.position.set(0,1.35,3.4);
+const cam=new THREE.PerspectiveCamera(42,innerWidth/innerHeight,0.1,100); cam.position.set(0.6,1.35,3.6);
 const ren=new THREE.WebGLRenderer({antialias:true}); ren.setSize(innerWidth,innerHeight); ren.setPixelRatio(Math.min(devicePixelRatio,2));
 document.body.appendChild(ren.domElement);
-scene.add(new THREE.HemisphereLight(0xffffff,0x334,1.15));
+scene.add(new THREE.HemisphereLight(0xffffff,0x334455,1.15));
 const key=new THREE.DirectionalLight(0xffffff,2.2); key.position.set(2,4,3); scene.add(key);
 const rim=new THREE.DirectionalLight(0x88aaff,0.9); rim.position.set(-3,2,-3); scene.add(rim);
-const ground=new THREE.Mesh(new THREE.CircleGeometry(1.4,40),new THREE.MeshStandardMaterial({color:0x1d2130}));
+const ground=new THREE.Mesh(new THREE.CircleGeometry(1.5,40),new THREE.MeshStandardMaterial({color:0x1d2130}));
 ground.rotation.x=-Math.PI/2; scene.add(ground);
 const ctl=new OrbitControls(cam,ren.domElement); ctl.target.set(0,0.95,0); ctl.enableDamping=true;
-const loader=new GLTFLoader(); let cur=null,spin=true;
-const bar=document.getElementById('bar'),msg=document.getElementById('msg');
-function show(i){
-  [...bar.children].forEach((b,j)=>b.classList.toggle('on',j===i));
-  msg.textContent='Loading '+cast[i][0]+'…';
-  loader.load(cast[i][1],g=>{
-    if(cur)scene.remove(cur);
-    cur=g.scene;
-    const box=new THREE.Box3().setFromObject(cur),size=new THREE.Vector3(),ctr=new THREE.Vector3();
-    box.getSize(size);box.getCenter(ctr);
-    const s=cast[i][2]/size.y; cur.scale.setScalar(s);
-    cur.position.set(-ctr.x*s,-box.min.y*s,-ctr.z*s);
-    scene.add(cur); msg.textContent=cast[i][0]+' — drag to orbit, pinch to zoom';
-  },e=>{if(e.total)msg.textContent='Loading '+cast[i][0]+' '+Math.round(e.loaded/e.total*100)+'%';},
-  err=>{msg.textContent='Failed to load '+cast[i][0];});
+const loader=new GLTFLoader(); let cur=null,bones={},mode='walk';
+const msg=document.getElementById('msg');
+async function fetchParts(name,n){
+  const bufs=[];
+  for(let i=0;i<n;i++){
+    msg.textContent='Loading '+name.toUpperCase()+' part '+(i+1)+'/'+n+'…';
+    const r=await fetch(name+'.part'+i); bufs.push(await r.arrayBuffer());
+  }
+  const total=bufs.reduce((a,b)=>a+b.byteLength,0);
+  const out=new Uint8Array(total); let o=0;
+  for(const b of bufs){out.set(new Uint8Array(b),o);o+=b.byteLength;}
+  return out.buffer;
 }
-cast.forEach((c,i)=>{const b=document.createElement('button');b.textContent=c[0];b.onclick=()=>show(i);bar.appendChild(b);});
+async function show(i){
+  [...document.getElementById('cast').children].forEach((b,j)=>b.classList.toggle('on',j===i));
+  const buf=await fetchParts(cast[i][1],cast[i][2]);
+  loader.parse(buf,'',g=>{
+    if(cur)scene.remove(cur);
+    cur=g.scene; bones={};
+    cur.traverse(o=>{if(o.isBone)bones[o.name]=o;});
+    scene.add(cur);
+    msg.textContent=cast[i][0]+' — drag to orbit, pinch to zoom';
+  },e=>{msg.textContent='Parse failed: '+e.message;});
+}
+const D=Math.PI/180;
+function pose(t){
+  if(!cur)return;
+  for(const k in bones)bones[k].rotation.set(0,0,0);
+  const B=n=>bones[n];
+  if(mode==='idle'){
+    const s=Math.sin(t*1.6)*0.02;
+    if(B('Chest'))B('Chest').rotation.x=s;
+    if(B('L_UpperArm'))B('L_UpperArm').rotation.z=2*D+Math.sin(t*1.6)*0.03;
+    if(B('R_UpperArm'))B('R_UpperArm').rotation.z=-2*D-Math.sin(t*1.6)*0.03;
+  }else if(mode==='walk'){
+    const p=t*5.2, sw=Math.sin(p)*32*D, sw2=Math.sin(p+Math.PI)*32*D;
+    if(B('L_Thigh'))B('L_Thigh').rotation.x=-sw;
+    if(B('R_Thigh'))B('R_Thigh').rotation.x=-sw2;
+    if(B('L_Shin'))B('L_Shin').rotation.x=Math.max(0,Math.sin(p-0.6))*45*D;
+    if(B('R_Shin'))B('R_Shin').rotation.x=Math.max(0,Math.sin(p+Math.PI-0.6))*45*D;
+    if(B('L_UpperArm'))B('L_UpperArm').rotation.x=-sw2*0.7;
+    if(B('R_UpperArm'))B('R_UpperArm').rotation.x=-sw*0.7;
+    if(B('L_Forearm'))B('L_Forearm').rotation.x=-18*D;
+    if(B('R_Forearm'))B('R_Forearm').rotation.x=-18*D;
+    if(B('Hips'))B('Hips').position.y=bones['Hips'].userData.y0!==undefined?bones['Hips'].userData.y0:(bones['Hips'].userData.y0=bones['Hips'].position.y);
+    if(B('Hips'))B('Hips').position.y=bones['Hips'].userData.y0+Math.abs(Math.cos(p))*0.035;
+  }else if(mode==='punch'){
+    const p=(t*1.4)%1, ext=p<0.25?p/0.25:(p<0.45?1:1-(p-0.45)/0.55);
+    const e=ext*ext;
+    if(B('Chest'))B('Chest').rotation.y=e*38*D;
+    if(B('R_UpperArm'))B('R_UpperArm').rotation.x=-e*82*D;
+    if(B('R_Forearm'))B('R_Forearm').rotation.x=-(1-e)*95*D;
+    if(B('L_UpperArm'))B('L_UpperArm').rotation.x=-32*D;
+    if(B('L_Forearm'))B('L_Forearm').rotation.x=-105*D;
+    if(B('L_Thigh'))B('L_Thigh').rotation.x=-14*D;
+    if(B('R_Thigh'))B('R_Thigh').rotation.x=16*D;
+    if(B('L_Shin'))B('L_Shin').rotation.x=18*D;
+    if(B('R_Shin'))B('R_Shin').rotation.x=10*D;
+  }else if(mode==='crouch'){
+    const e=(Math.sin(t*1.8)+1)/2;
+    if(B('Hips')){if(bones['Hips'].userData.y0===undefined)bones['Hips'].userData.y0=bones['Hips'].position.y;
+      bones['Hips'].position.y=bones['Hips'].userData.y0-e*0.38;}
+    if(B('L_Thigh'))B('L_Thigh').rotation.x=-e*60*D;
+    if(B('R_Thigh'))B('R_Thigh').rotation.x=-e*60*D;
+    if(B('L_Shin'))B('L_Shin').rotation.x=e*85*D;
+    if(B('R_Shin'))B('R_Shin').rotation.x=e*85*D;
+    if(B('Spine'))B('Spine').rotation.x=e*22*D;
+  }
+  if(mode!=='walk'&&mode!=='crouch'&&bones['Hips']&&bones['Hips'].userData.y0!==undefined)
+    bones['Hips'].position.y=bones['Hips'].userData.y0;
+}
+cast.forEach((c,i)=>{const b=document.createElement('button');b.textContent=c[0];b.onclick=()=>show(i);document.getElementById('cast').appendChild(b);});
+['idle','walk','punch','crouch'].forEach(m=>{
+  const b=document.createElement('button');b.textContent=m.toUpperCase();
+  if(m===mode)b.classList.add('on');
+  b.onclick=()=>{mode=m;[...document.getElementById('anim').children].forEach(x=>x.classList.toggle('on',x===b));};
+  document.getElementById('anim').appendChild(b);
+});
 addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();ren.setSize(innerWidth,innerHeight);});
-(function loop(){requestAnimationFrame(loop);if(cur&&spin)cur.rotation.y+=0.004;ctl.update();ren.render(scene,cam);})();
+const clock=new THREE.Clock();
+(function loop(){requestAnimationFrame(loop);pose(clock.getElapsedTime());ctl.update();ren.render(scene,cam);})();
 show(0);
 </script></body></html>
