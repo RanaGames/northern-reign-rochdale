@@ -45347,7 +45347,9 @@ if(window.__NRCast)return;
 var CAST={
   version:'0.1-prototype',enabled:true,
   base:(typeof window!=='undefined'&&window.__NRCastBase)||((typeof location!=='undefined'&&/fix-preview/.test(location.pathname))?'../cast-preview/':'cast-preview/'),
-  figureH:16.7,           /* game figure height, world units */
+  figureH:15.6,           /* game figure world height: procedural head top
+                             (20.8+3.4+3.6)*0.56=15.57; modelled CM body
+                             16.75-1.18 foot offset=15.57. Was 16.7 (7% tall) */
   roadmanCap:6,roadmanRange:280,roadmanKeep:360,
   assets:{
     you:{parts:2,role:'player'},
@@ -45502,13 +45504,16 @@ function parseGLB(buf){
     bindPos[b.name]=b.position.clone();
   });
   return {group:group,bones:byName,bindQ:bindQ,bindPos:bindPos,
+          jointOrder:bones.map(function(b){return b.name;}),
           height:height||1.9,prims:prims,skeleton:skeleton};
 }
 function cloneCast(tpl){
   /* manual SkeletonUtils.clone: shared geometry/material, fresh bones */
   var group=new THREE.Group();group.name='NRCastModel';
   var boneClones={},bones=[];
-  Object.keys(tpl.bones).forEach(function(name){
+  /* clone in exact skin.joints order so skinIndex -> bone -> inverse
+     stays aligned (Object.keys order is not a contract) */
+  (tpl.jointOrder||Object.keys(tpl.bones)).forEach(function(name){
     var src=tpl.bones[name],b=new THREE.Bone();
     b.name=name;b.position.copy(src.position);b.quaternion.copy(src.quaternion);
     boneClones[name]=b;bones.push(b);
@@ -45527,6 +45532,7 @@ function cloneCast(tpl){
   });
   bones.forEach(function(b){if(!b.parent)group.add(b);});
   return {group:group,bones:boneClones,bindQ:tpl.bindQ,bindPos:tpl.bindPos,
+          skeleton:skeleton,prims:group.children.filter(function(c){return c.isSkinnedMesh||c.geometry;}),
           height:tpl.height,phase:Math.random()*6.28,punchT:0,prevAtk:0,
           crouch:0,lastX:null,lastZ:null,speed:0};
 }
@@ -45540,7 +45546,7 @@ function setBone(inst,name,x,y,z){
   b.quaternion.copy(inst.bindQ[name]).multiply(_q);
 }
 function pose(inst,dt,speed,atkT,blk){
-  var amp=clamp(speed/95,0,1.25);           /* walk->run amplitude */
+  var amp=clamp(speed/95,0,1);           /* walk->run amplitude */
   var run=clamp((speed-70)/70,0,1);
   inst.phase+=dt*(2.2+speed*0.055)*Math.min(1,amp+0.001);
   var ph=inst.phase,s=Math.sin(ph),c=Math.cos(ph);
@@ -45552,7 +45558,7 @@ function pose(inst,dt,speed,atkT,blk){
   if(atkT>0.01&&atkT<0.45)punch=Math.sin(Math.PI*clamp(1-atkT/0.32,0,1));
   if(inst.punchT>0){inst.punchT-=dt;
     punch=Math.max(punch,Math.sin(Math.PI*clamp(1-inst.punchT/0.32,0,1)));}
-  var swing=0.62*amp,armSwing=0.5*amp*(1-punch);
+  var swing=0.55*amp,armSwing=0.38*amp*(1-punch);
   /* legs: X negative = forward step; knee bends positive */
   setBone(inst,'L_Thigh',-s*swing,0,0.02);
   setBone(inst,'R_Thigh', s*swing,0,-0.02);
@@ -45643,12 +45649,24 @@ function startLoading(){
     return chain.then(function(){return loadOne(name);});
   },Promise.resolve());
 }
+function rebind(inst){
+  /* bind after final scale/scene placement so bindMatrix is sane in
+     every three build (attached-mode inverse updates per frame, but
+     older builds capture at bind time) */
+  try{
+    inst.group.updateMatrixWorld&&inst.group.updateMatrixWorld(true);
+    (inst.prims||[]).forEach(function(sm){
+      if(sm.bind&&inst.skeleton)sm.bind(inst.skeleton);
+    });
+  }catch(e){}
+}
 function ensureInstance(name){
   if(instances[name])return instances[name];
   if(!templates[name])return null;
   var inst=cloneCast(templates[name]);
   inst.group.scale.setScalar(CAST.figureH/templates[name].height);
   if(typeof scene!=='undefined'&&scene)scene.add(inst.group);
+  rebind(inst);
   instances[name]=inst;CAST.stats.swaps++;
   return inst;
 }
@@ -45706,6 +45724,7 @@ function syncPool(dt){
     inst.group.scale.setScalar(CAST.figureH/templates.roadman.height);
     inst.group.visible=false;
     if(typeof scene!=='undefined'&&scene)scene.add(inst.group);
+    rebind(inst);
     pool.push({inst:inst,ped:null});
   }
   var ref=(typeof footMode!=='undefined'&&footMode)?footMode:
@@ -45716,7 +45735,8 @@ function syncPool(dt){
   pool.forEach(function(slot){
     if(!slot.ped)return;
     var d=Math.hypot(slot.ped.x-ref.x,slot.ped.z-ref.z);
-    if(!CAST.enabled||d>CAST.roadmanKeep||pedList.indexOf(slot.ped)<0){
+    if(!CAST.enabled||d>CAST.roadmanKeep||d<18||pedList.indexOf(slot.ped)<0||
+       !fin(slot.ped.x)||!fin(slot.ped.z)||slot.ped.diveT>0){
       if(slot.ped.mesh)slot.ped.mesh.visible=true;
       slot.ped=null;slot.inst.group.visible=false;slot.inst.lastX=null;
     }
@@ -45731,6 +45751,15 @@ function syncPool(dt){
       if(taken[i]||!p.mesh)return;
       var d=Math.hypot(p.x-ref.x,p.z-ref.z);
       if(d<CAST.roadmanRange)cand.push({p:p,d:d});
+    });
+    cand=cand.filter(function(c){
+      var p=c.p;
+      if(!fin(p.x)||!fin(p.z))return false;
+      if(c.d<26)return false; /* avoid giant close-up crossing the lens */
+      if(p.diveT>0)return false;
+      if(p.mesh&&Math.abs(p.mesh.rotation.z||0)>0.35)return false; /* down/diving */
+      if(p.mesh&&p.mesh.userData&&p.mesh.userData.cmbSeat)return false;
+      return true;
     });
     cand.sort(function(a,b){return a.d-b.d;});
     free.forEach(function(slot,i){
