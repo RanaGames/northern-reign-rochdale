@@ -45357,7 +45357,7 @@ var CAST={
   loadDelayMs:12000,      /* after first playing frame / camera settle */
   loadGapMs:9000,         /* stagger between models */
   texMax:512,             /* mobile texture ceiling (was 1024) */            /* mobile texture downscale ceiling */
-  contextLost:false,warmed:{},swapDelayMs:1500,
+  contextLost:false,warmed:{},variant:{},swapDelayMs:1500,
   assets:{
     you:{parts:2,role:'player'},
     chiko:{parts:3,role:'leader',leaderId:'chico'},
@@ -45647,6 +45647,25 @@ function trackSpeed(inst,x,z,dt){
 /* ---------- loading (lazy, sequential, never blocks boot) ---------- */
 function fetchAsset(name){
   var a=CAST.assets[name];
+  /* mobile: decimated LOD single file (~120k tris, 3.4-4.2 MB) instead
+     of full hero parts (1.3-1.9M tris). HQ publishes
+     cast-preview/<name>-lod.glb (you-lod = hooded-lod-q). Falls back
+     to full parts if the LOD is missing, so a publish-order slip
+     degrades instead of breaking. Desktop always full quality. */
+  if(CAST.mobile&&a.parts){
+    return fetch(CAST.base+name+'-lod.glb').then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      CAST.variant[name]='lod';
+      return r.arrayBuffer();
+    }).catch(function(){
+      CAST.variant[name]='full-fallback';
+      return fetchParts(name,a);
+    });
+  }
+  CAST.variant[name]=a.parts?'full':'single';
+  return fetchParts(name,a);
+}
+function fetchParts(name,a){
   if(!a.parts){
     return fetch(CAST.base+a.file).then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);
@@ -45987,7 +46006,7 @@ CAST.setCrouch=function(name,v){
 CAST.state=function(){
   return {version:CAST.version,enabled:CAST.enabled,mobile:CAST.mobile,contextLost:CAST.contextLost,base:CAST.base,
     loaded:Object.assign({},CAST.loaded),errors:Object.assign({},CAST.errors),
-    cap:CAST.cap,warmed:Object.assign({},CAST.warmed),poolSize:pool.length,
+    cap:CAST.cap,warmed:Object.assign({},CAST.warmed),variant:Object.assign({},CAST.variant),poolSize:pool.length,
     poolAssigned:pool.filter(function(s){return !!s.ped;}).length,
     frameMs:CAST.stats.frameMs,swaps:CAST.stats.swaps,
     capChanges:CAST.stats.capChanges,
