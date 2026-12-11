@@ -45356,8 +45356,8 @@ var CAST={
      (navigator.maxTouchPoints>1&&Math.min(screen.width||999,screen.height||999)<900))),
   loadDelayMs:12000,      /* after first playing frame / camera settle */
   loadGapMs:9000,         /* stagger between models */
-  texMax:1024,            /* mobile texture downscale ceiling */
-  contextLost:false,
+  texMax:512,             /* mobile texture ceiling (was 1024) */            /* mobile texture downscale ceiling */
+  contextLost:false,warmed:{},swapDelayMs:1500,
   assets:{
     you:{parts:2,role:'player'},
     chiko:{parts:3,role:'leader',leaderId:'chico'},
@@ -45676,6 +45676,7 @@ function loadOne(name){
   }).then(function(tpl){
     tpl.group.scale.setScalar(CAST.figureH/tpl.height);
     templates[name]=tpl;CAST.loaded[name]=true;
+    warmTemplate(name);
     return true;
   }).catch(function(e){
     CAST.errors[name]=String(e&&e.message||e);
@@ -45683,21 +45684,45 @@ function loadOne(name){
   });
 }
 var loadStarted=false;
+var warmQueue=[];
+function warmTemplate(name){
+  var tpl=templates[name];
+  if(!tpl||typeof scene==='undefined'||!scene){CAST.warmed[name]=true;return;}
+  try{
+    tpl.group.position.set(0,-1000,0);
+    tpl.prims.forEach(function(sm){sm.frustumCulled=false;});
+    scene.add(tpl.group);
+    warmQueue.push({name:name,frames:4});
+  }catch(e){CAST.warmed[name]=true;}
+}
+function warmTick(){
+  for(var i=warmQueue.length-1;i>=0;i--){
+    var w=warmQueue[i];
+    if(--w.frames>0)continue;
+    var tpl=templates[w.name];
+    if(tpl){
+      try{scene.remove(tpl.group);}catch(e){}
+      tpl.prims.forEach(function(sm){sm.frustumCulled=true;});
+      tpl.group.position.set(0,0,0);
+    }
+    CAST.warmed[w.name]=true;
+    warmQueue.splice(i,1);
+  }
+}
 function startLoading(){
   if(loadStarted)return;loadStarted=true;
   /* player first (owner sees himself), then named, then pool.
      Long gaps between models: each parse+texture upload is a GPU/CPU
      spike, and the owner white-screened when they stacked at start.
      Kobe is place()-only, never auto-loaded. */
-  var order=['you','chiko','sunny','roadman'];
-  order.reduce(function(chain,name,i){
-    return chain.then(function(){
-      return new Promise(function(r){setTimeout(r,i?CAST.loadGapMs:0);});
-    }).then(function(){
-      if(CAST.contextLost||!CAST.enabled)return false;
-      return loadOne(name);
-    });
-  },Promise.resolve());
+  /* player alone first; chiko/sunny proximity-load in tick when the
+     owner is actually near them; roadman last after a long gap */
+  loadOne('you').then(function(){
+    return new Promise(function(r){setTimeout(r,CAST.loadGapMs*2);});
+  }).then(function(){
+    if(CAST.contextLost||!CAST.enabled)return false;
+    return loadOne('roadman');
+  });
 }
 function rebind(inst){
   /* bind after final scale/scene placement so bindMatrix is sane in
@@ -45729,6 +45754,20 @@ function syncPlayer(dt){
   if(!inst)return;
   if(!CAST.enabled||!onFoot){
     inst.group.visible=false; /* in car: hidden v1 (seated pose flagged) */
+    syncPlayer.footSince=0;
+    return;
+  }
+  /* first visible draw is the crash frame (buffer+texture upload,
+     shader compile, 1.34M-tri skinned draw). Pre-warm covers the
+     uploads; this delay keeps the swap off the exit-car frame and
+     off any frame-rate dip right after it. */
+  var nowMs=(typeof performance!=='undefined'&&performance.now)?
+    performance.now():Date.now();
+  if(!syncPlayer.footSince)syncPlayer.footSince=nowMs;
+  if(!CAST.warmed.you||nowMs-syncPlayer.footSince<CAST.swapDelayMs){
+    inst.group.visible=false;
+    var fig0=(typeof player!=='undefined')?player.fig:null;
+    hideFig(fig0,false);
     return;
   }
   inst.group.visible=true;
@@ -45878,6 +45917,22 @@ function tick(now){
   if(!CAST.enabled)return;
   var dt=clamp((now-(tick.last||now))/1000,0,0.05);tick.last=now;
   perfTick(now);
+  warmTick();
+  /* proximity load named leaders (owner-approved sequenced loading) */
+  if(loadStarted&&CAST.warmed.you&&!CAST.contextLost){
+    [['chiko','chico'],['sunny','sunny']].forEach(function(pair){
+      var name=pair[0];
+      if(CAST.loaded[name]||tick['prox_'+name])return;
+      var L=null;
+      try{L=(typeof leaderById==='function')?leaderById(pair[1]):null;}catch(e){}
+      var ref=(typeof footMode!=='undefined'&&footMode)?footMode:
+              (typeof player!=='undefined'?player:null);
+      if(L&&ref&&Math.hypot(L.x-ref.x,L.z-ref.z)<900){
+        tick['prox_'+name]=true;
+        loadOne(name);
+      }
+    });
+  }
   try{syncPlayer(dt);}catch(e){CAST.errors.player=String(e&&e.message||e);}
   try{syncLeader('chiko',dt);}catch(e){CAST.errors.chiko=String(e&&e.message||e);}
   try{syncLeader('sunny',dt);}catch(e){CAST.errors.sunny=String(e&&e.message||e);}
@@ -45932,7 +45987,7 @@ CAST.setCrouch=function(name,v){
 CAST.state=function(){
   return {version:CAST.version,enabled:CAST.enabled,mobile:CAST.mobile,contextLost:CAST.contextLost,base:CAST.base,
     loaded:Object.assign({},CAST.loaded),errors:Object.assign({},CAST.errors),
-    cap:CAST.cap,poolSize:pool.length,
+    cap:CAST.cap,warmed:Object.assign({},CAST.warmed),poolSize:pool.length,
     poolAssigned:pool.filter(function(s){return !!s.ped;}).length,
     frameMs:CAST.stats.frameMs,swaps:CAST.stats.swaps,
     capChanges:CAST.stats.capChanges,
