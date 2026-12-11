@@ -1,0 +1,46 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Northern Reign — Cast Preview</title>
+<style>body{margin:0;background:#12141c;color:#f0cd7a;font-family:system-ui;overflow:hidden}
+#bar{position:fixed;top:0;left:0;right:0;display:flex;gap:8px;padding:10px;z-index:2;flex-wrap:wrap}
+button{background:#1d2130;color:#f0cd7a;border:1px solid #f0cd7a55;border-radius:8px;padding:10px 14px;font-size:15px}
+button.on{background:#f0cd7a;color:#12141c}
+#msg{position:fixed;bottom:12px;left:0;right:0;text-align:center;font-size:14px;color:#cfd3e0}
+canvas{display:block}</style></head><body>
+<div id="bar"></div><div id="msg">Loading…</div>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+const cast=[['YOU','you.glb',1.9],['KOBE','kobe.glb',1.9],['SUNNY (bust)','sunny.glb',0.95]];
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x12141c);
+const cam=new THREE.PerspectiveCamera(42,innerWidth/innerHeight,0.1,100); cam.position.set(0,1.35,3.4);
+const ren=new THREE.WebGLRenderer({antialias:true}); ren.setSize(innerWidth,innerHeight); ren.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(ren.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x334,1.15));
+const key=new THREE.DirectionalLight(0xffffff,2.2); key.position.set(2,4,3); scene.add(key);
+const rim=new THREE.DirectionalLight(0x88aaff,0.9); rim.position.set(-3,2,-3); scene.add(rim);
+const ground=new THREE.Mesh(new THREE.CircleGeometry(1.4,40),new THREE.MeshStandardMaterial({color:0x1d2130}));
+ground.rotation.x=-Math.PI/2; scene.add(ground);
+const ctl=new OrbitControls(cam,ren.domElement); ctl.target.set(0,0.95,0); ctl.enableDamping=true;
+const loader=new GLTFLoader(); let cur=null,spin=true;
+const bar=document.getElementById('bar'),msg=document.getElementById('msg');
+function show(i){
+  [...bar.children].forEach((b,j)=>b.classList.toggle('on',j===i));
+  msg.textContent='Loading '+cast[i][0]+'…';
+  loader.load(cast[i][1],g=>{
+    if(cur)scene.remove(cur);
+    cur=g.scene;
+    const box=new THREE.Box3().setFromObject(cur),size=new THREE.Vector3(),ctr=new THREE.Vector3();
+    box.getSize(size);box.getCenter(ctr);
+    const s=cast[i][2]/size.y; cur.scale.setScalar(s);
+    cur.position.set(-ctr.x*s,-box.min.y*s,-ctr.z*s);
+    scene.add(cur); msg.textContent=cast[i][0]+' — drag to orbit, pinch to zoom';
+  },e=>{if(e.total)msg.textContent='Loading '+cast[i][0]+' '+Math.round(e.loaded/e.total*100)+'%';},
+  err=>{msg.textContent='Failed to load '+cast[i][0];});
+}
+cast.forEach((c,i)=>{const b=document.createElement('button');b.textContent=c[0];b.onclick=()=>show(i);bar.appendChild(b);});
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();ren.setSize(innerWidth,innerHeight);});
+(function loop(){requestAnimationFrame(loop);if(cur&&spin)cur.rotation.y+=0.004;ctl.update();ren.render(scene,cam);})();
+show(0);
+</script></body></html>
