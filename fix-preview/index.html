@@ -45300,6 +45300,546 @@ ART.state=function(){
 })();
 
 
+/* ===== FIX-PREVIEW SPLICE: fix-cast/cast_module.js ===== */
+/* =====================================================================
+   NR CAST — rigged cast models in-game (additive layer, in-IIFE splice)
+   =====================================================================
+   Owner order 2026-12-11: "any finished u can just put in now".
+   Splice before the gameReady anchor, AFTER nr-art (wrap order:
+   cast outermost). HQ integrates + publishes preview; this file never
+   touches staging/live itself.
+
+   Assets (published split parts, 18 MB chunks, fetch+concat):
+     cast-preview/you.part0..1      hooded man = player   (1.34M tris)
+     cast-preview/chiko.part0..2    Chiko                 (1.94M tris)
+     cast-preview/sunny.part0..2    Sunny                 (1.77M tris)
+     cast-preview/roadman.part0..2  generic roadman pool  (1.94M tris)
+     cast-preview/kobe.glb          Kobe — NOT YET PUBLISHED, HQ to add
+                                    (models/main-character/person-in-city.glb,
+                                    5.9 MB, 78 joints, ~5k tris)
+   Base URL is relative to the game page, so preview and live both work
+   if HQ publishes cast-preview/ beside the game. Override with
+   window.__NRCast.base before splice if the layout differs.
+
+   Loader: the game bundle has NO GLTFLoader (only a comment about one;
+   the tracksuit bodies use a purpose-built subset parser). These GLBs
+   use KHR_mesh_quantization + EXT_texture_webp + KHR_texture_transform,
+   so this module carries a minimal parser for exactly that subset:
+   dequantized positions (node scale/translation baked), int8 normals,
+   uint16 UVs with texture-transform baked, ubyte joints/weights,
+   uint32 indices, webp/jpeg textures via Blob URLs, 19-bone identity-
+   bind skeleton (Kobe: 78 joints, non-identity bind — offsets are
+   applied as bindQ * euler, v1 approximation, flagged in NOTES).
+   Lazy: loads start after boot, one model at a time, procedural
+   figures stay until each model is parsed and swapped in.
+
+   Seams (fix-staging refs): player.fig / footMode{x,z,vx,vz,h}
+   (L9742), leaders[] + leaderById('chico'|'sunny') with L.fig/L.x/L.z/
+   L.state (L7506, L7566), peds[] {mesh,x,z} (L6865), fig.userData.atkT
+   counts down from ~0.3 on a swing (L5371). Figure forward is -Z,
+   cast models face +Z, so cast rotation.y = fig.rotation.y + PI.
+   Scale: game figure ~16.7u tall; cast scaled to match from bbox.
+   Kill switch: __NRCast.enabled=false restores every procedural fig.
+   ===================================================================== */
+(function(){
+'use strict';
+if(window.__NRCast)return;
+var CAST={
+  version:'0.1-prototype',enabled:true,
+  base:(typeof window!=='undefined'&&window.__NRCastBase)||'cast-preview/',
+  figureH:16.7,           /* game figure height, world units */
+  roadmanCap:6,roadmanRange:280,roadmanKeep:360,
+  assets:{
+    you:{parts:2,role:'player'},
+    chiko:{parts:3,role:'leader',leaderId:'chico'},
+    sunny:{parts:3,role:'leader',leaderId:'sunny'},
+    roadman:{parts:3,role:'pool'},
+    kobe:{parts:0,file:'kobe.glb',role:'placed'}
+  },
+  loaded:{},errors:{},cap:6,
+  stats:{swaps:0,poolAssigned:0,frameMs:0,capChanges:0}
+};
+window.__NRCast=CAST;
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+function fin(v){return typeof v==='number'&&isFinite(v);}
+var templates={};   /* name -> {group,bones,bindQ,hipsY,height,prims} */
+var instances={};   /* name -> live instance (player/leaders/placed) */
+var pool=[];        /* roadman instances {inst,ped} */
+var placed={};      /* name -> {x,z,heading} via place() API */
+
+/* ---------- minimal GLB parser (quantized subset) ---------- */
+var COMP={5120:Int8Array,5121:Uint8Array,5122:Int16Array,5123:Uint16Array,
+          5125:Uint32Array,5126:Float32Array};
+var TSIZE={SCALAR:1,VEC2:2,VEC3:3,VEC4:4,MAT4:16};
+function parseGLB(buf){
+  var dv=new DataView(buf);
+  if(dv.getUint32(0,true)!==0x46546C67)throw new Error('bad GLB magic');
+  var jsonLen=dv.getUint32(12,true);
+  var json=JSON.parse(new TextDecoder().decode(new Uint8Array(buf,20,jsonLen)));
+  var binOff=20+jsonLen+8;
+  var bin=new Uint8Array(buf,binOff);
+  function accessor(i){
+    var a=json.accessors[i],bv=json.bufferViews[a.bufferView];
+    var Arr=COMP[a.componentType],n=TSIZE[a.type];
+    var off=(bv.byteOffset||0)+(a.byteOffset||0);
+    var stride=bv.byteStride||0,bytes=Arr.BYTES_PER_ELEMENT*n;
+    if(stride&&stride!==bytes){
+      var out=new Arr(a.count*n),src=new Arr(bin.buffer,bin.byteOffset+off,
+        Math.floor((bv.byteLength-(a.byteOffset||0))/Arr.BYTES_PER_ELEMENT));
+      var step=stride/Arr.BYTES_PER_ELEMENT;
+      for(var k=0;k<a.count;k++)for(var c=0;c<n;c++)out[k*n+c]=src[k*step+c];
+      return {arr:out,acc:a};
+    }
+    return {arr:new Arr(bin.buffer,bin.byteOffset+off,a.count*n),acc:a};
+  }
+  function texture(texIdx,srgb){
+    if(texIdx===undefined||!json.textures||!json.textures[texIdx])return null;
+    var t=json.textures[texIdx];
+    var src=(t.extensions&&t.extensions.EXT_texture_webp)?
+      t.extensions.EXT_texture_webp.source:t.source;
+    var img=json.images[src],bv=json.bufferViews[img.bufferView];
+    var blob=new Blob([bin.subarray(bv.byteOffset||0,(bv.byteOffset||0)+bv.byteLength)],
+      {type:img.mimeType||'image/png'});
+    var url=URL.createObjectURL(blob);
+    var tex=new THREE.TextureLoader().load(url);
+    tex.flipY=false;tex.wrapS=tex.wrapT=THREE.RepeatWrapping;
+    if(srgb&&THREE.sRGBEncoding!==undefined)tex.encoding=THREE.sRGBEncoding;
+    return tex;
+  }
+  function material(mi){
+    var m=(json.materials&&json.materials[mi])||{};
+    var pbr=m.pbrMetallicRoughness||{};
+    var mat=new THREE.MeshStandardMaterial({
+      roughness:pbr.roughnessFactor!==undefined?pbr.roughnessFactor:0.85,
+      metalness:pbr.metallicFactor!==undefined?pbr.metallicFactor:0,
+      side:m.doubleSided?THREE.DoubleSide:THREE.FrontSide});
+    if(pbr.baseColorTexture)mat.map=texture(pbr.baseColorTexture.index,true);
+    if(m.normalTexture)mat.normalMap=texture(m.normalTexture.index,false);
+    if(pbr.metallicRoughnessTexture)
+      mat.roughnessMap=texture(pbr.metallicRoughnessTexture.index,false);
+    var tt=pbr.baseColorTexture&&pbr.baseColorTexture.extensions&&
+           pbr.baseColorTexture.extensions.KHR_texture_transform;
+    mat.userData.uvTransform=tt?{ox:tt.offset[0],oy:tt.offset[1],
+      sx:tt.scale[0],sy:tt.scale[1]}:null;
+    return mat;
+  }
+  /* bones */
+  var skin=json.skins&&json.skins[0];
+  if(!skin)throw new Error('no skin in GLB');
+  var bonesByNode={},bones=[];
+  skin.joints.forEach(function(ni){
+    var nd=json.nodes[ni],b=new THREE.Bone();
+    b.name=nd.name||('joint'+ni);
+    if(nd.translation)b.position.set(nd.translation[0],nd.translation[1],nd.translation[2]);
+    if(nd.rotation)b.quaternion.set(nd.rotation[0],nd.rotation[1],nd.rotation[2],nd.rotation[3]);
+    bonesByNode[ni]=b;bones.push(b);
+  });
+  skin.joints.forEach(function(ni){
+    (json.nodes[ni].children||[]).forEach(function(ci){
+      if(bonesByNode[ci])bonesByNode[ni].add(bonesByNode[ci]);
+    });
+  });
+  var ibm=accessor(skin.inverseBindMatrices).arr,boneInverses=[];
+  for(var bi=0;bi<bones.length;bi++){
+    var m4=new THREE.Matrix4();
+    m4.fromArray(ibm,bi*16);boneInverses.push(m4);
+  }
+  var skeleton=new THREE.Skeleton(bones,boneInverses);
+  /* primitives */
+  var group=new THREE.Group();group.name='NRCastModel';
+  var height=0,prims=[];
+  json.nodes.forEach(function(nd){
+    if(nd.mesh===undefined)return;
+    var meshDef=json.meshes[nd.mesh];
+    var nScale=nd.scale||[1,1,1],nTrans=nd.translation||[0,0,0];
+    meshDef.primitives.forEach(function(prim){
+      var geo=new THREE.BufferGeometry();
+      var posA=accessor(prim.attributes.POSITION);
+      var pos=new Float32Array(posA.arr.length);
+      for(var i=0;i<posA.arr.length;i+=3){
+        pos[i]=posA.arr[i]*nScale[0]+nTrans[0];
+        pos[i+1]=posA.arr[i+1]*nScale[1]+nTrans[1];
+        pos[i+2]=posA.arr[i+2]*nScale[2]+nTrans[2];
+        if(pos[i+1]>height)height=pos[i+1];
+      }
+      geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+      if(prim.attributes.NORMAL!==undefined){
+        var nA=accessor(prim.attributes.NORMAL);
+        geo.setAttribute('normal',new THREE.BufferAttribute(nA.arr,3,!!nA.acc.normalized));
+      }
+      var mat=material(prim.material);
+      if(prim.attributes.TEXCOORD_0!==undefined){
+        var uvA=accessor(prim.attributes.TEXCOORD_0);
+        var uv=new Float32Array(uvA.arr.length),tt=mat.userData.uvTransform;
+        var norm=uvA.acc.normalized?1/65535:1;
+        for(var u=0;u<uvA.arr.length;u+=2){
+          var uu=uvA.arr[u]*norm,vv=uvA.arr[u+1]*norm;
+          if(tt){uu=uu*tt.sx+tt.ox;vv=vv*tt.sy+tt.oy;}
+          uv[u]=uu;uv[u+1]=vv;
+        }
+        geo.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+      }
+      var jA=accessor(prim.attributes.JOINTS_0);
+      geo.setAttribute('skinIndex',new THREE.BufferAttribute(jA.arr,4));
+      var wA=accessor(prim.attributes.WEIGHTS_0);
+      geo.setAttribute('skinWeight',
+        new THREE.BufferAttribute(wA.arr,4,!!wA.acc.normalized));
+      if(prim.indices!==undefined){
+        var idx=accessor(prim.indices).arr;
+        geo.setIndex(new THREE.BufferAttribute(idx,1));
+      }
+      var sm=new THREE.SkinnedMesh(geo,mat);
+      sm.frustumCulled=false;sm.name='NRCastPrim';
+      group.add(sm);prims.push(sm);
+    });
+  });
+  /* attach skeleton: root bone(s) into group, bind every primitive */
+  bones.forEach(function(b){if(!b.parent)group.add(b);});
+  prims.forEach(function(sm){sm.bind(skeleton);});
+  var byName={},bindQ={},bindPos={};
+  bones.forEach(function(b){
+    byName[b.name]=b;bindQ[b.name]=b.quaternion.clone();
+    bindPos[b.name]=b.position.clone();
+  });
+  return {group:group,bones:byName,bindQ:bindQ,bindPos:bindPos,
+          height:height||1.9,prims:prims,skeleton:skeleton};
+}
+function cloneCast(tpl){
+  /* manual SkeletonUtils.clone: shared geometry/material, fresh bones */
+  var group=new THREE.Group();group.name='NRCastModel';
+  var boneClones={},bones=[];
+  Object.keys(tpl.bones).forEach(function(name){
+    var src=tpl.bones[name],b=new THREE.Bone();
+    b.name=name;b.position.copy(src.position);b.quaternion.copy(src.quaternion);
+    boneClones[name]=b;bones.push(b);
+  });
+  Object.keys(tpl.bones).forEach(function(name){
+    var src=tpl.bones[name];
+    src.children.forEach(function(ch){
+      if(ch.isBone&&boneClones[ch.name])boneClones[name].add(boneClones[ch.name]);
+    });
+  });
+  var skeleton=new THREE.Skeleton(bones,
+    tpl.skeleton.boneInverses.map(function(m){return m.clone();}));
+  tpl.prims.forEach(function(p){
+    var sm=new THREE.SkinnedMesh(p.geometry,p.material);
+    sm.frustumCulled=false;group.add(sm);sm.bind(skeleton);
+  });
+  bones.forEach(function(b){if(!b.parent)group.add(b);});
+  return {group:group,bones:boneClones,bindQ:tpl.bindQ,bindPos:tpl.bindPos,
+          height:tpl.height,phase:Math.random()*6.28,punchT:0,prevAtk:0,
+          crouch:0,lastX:null,lastZ:null,speed:0};
+}
+
+/* ---------- procedural bone animation (NOTES sign table) ---------- */
+var _e=(typeof THREE!=='undefined')?new THREE.Euler():null;
+var _q=(typeof THREE!=='undefined')?new THREE.Quaternion():null;
+function setBone(inst,name,x,y,z){
+  var b=inst.bones[name];if(!b)return;
+  _e.set(x||0,y||0,z||0);_q.setFromEuler(_e);
+  b.quaternion.copy(inst.bindQ[name]).multiply(_q);
+}
+function pose(inst,dt,speed,atkT,blk){
+  var amp=clamp(speed/95,0,1.25);           /* walk->run amplitude */
+  var run=clamp((speed-70)/70,0,1);
+  inst.phase+=dt*(2.2+speed*0.055)*Math.min(1,amp+0.001);
+  var ph=inst.phase,s=Math.sin(ph),c=Math.cos(ph);
+  var idle=1-Math.min(1,amp);
+  var t=(typeof performance!=='undefined'?performance.now():Date.now())/1000;
+  var breathe=Math.sin(t*1.6+inst.phase)*0.02*idle;
+  /* punch envelope from atkT countdown (~0.3 s swing) */
+  var punch=0;
+  if(atkT>0.01&&atkT<0.45)punch=Math.sin(Math.PI*clamp(1-atkT/0.32,0,1));
+  if(inst.punchT>0){inst.punchT-=dt;
+    punch=Math.max(punch,Math.sin(Math.PI*clamp(1-inst.punchT/0.32,0,1)));}
+  var swing=0.62*amp,armSwing=0.5*amp*(1-punch);
+  /* legs: X negative = forward step; knee bends positive */
+  setBone(inst,'L_Thigh',-s*swing,0,0.02);
+  setBone(inst,'R_Thigh', s*swing,0,-0.02);
+  setBone(inst,'L_Shin',Math.max(0,-c)*0.85*amp+0.04,0,0);
+  setBone(inst,'R_Shin',Math.max(0, c)*0.85*amp+0.04,0,0);
+  setBone(inst,'L_Foot',s*0.25*amp,0,0);
+  setBone(inst,'R_Foot',-s*0.25*amp,0,0);
+  /* arms opposite the legs; elbows flex forward (X negative) */
+  var guard=blk?1:0;
+  setBone(inst,'L_UpperArm', s*armSwing-0.9*guard-0.35*punch,0,0.10+0.25*guard);
+  setBone(inst,'R_UpperArm',-s*armSwing-1.45*punch-0.9*guard,0,-0.10-0.25*guard);
+  setBone(inst,'L_Forearm',-0.35-0.35*amp-1.5*guard-0.5*punch,0,0);
+  setBone(inst,'R_Forearm',-0.35-0.35*amp+0.25*punch-1.5*guard,0,0);
+  /* torso: lean into run, twist with gait + punch, idle breathe */
+  setBone(inst,'Hips',0,s*0.06*amp,0);
+  setBone(inst,'Spine',0.06+0.16*run+breathe,s*0.05*amp,0);
+  setBone(inst,'Chest',0.04+0.10*run,-s*0.08*amp+0.55*punch,0);
+  setBone(inst,'Neck',-0.05*run,0,0);
+  setBone(inst,'Head',-0.04*run,-0.3*punch,0);
+  /* bob + crouch (crouch is API-driven; no game crouch state found) */
+  var hips=inst.bones.Hips;
+  if(hips&&inst.bindPos.Hips){
+    var bob=Math.abs(c)*0.035*amp;
+    hips.position.y=inst.bindPos.Hips.y+bob-inst.crouch*0.38;
+  }
+  if(inst.crouch>0.01){
+    setBone(inst,'L_Thigh',-1.0*inst.crouch,0,0.05);
+    setBone(inst,'R_Thigh',-1.0*inst.crouch,0,-0.05);
+    setBone(inst,'L_Shin',1.45*inst.crouch,0,0);
+    setBone(inst,'R_Shin',1.45*inst.crouch,0,0);
+    setBone(inst,'Spine',0.35*inst.crouch,0,0);
+  }
+}
+function placeInstance(inst,x,z,heading){
+  inst.group.position.set(x,0,z);
+  inst.group.rotation.y=heading+Math.PI; /* cast +Z, game fig -Z */
+}
+function trackSpeed(inst,x,z,dt){
+  if(inst.lastX===null||dt<=0){inst.lastX=x;inst.lastZ=z;return inst.speed;}
+  var v=Math.hypot(x-inst.lastX,z-inst.lastZ)/dt;
+  inst.lastX=x;inst.lastZ=z;
+  inst.speed+=(Math.min(v,260)-inst.speed)*0.35;
+  return inst.speed;
+}
+
+/* ---------- loading (lazy, sequential, never blocks boot) ---------- */
+function fetchAsset(name){
+  var a=CAST.assets[name];
+  if(!a.parts){
+    return fetch(CAST.base+a.file).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.arrayBuffer();
+    });
+  }
+  var bufs=[],chain=Promise.resolve();
+  for(var i=0;i<a.parts;i++)(function(i){
+    chain=chain.then(function(){
+      return fetch(CAST.base+name+'.part'+i).then(function(r){
+        if(!r.ok)throw new Error('HTTP '+r.status+' part'+i);
+        return r.arrayBuffer();
+      }).then(function(b){bufs[i]=b;});
+    });
+  })(i);
+  return chain.then(function(){
+    var total=bufs.reduce(function(s,b){return s+b.byteLength;},0);
+    var out=new Uint8Array(total),o=0;
+    bufs.forEach(function(b){out.set(new Uint8Array(b),o);o+=b.byteLength;});
+    return out.buffer;
+  });
+}
+function loadOne(name){
+  if(CAST.loaded[name])return Promise.resolve(true);
+  return fetchAsset(name).then(function(buf){
+    var tpl=parseGLB(buf);
+    tpl.group.scale.setScalar(CAST.figureH/tpl.height);
+    templates[name]=tpl;CAST.loaded[name]=true;
+    return true;
+  }).catch(function(e){
+    CAST.errors[name]=String(e&&e.message||e);
+    return false;
+  });
+}
+var loadStarted=false;
+function startLoading(){
+  if(loadStarted)return;loadStarted=true;
+  /* player first (owner sees himself), then named, then pool, then kobe */
+  ['you','chiko','sunny','roadman','kobe'].reduce(function(chain,name){
+    return chain.then(function(){return loadOne(name);});
+  },Promise.resolve());
+}
+function ensureInstance(name){
+  if(instances[name])return instances[name];
+  if(!templates[name])return null;
+  var inst=cloneCast(templates[name]);
+  inst.group.scale.setScalar(CAST.figureH/templates[name].height);
+  if(typeof scene!=='undefined'&&scene)scene.add(inst.group);
+  instances[name]=inst;CAST.stats.swaps++;
+  return inst;
+}
+
+/* ---------- per-frame sync ---------- */
+function hideFig(fig,hide){if(fig)fig.visible=!hide;}
+function syncPlayer(dt){
+  var inst=ensureInstance('you');
+  var onFoot=(typeof footMode!=='undefined'&&footMode);
+  if(!inst)return;
+  if(!CAST.enabled||!onFoot){
+    inst.group.visible=false; /* in car: hidden v1 (seated pose flagged) */
+    return;
+  }
+  inst.group.visible=true;
+  var fig=(typeof player!=='undefined')?player.fig:null;
+  hideFig(fig,true);
+  var heading=fig?fig.rotation.y:(footMode.h||0);
+  placeInstance(inst,footMode.x,footMode.z,heading);
+  var spd=trackSpeed(inst,footMode.x,footMode.z,dt);
+  var u=fig&&fig.userData;
+  pose(inst,dt,spd,u?u.atkT||0:0,u?!!u.blk:false);
+}
+function syncLeader(name,dt){
+  var a=CAST.assets[name];
+  var L=null;
+  try{if(typeof leaderById==='function')L=leaderById(a.leaderId);}catch(e){}
+  var inst=ensureInstance(name);
+  if(!inst)return;
+  if(!CAST.enabled||!L||L.state!=='active'||L.inCar){
+    inst.group.visible=false;
+    if(L&&L.fig&&!CAST.enabled)L.fig.visible=true;
+    return;
+  }
+  inst.group.visible=true;
+  hideFig(L.fig,true);
+  var heading=L.fig?L.fig.rotation.y:0;
+  placeInstance(inst,L.x,L.z,heading);
+  var spd=trackSpeed(inst,L.x,L.z,dt);
+  var u=L.fig&&L.fig.userData;
+  pose(inst,dt,spd,u?u.atkT||0:0,u?!!u.blk:false);
+}
+function syncPlaced(name,dt){
+  var p=placed[name];if(!p)return;
+  var inst=ensureInstance(name);if(!inst)return;
+  inst.group.visible=CAST.enabled;
+  if(!CAST.enabled)return;
+  placeInstance(inst,p.x,p.z,p.heading||0);
+  pose(inst,dt,0,0,false);
+}
+function syncPool(dt){
+  if(!templates.roadman)return;
+  while(pool.length<CAST.cap){
+    var inst=cloneCast(templates.roadman);
+    inst.group.scale.setScalar(CAST.figureH/templates.roadman.height);
+    inst.group.visible=false;
+    if(typeof scene!=='undefined'&&scene)scene.add(inst.group);
+    pool.push({inst:inst,ped:null});
+  }
+  var ref=(typeof footMode!=='undefined'&&footMode)?footMode:
+          (typeof player!=='undefined'?player:null);
+  if(!ref)return;
+  var pedList=(typeof peds!=='undefined'&&peds)?peds:[];
+  /* release far/dead assignments */
+  pool.forEach(function(slot){
+    if(!slot.ped)return;
+    var d=Math.hypot(slot.ped.x-ref.x,slot.ped.z-ref.z);
+    if(!CAST.enabled||d>CAST.roadmanKeep||pedList.indexOf(slot.ped)<0){
+      if(slot.ped.mesh)slot.ped.mesh.visible=true;
+      slot.ped=null;slot.inst.group.visible=false;slot.inst.lastX=null;
+    }
+  });
+  /* fill free slots with nearest unassigned peds */
+  var free=pool.filter(function(s){return !s.ped;});
+  if(free.length&&CAST.enabled){
+    var taken={};
+    pool.forEach(function(s){if(s.ped)taken[pedList.indexOf(s.ped)]=1;});
+    var cand=[];
+    pedList.forEach(function(p,i){
+      if(taken[i]||!p.mesh)return;
+      var d=Math.hypot(p.x-ref.x,p.z-ref.z);
+      if(d<CAST.roadmanRange)cand.push({p:p,d:d});
+    });
+    cand.sort(function(a,b){return a.d-b.d;});
+    free.forEach(function(slot,i){
+      if(!cand[i])return;
+      slot.ped=cand[i].p;slot.inst.lastX=null;
+      CAST.stats.poolAssigned++;
+    });
+  }
+  pool.forEach(function(slot){
+    if(!slot.ped)return;
+    var p=slot.ped;
+    if(p.mesh)p.mesh.visible=false;
+    slot.inst.group.visible=true;
+    var heading=p.mesh?p.mesh.rotation.y:0;
+    placeInstance(slot.inst,p.x,p.z,heading);
+    var spd=trackSpeed(slot.inst,p.x,p.z,dt);
+    var u=p.mesh&&p.mesh.userData;
+    pose(slot.inst,dt,spd,u?u.atkT||0:0,false);
+  });
+}
+/* perf guard: frame-time EMA drives the roadman cap */
+var frameEMA=16,frameCount=0,lastFrameT=0,goodStreak=0;
+function perfTick(now){
+  if(lastFrameT){
+    var ms=now-lastFrameT;
+    if(ms>0&&ms<250)frameEMA+=(ms-frameEMA)*0.05;
+  }
+  lastFrameT=now;frameCount++;
+  CAST.stats.frameMs=Math.round(frameEMA*10)/10;
+  if(frameCount%120!==0)return;
+  if(frameEMA>26&&CAST.cap>0){
+    CAST.cap=Math.max(0,CAST.cap-2);CAST.stats.capChanges++;goodStreak=0;
+    pool.slice(CAST.cap).forEach(function(slot){
+      if(slot.ped&&slot.ped.mesh)slot.ped.mesh.visible=true;
+      slot.ped=null;slot.inst.group.visible=false;
+    });
+    pool.length=Math.min(pool.length,CAST.cap);
+  }else if(frameEMA<15&&CAST.cap<CAST.roadmanCap){
+    if(++goodStreak>=3){CAST.cap++;CAST.stats.capChanges++;goodStreak=0;}
+  }else goodStreak=0;
+}
+function restoreAll(){
+  try{if(typeof player!=='undefined'&&player.fig)player.fig.visible=true;}catch(e){}
+  try{
+    ['chico','sunny'].forEach(function(id){
+      var L=(typeof leaderById==='function')?leaderById(id):null;
+      if(L&&L.fig)L.fig.visible=true;
+    });
+  }catch(e){}
+  pool.forEach(function(slot){
+    if(slot.ped&&slot.ped.mesh)slot.ped.mesh.visible=true;
+  });
+}
+var wasEnabled=true;
+function tick(now){
+  if(CAST.enabled&&!wasEnabled)startLoading();
+  if(!CAST.enabled&&wasEnabled)restoreAll();
+  wasEnabled=CAST.enabled;
+  if(!CAST.enabled)return;
+  var dt=clamp((now-(tick.last||now))/1000,0,0.05);tick.last=now;
+  perfTick(now);
+  try{syncPlayer(dt);}catch(e){CAST.errors.player=String(e&&e.message||e);}
+  try{syncLeader('chiko',dt);}catch(e){CAST.errors.chiko=String(e&&e.message||e);}
+  try{syncLeader('sunny',dt);}catch(e){CAST.errors.sunny=String(e&&e.message||e);}
+  try{syncPlaced('kobe',dt);}catch(e){CAST.errors.kobe=String(e&&e.message||e);}
+  try{syncPool(dt);}catch(e){CAST.errors.pool=String(e&&e.message||e);}
+}
+if(typeof camPlace==='function'){
+  var origCamPlace=camPlace;
+  camPlace=function(cx,cz,h,tilt,hMin,hMax){
+    var r=origCamPlace(cx,cz,h,tilt,hMin,hMax);
+    var now=(typeof performance!=='undefined'&&performance.now)?
+      performance.now():Date.now();
+    if(!loadStarted&&CAST.enabled){
+      /* after boot, off the critical path */
+      if(typeof requestIdleCallback==='function')
+        requestIdleCallback(function(){startLoading();},{timeout:4000});
+      else setTimeout(startLoading,1500);
+      loadStarted=true; /* startLoading guards re-entry via chain below */
+      loadStarted=false;
+    }
+    tick(now);
+    return r;
+  };
+}
+/* ---------- public API ---------- */
+CAST.place=function(name,x,z,heading){
+  placed[name]={x:x,z:z,heading:heading||0};
+  if(!CAST.loaded[name])loadOne(name);
+};
+CAST.triggerPunch=function(name){
+  var inst=instances[name];if(inst)inst.punchT=0.32;
+};
+CAST.setCrouch=function(name,v){
+  var inst=instances[name];if(inst)inst.crouch=clamp(v||0,0,1);
+};
+CAST.state=function(){
+  return {version:CAST.version,enabled:CAST.enabled,base:CAST.base,
+    loaded:Object.assign({},CAST.loaded),errors:Object.assign({},CAST.errors),
+    cap:CAST.cap,poolSize:pool.length,
+    poolAssigned:pool.filter(function(s){return !!s.ped;}).length,
+    frameMs:CAST.stats.frameMs,swaps:CAST.stats.swaps,
+    capChanges:CAST.stats.capChanges,
+    heights:Object.keys(templates).reduce(function(o,k){
+      o[k]=Math.round(templates[k].height*100)/100;return o;},{})};
+};
+})();
+
+
 /* ===== FIX-PREVIEW SPLICE: fix-ui/ui_module.js ===== */
 /* ================= NR UI — GTA-streamlined HUD (ui-3, owner ask 2026-12-10)
    "Make the hud more streamlined like gta." Presentation only, CSS reposition
