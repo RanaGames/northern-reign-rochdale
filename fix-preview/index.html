@@ -45351,6 +45351,13 @@ var CAST={
                              (20.8+3.4+3.6)*0.56=15.57; modelled CM body
                              16.75-1.18 foot offset=15.57. Was 16.7 (7% tall) */
   roadmanCap:6,roadmanRange:280,roadmanKeep:360,
+  mobile:(typeof navigator!=='undefined'&&
+    (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent||'')||
+     (navigator.maxTouchPoints>1&&Math.min(screen.width||999,screen.height||999)<900))),
+  loadDelayMs:12000,      /* after first playing frame / camera settle */
+  loadGapMs:9000,         /* stagger between models */
+  texMax:1024,            /* mobile texture downscale ceiling */
+  contextLost:false,
   assets:{
     you:{parts:2,role:'player'},
     chiko:{parts:3,role:'leader',leaderId:'chico'},
@@ -45361,6 +45368,7 @@ var CAST={
   loaded:{},errors:{},cap:6,
   stats:{swaps:0,poolAssigned:0,frameMs:0,capChanges:0}
 };
+if(CAST.mobile){CAST.roadmanCap=2;CAST.cap=2;}
 window.__NRCast=CAST;
 function clamp(v,a,b){return v<a?a:(v>b?b:v);}
 function fin(v){return typeof v==='number'&&isFinite(v);}
@@ -45374,6 +45382,10 @@ var COMP={5120:Int8Array,5121:Uint8Array,5122:Int16Array,5123:Uint16Array,
           5125:Uint32Array,5126:Float32Array};
 var TSIZE={SCALAR:1,VEC2:2,VEC3:3,VEC4:4,MAT4:16};
 function parseGLB(buf){
+  return parseGLBAsync(buf);
+}
+function yieldFrame(){return new Promise(function(r){setTimeout(r,0);});}
+async function parseGLBAsync(buf){
   var dv=new DataView(buf);
   if(dv.getUint32(0,true)!==0x46546C67)throw new Error('bad GLB magic');
   var jsonLen=dv.getUint32(12,true);
@@ -45403,21 +45415,44 @@ function parseGLB(buf){
     var blob=new Blob([bin.subarray(bv.byteOffset||0,(bv.byteOffset||0)+bv.byteLength)],
       {type:img.mimeType||'image/png'});
     var url=URL.createObjectURL(blob);
-    var tex=new THREE.TextureLoader().load(url);
+    var tex=new THREE.Texture();
     tex.flipY=false;tex.wrapS=tex.wrapT=THREE.RepeatWrapping;
     if(srgb&&THREE.sRGBEncoding!==undefined)tex.encoding=THREE.sRGBEncoding;
+    var imgEl=new Image();
+    imgEl.onload=function(){
+      try{
+        var w=imgEl.naturalWidth||imgEl.width,h=imgEl.naturalHeight||imgEl.height;
+        var max=CAST.mobile?CAST.texMax:4096;
+        if(w>max||h>max){
+          var k=max/Math.max(w,h);
+          var cv=document.createElement('canvas');
+          cv.width=Math.max(1,Math.round(w*k));cv.height=Math.max(1,Math.round(h*k));
+          cv.getContext('2d').drawImage(imgEl,0,0,cv.width,cv.height);
+          tex.image=cv;
+        }else tex.image=imgEl;
+        tex.needsUpdate=true;
+      }catch(e){tex.image=imgEl;tex.needsUpdate=true;}
+      try{URL.revokeObjectURL(url);}catch(e){}
+    };
+    imgEl.onerror=function(){CAST.errors.texture='image decode failed';};
+    imgEl.src=url;
     return tex;
   }
   function material(mi){
     var m=(json.materials&&json.materials[mi])||{};
     var pbr=m.pbrMetallicRoughness||{};
-    var mat=new THREE.MeshStandardMaterial({
-      roughness:pbr.roughnessFactor!==undefined?pbr.roughnessFactor:0.85,
-      metalness:pbr.metallicFactor!==undefined?pbr.metallicFactor:0,
-      side:m.doubleSided?THREE.DoubleSide:THREE.FrontSide});
+    /* mobile: Lambert + base map only — Standard+normal+roughness is a
+       heavy shader and 3 big textures per model on a phone GPU that
+       already white-screens under load (owner verdict 2026-12-11) */
+    var mat=CAST.mobile?
+      new THREE.MeshLambertMaterial({side:m.doubleSided?THREE.DoubleSide:THREE.FrontSide}):
+      new THREE.MeshStandardMaterial({
+        roughness:pbr.roughnessFactor!==undefined?pbr.roughnessFactor:0.85,
+        metalness:pbr.metallicFactor!==undefined?pbr.metallicFactor:0,
+        side:m.doubleSided?THREE.DoubleSide:THREE.FrontSide});
     if(pbr.baseColorTexture)mat.map=texture(pbr.baseColorTexture.index,true);
-    if(m.normalTexture)mat.normalMap=texture(m.normalTexture.index,false);
-    if(pbr.metallicRoughnessTexture)
+    if(!CAST.mobile&&m.normalTexture)mat.normalMap=texture(m.normalTexture.index,false);
+    if(!CAST.mobile&&pbr.metallicRoughnessTexture)
       mat.roughnessMap=texture(pbr.metallicRoughnessTexture.index,false);
     var tt=pbr.baseColorTexture&&pbr.baseColorTexture.extensions&&
            pbr.baseColorTexture.extensions.KHR_texture_transform;
@@ -45450,11 +45485,13 @@ function parseGLB(buf){
   /* primitives */
   var group=new THREE.Group();group.name='NRCastModel';
   var height=0,prims=[];
-  json.nodes.forEach(function(nd){
-    if(nd.mesh===undefined)return;
+  for(var nodeI=0;nodeI<json.nodes.length;nodeI++){
+    var nd=json.nodes[nodeI];
+    if(nd.mesh===undefined)continue;
     var meshDef=json.meshes[nd.mesh];
     var nScale=nd.scale||[1,1,1],nTrans=nd.translation||[0,0,0];
-    meshDef.primitives.forEach(function(prim){
+    for(var primI=0;primI<meshDef.primitives.length;primI++){
+      var prim=meshDef.primitives[primI];
       var geo=new THREE.BufferGeometry();
       var posA=accessor(prim.attributes.POSITION);
       var pos=new Float32Array(posA.arr.length);
@@ -45463,6 +45500,7 @@ function parseGLB(buf){
         pos[i+1]=posA.arr[i+1]*nScale[1]+nTrans[1];
         pos[i+2]=posA.arr[i+2]*nScale[2]+nTrans[2];
         if(pos[i+1]>height)height=pos[i+1];
+        if(i%600000===0&&i>0)await yieldFrame(); /* no parse hitch */
       }
       geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
       if(prim.attributes.NORMAL!==undefined){
@@ -45475,6 +45513,7 @@ function parseGLB(buf){
         var uv=new Float32Array(uvA.arr.length),tt=mat.userData.uvTransform;
         var norm=uvA.acc.normalized?1/65535:1;
         for(var u=0;u<uvA.arr.length;u+=2){
+          if(u%600000===0&&u>0)await yieldFrame();
           var uu=uvA.arr[u]*norm,vv=uvA.arr[u+1]*norm;
           if(tt){uu=uu*tt.sx+tt.ox;vv=vv*tt.sy+tt.oy;}
           uv[u]=uu;uv[u+1]=vv;
@@ -45490,11 +45529,12 @@ function parseGLB(buf){
         var idx=accessor(prim.indices).arr;
         geo.setIndex(new THREE.BufferAttribute(idx,1));
       }
+      geo.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,height/2,0),height*0.75);
       var sm=new THREE.SkinnedMesh(geo,mat);
-      sm.frustumCulled=false;sm.name='NRCastPrim';
+      sm.frustumCulled=true;sm.name='NRCastPrim';
       group.add(sm);prims.push(sm);
-    });
-  });
+    }
+  }
   /* attach skeleton: root bone(s) into group, bind every primitive */
   bones.forEach(function(b){if(!b.parent)group.add(b);});
   prims.forEach(function(sm){sm.bind(skeleton);});
@@ -45528,7 +45568,7 @@ function cloneCast(tpl){
     tpl.skeleton.boneInverses.map(function(m){return m.clone();}));
   tpl.prims.forEach(function(p){
     var sm=new THREE.SkinnedMesh(p.geometry,p.material);
-    sm.frustumCulled=false;group.add(sm);sm.bind(skeleton);
+    sm.frustumCulled=true;group.add(sm);sm.bind(skeleton);
   });
   bones.forEach(function(b){if(!b.parent)group.add(b);});
   return {group:group,bones:boneClones,bindQ:tpl.bindQ,bindPos:tpl.bindPos,
@@ -45632,7 +45672,8 @@ function fetchAsset(name){
 function loadOne(name){
   if(CAST.loaded[name])return Promise.resolve(true);
   return fetchAsset(name).then(function(buf){
-    var tpl=parseGLB(buf);
+    return parseGLB(buf);
+  }).then(function(tpl){
     tpl.group.scale.setScalar(CAST.figureH/tpl.height);
     templates[name]=tpl;CAST.loaded[name]=true;
     return true;
@@ -45644,9 +45685,18 @@ function loadOne(name){
 var loadStarted=false;
 function startLoading(){
   if(loadStarted)return;loadStarted=true;
-  /* player first (owner sees himself), then named, then pool, then kobe */
-  ['you','chiko','sunny','roadman','kobe'].reduce(function(chain,name){
-    return chain.then(function(){return loadOne(name);});
+  /* player first (owner sees himself), then named, then pool.
+     Long gaps between models: each parse+texture upload is a GPU/CPU
+     spike, and the owner white-screened when they stacked at start.
+     Kobe is place()-only, never auto-loaded. */
+  var order=['you','chiko','sunny','roadman'];
+  order.reduce(function(chain,name,i){
+    return chain.then(function(){
+      return new Promise(function(r){setTimeout(r,i?CAST.loadGapMs:0);});
+    }).then(function(){
+      if(CAST.contextLost||!CAST.enabled)return false;
+      return loadOne(name);
+    });
   },Promise.resolve());
 }
 function rebind(inst){
@@ -45699,6 +45749,13 @@ function syncLeader(name,dt){
   if(!CAST.enabled||!L||L.state!=='active'||L.inCar){
     inst.group.visible=false;
     if(L&&L.fig&&!CAST.enabled)L.fig.visible=true;
+    return;
+  }
+  var ref=(typeof footMode!=='undefined'&&footMode)?footMode:
+          (typeof player!=='undefined'?player:null);
+  if(ref&&Math.hypot(L.x-ref.x,L.z-ref.z)>520){
+    inst.group.visible=false; /* far leader: don't draw 1.9M tris */
+    if(L.fig)L.fig.visible=true;
     return;
   }
   inst.group.visible=true;
@@ -45833,18 +45890,34 @@ if(typeof camPlace==='function'){
     var r=origCamPlace(cx,cz,h,tilt,hMin,hMax);
     var now=(typeof performance!=='undefined'&&performance.now)?
       performance.now():Date.now();
-    if(!loadStarted&&CAST.enabled){
-      /* after boot, off the critical path */
-      if(typeof requestIdleCallback==='function')
-        requestIdleCallback(function(){startLoading();},{timeout:4000});
-      else setTimeout(startLoading,1500);
-      loadStarted=true; /* startLoading guards re-entry via chain below */
-      loadStarted=false;
+    if(!loadStarted&&CAST.enabled&&!CAST.contextLost){
+      /* wait for actual play + camera settle: loading during the
+         opening pan is what white-screened the owner's phone */
+      var playing=false;
+      try{playing=!!(typeof S!=='undefined'&&S&&S.playing&&!S.paused);}catch(e){}
+      if(playing){
+        if(!tick.playSince)tick.playSince=now;
+        if(now-tick.playSince>=CAST.loadDelayMs)startLoading();
+      }else tick.playSince=0;
     }
     tick(now);
     return r;
   };
 }
+/* context-loss guard: if the GPU gives up, cast disables itself and
+   procedural figures return instead of compounding the loss */
+try{
+  var cnv=(typeof renderer!=='undefined'&&renderer&&renderer.domElement)||
+          document.querySelector('canvas');
+  if(cnv&&cnv.addEventListener){
+    cnv.addEventListener('webglcontextlost',function(){
+      CAST.contextLost=true;CAST.enabled=false;restoreAll();
+    },false);
+    cnv.addEventListener('webglcontextrestored',function(){
+      CAST.contextLost=false; /* stays disabled until owner/HQ re-enables */
+    },false);
+  }
+}catch(e){}
 /* ---------- public API ---------- */
 CAST.place=function(name,x,z,heading){
   placed[name]={x:x,z:z,heading:heading||0};
@@ -45857,7 +45930,7 @@ CAST.setCrouch=function(name,v){
   var inst=instances[name];if(inst)inst.crouch=clamp(v||0,0,1);
 };
 CAST.state=function(){
-  return {version:CAST.version,enabled:CAST.enabled,base:CAST.base,
+  return {version:CAST.version,enabled:CAST.enabled,mobile:CAST.mobile,contextLost:CAST.contextLost,base:CAST.base,
     loaded:Object.assign({},CAST.loaded),errors:Object.assign({},CAST.errors),
     cap:CAST.cap,poolSize:pool.length,
     poolAssigned:pool.filter(function(s){return !!s.ped;}).length,
