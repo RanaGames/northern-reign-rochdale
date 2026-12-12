@@ -46101,7 +46101,28 @@ function ensureInstance(name){
 }
 
 /* ---------- per-frame sync ---------- */
-function hideFig(fig,hide){if(fig)fig.visible=!hide;}
+var hiddenFigs=[];
+function hideFig(fig,hide){
+  if(!fig)return;
+  if(hide){
+    /* Detach, don't just set visible=false: leadersUpdate re-sets
+       L.fig.visible=true every frame (staging L7630) after our tick,
+       so the old procedural/modelled figure rendered alongside the
+       cast model — owner screenshot duplicates. Detached figures
+       can't render; game pose/position writes on them are harmless. */
+    if(fig.parent){
+      fig.userData.__nrCastParent=fig.parent;
+      fig.parent.remove(fig);
+    }
+    fig.visible=false;
+    if(hiddenFigs.indexOf(fig)<0)hiddenFigs.push(fig);
+  }else{
+    var par=fig.userData.__nrCastParent;
+    if(par&&!fig.parent)par.add(fig);
+    fig.visible=true;
+    var i=hiddenFigs.indexOf(fig);if(i>=0)hiddenFigs.splice(i,1);
+  }
+}
 function syncPlayer(dt){
   var inst=ensureInstance('you');
   var onFoot=(typeof footMode!=='undefined'&&footMode);
@@ -46109,6 +46130,8 @@ function syncPlayer(dt){
   if(!CAST.enabled||!onFoot){
     inst.group.visible=false; /* in car: hidden v1 (seated pose flagged) */
     syncPlayer.footSince=0;
+    var figC=(typeof player!=='undefined')?player.fig:null;
+    if(figC&&figC.userData.__nrCastParent)hideFig(figC,false);
     return;
   }
   /* first visible draw is the crash frame (buffer+texture upload,
@@ -46141,14 +46164,14 @@ function syncLeader(name,dt){
   if(!inst)return;
   if(!CAST.enabled||!L||L.state!=='active'||L.inCar){
     inst.group.visible=false;
-    if(L&&L.fig&&!CAST.enabled)L.fig.visible=true;
+    if(L&&L.fig)hideFig(L.fig,false); /* cast not showing: original back */
     return;
   }
   var ref=(typeof footMode!=='undefined'&&footMode)?footMode:
           (typeof player!=='undefined'?player:null);
   if(ref&&Math.hypot(L.x-ref.x,L.z-ref.z)>520){
     inst.group.visible=false; /* far leader: don't draw 1.9M tris */
-    if(L.fig)L.fig.visible=true;
+    if(L.fig)hideFig(L.fig,false);
     return;
   }
   inst.group.visible=true;
@@ -46187,7 +46210,7 @@ function syncPool(dt){
     var d=Math.hypot(slot.ped.x-ref.x,slot.ped.z-ref.z);
     if(!CAST.enabled||d>CAST.roadmanKeep||d<18||pedList.indexOf(slot.ped)<0||
        !fin(slot.ped.x)||!fin(slot.ped.z)||slot.ped.diveT>0){
-      if(slot.ped.mesh)slot.ped.mesh.visible=true;
+      if(slot.ped.mesh)hideFig(slot.ped.mesh,false);
       slot.ped=null;slot.inst.group.visible=false;slot.inst.lastX=null;
     }
   });
@@ -46221,7 +46244,7 @@ function syncPool(dt){
   pool.forEach(function(slot){
     if(!slot.ped)return;
     var p=slot.ped;
-    if(p.mesh)p.mesh.visible=false;
+    if(p.mesh)hideFig(p.mesh,true);
     slot.inst.group.visible=true;
     var heading=p.mesh?p.mesh.rotation.y:0;
     placeInstance(slot.inst,p.x,p.z,heading);
@@ -46243,7 +46266,7 @@ function perfTick(now){
   if(frameEMA>26&&CAST.cap>0){
     CAST.cap=Math.max(0,CAST.cap-2);CAST.stats.capChanges++;goodStreak=0;
     pool.slice(CAST.cap).forEach(function(slot){
-      if(slot.ped&&slot.ped.mesh)slot.ped.mesh.visible=true;
+      if(slot.ped&&slot.ped.mesh)hideFig(slot.ped.mesh,false);
       slot.ped=null;slot.inst.group.visible=false;
     });
     pool.length=Math.min(pool.length,CAST.cap);
@@ -46252,15 +46275,16 @@ function perfTick(now){
   }else goodStreak=0;
 }
 function restoreAll(){
-  try{if(typeof player!=='undefined'&&player.fig)player.fig.visible=true;}catch(e){}
+  hiddenFigs.slice().forEach(function(f){hideFig(f,false);});
+  try{if(typeof player!=='undefined'&&player.fig)hideFig(player.fig,false);}catch(e){}
   try{
     ['chico','sunny'].forEach(function(id){
       var L=(typeof leaderById==='function')?leaderById(id):null;
-      if(L&&L.fig)L.fig.visible=true;
+      if(L&&L.fig)hideFig(L.fig,false);
     });
   }catch(e){}
   pool.forEach(function(slot){
-    if(slot.ped&&slot.ped.mesh)slot.ped.mesh.visible=true;
+    if(slot.ped&&slot.ped.mesh)hideFig(slot.ped.mesh,false);
   });
 }
 var wasEnabled=true;
@@ -46353,6 +46377,171 @@ CAST.state=function(){
       o[k]=Math.round(templates[k].height*100)/100;return o;},{})};
 };
 })();
+
+
+/* ===== FIX-PREVIEW SPLICE: fix-perf/perf_governor_module.js ===== */
+/* ================= NR PERF GOVERNOR — frame profiler + shed ladder (additive
+   layer, in-IIFE splice AFTER perf_module.js, before gameReady anchor).
+   Owner verdict 2026-12-11: preview no crash, VERY laggy. This module
+   (a) measures the real frame on the phone — interval, render CPU ms,
+       draw calls, triangles via renderer.info — exposed in state();
+   (b) sheds load in a fixed order when the frame misses budget, and
+       restores it when headroom returns. Shed order (cheapest look
+       first): 1 grade canvas filter off, 2 pixel ratio cap 1.00,
+       3 pixel ratio 0.85 + cast cull radius 450u, 4 cast cap 1.
+   Mobile starts capped at pixel ratio 1.10 (was 1.25 start / 1.35 max —
+   the shipped governor ratchets UP from there; see PROFILE.md).
+   Cast distance-cull: skinned prims beyond radius are hidden by us and
+   only re-shown by us; the cast module's own visible management for
+   near prims is untouched. Player cast is always near camera.
+   No save keys. Every seam typeof-guarded. ================= */
+try{(function(){
+var VERSION='1.0';
+var ST={enabled:true,errors:0,lastError:null,step:0,sheds:0,restores:0,
+  frames:0,intervalEma:0,renderMsEma:0,calls:0,tris:0,longFrames:0,
+  castPrimCount:0,castHidden:0,filterShed:false,pixelCap:null};
+function err(e){ST.errors++;ST.lastError=String(e&&e.message||e);}
+function mobile(){try{return !!(typeof NRHot!=='undefined'&&NRHot&&NRHot.mobile);}catch(e){return false;}}
+function playing(){try{return !!(typeof S!=='undefined'&&S&&S.playing&&!S.paused);}catch(e){return false;}}
+
+/* ---- profiler: wrap renderer.render ---- */
+var lastRenderAt=0,ring=[],ringIdx=0;
+try{
+  if(typeof renderer!=='undefined'&&renderer&&renderer.render&&!renderer.render.__nrGov){
+    var origRender=renderer.render.bind(renderer);
+    var wrapped=function(scene,camera){
+      var t0=performance.now();
+      var r=origRender(scene,camera);
+      try{
+        var t1=performance.now();
+        if(lastRenderAt){
+          var iv=t1-lastRenderAt;
+          ST.intervalEma=ST.intervalEma?ST.intervalEma*0.92+iv*0.08:iv;
+          if(iv>50)ST.longFrames++;
+          ring[ringIdx++%180]=iv;
+        }
+        lastRenderAt=t1;
+        var ms=t1-t0;
+        ST.renderMsEma=ST.renderMsEma?ST.renderMsEma*0.92+ms*0.08:ms;
+        ST.frames++;
+        if(renderer.info&&renderer.info.render){
+          ST.calls=renderer.info.render.calls;
+          ST.tris=renderer.info.render.triangles;
+        }
+      }catch(e){err(e);}
+      return r;
+    };
+    wrapped.__nrGov=true;
+    renderer.render=wrapped;
+  }
+}catch(e){err(e);}
+
+/* ---- pixel cap ---- */
+function setPixelCap(cap){
+  try{
+    ST.pixelCap=cap;
+    if(typeof nr15Perf!=='undefined'&&nr15Perf)nr15Perf.cap=Math.min(nr15Perf.cap||cap,cap);
+    if(typeof renderer!=='undefined'&&renderer){
+      var want=(typeof nrHotPixel==='function')?nrHotPixel(cap):cap;
+      if(Math.abs(renderer.getPixelRatio()-want)>0.01)renderer.setPixelRatio(want);
+    }
+  }catch(e){err(e);}
+}
+if(mobile())setPixelCap(1.10);
+
+/* ---- cast distance cull ---- */
+var castPrims=[],hiddenByUs=new Set();
+function scanCast(){
+  try{
+    if(typeof scene==='undefined'||!scene||!scene.traverse)return;
+    var found=[];
+    scene.traverse(function(o){if(o&&o.isSkinnedMesh)found.push(o);});
+    castPrims=found;ST.castPrimCount=found.length;
+  }catch(e){err(e);}
+}
+function cullCast(){
+  try{
+    if(!castPrims.length||typeof camera==='undefined'||!camera)return;
+    var radius=ST.step>=3?450:900;
+    var cx=camera.position.x,cz=camera.position.z,hidden=0;
+    castPrims.forEach(function(sm){
+      var p=sm.getWorldPosition?sm.getWorldPosition(sm.userData.__nrGovV||
+        (sm.userData.__nrGovV=new THREE.Vector3())):sm.position;
+      var d=Math.hypot(p.x-cx,p.z-cz);
+      if(d>radius&&sm.visible){sm.visible=false;hiddenByUs.add(sm);}
+      else if(d<radius*0.9&&hiddenByUs.has(sm)){sm.visible=true;hiddenByUs.delete(sm);}
+      if(hiddenByUs.has(sm))hidden++;
+    });
+    ST.castHidden=hidden;
+  }catch(e){err(e);}
+}
+scanCast();
+var castTimer=setInterval(function(){scanCast();cullCast();},2000);
+var cullTimer=setInterval(cullCast,250);
+
+/* ---- shed ladder ---- */
+var slowEvals=0,fastEvals=0;
+function applyStep(step){
+  try{
+    if(step>=1&&!ST.filterShed&&window.__NRGrade&&window.__NRGrade.setFilter){
+      window.__NRGrade.setFilter(false);ST.filterShed=true;
+    }
+    if(step===0&&ST.filterShed&&window.__NRGrade&&window.__NRGrade.setFilter){
+      window.__NRGrade.setFilter(true);ST.filterShed=false;
+    }
+    if(mobile())setPixelCap(step>=3?0.85:step>=2?1.00:1.10);
+    if(step>=4&&window.__NRCast){window.__NRCast.cap=1;window.__NRCast.roadmanCap=1;}
+    if(step<4&&window.__NRCast&&mobile()){window.__NRCast.cap=2;window.__NRCast.roadmanCap=2;}
+    cullCast();
+  }catch(e){err(e);}
+}
+function evalTick(){
+  if(!ST.enabled||!playing()||ST.frames<60)return;
+  try{
+    var slow=ST.intervalEma>42||ST.renderMsEma>13;
+    var fast=ST.intervalEma>0&&ST.intervalEma<34.5&&ST.renderMsEma<9;
+    if(slow){slowEvals++;fastEvals=0;}else if(fast){fastEvals++;slowEvals=0;}
+    else{slowEvals=0;fastEvals=0;}
+    if(slowEvals>=2&&ST.step<4){
+      ST.step++;ST.sheds++;slowEvals=0;applyStep(ST.step);
+    }else if(fastEvals>=6&&ST.step>0){
+      ST.step--;ST.restores++;fastEvals=0;applyStep(ST.step);
+    }
+  }catch(e){err(e);}
+}
+var evalTimer=setInterval(evalTick,1000);
+
+window.__NRPerfGov={
+  version:VERSION,
+  state:function(){
+    var sorted=ring.slice().sort(function(a,b){return a-b;});
+    return {version:VERSION,enabled:ST.enabled,mobile:mobile(),
+      step:ST.step,sheds:ST.sheds,restores:ST.restores,
+      frames:ST.frames,
+      intervalEmaMs:Math.round(ST.intervalEma*10)/10,
+      intervalP95Ms:sorted.length?Math.round(sorted[Math.floor(sorted.length*0.95)]*10)/10:null,
+      renderCpuMsEma:Math.round(ST.renderMsEma*100)/100,
+      drawCalls:ST.calls,triangles:ST.tris,longFrames:ST.longFrames,
+      pixelRatio:(typeof renderer!=='undefined'&&renderer)?renderer.getPixelRatio():null,
+      pixelCap:ST.pixelCap,filterShed:ST.filterShed,
+      castPrims:ST.castPrimCount,castHidden:ST.castHidden,
+      errors:ST.errors,lastError:ST.lastError};
+  },
+  forceStep:function(n){
+    ST.step=Math.max(0,Math.min(4,n|0));applyStep(ST.step);
+    return window.__NRPerfGov.state();
+  },
+  off:function(){
+    ST.enabled=false;
+    clearInterval(evalTimer);clearInterval(castTimer);clearInterval(cullTimer);
+    hiddenByUs.forEach(function(sm){sm.visible=true;});hiddenByUs.clear();
+    if(ST.filterShed&&window.__NRGrade&&window.__NRGrade.setFilter)
+      window.__NRGrade.setFilter(true);
+    ST.step=0;
+    return 'perf governor off (pixel cap + render wrap remain; reload pristine)';
+  }
+};
+})();}catch(e){console.error('NR perf governor failed',e);}
 
 
 /* ===== FIX-PREVIEW SPLICE: fix-ui/ui_module.js ===== */
