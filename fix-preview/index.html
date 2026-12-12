@@ -46701,6 +46701,161 @@ window.__NRPerfGov={
 })();
 
 
+/* ===== FIX-PREVIEW SPLICE: fix-double-init/single_init_module.js ===== */
+/* ============================================================================
+   NORTHERN REIGN — SINGLE-INIT / DOUBLE-START fix (owner insight 2026-12-12:
+   "when u start it's like you're starting game twice every time")
+   Prototype for HQ integration. Line refs: live-stack-v8/index.html.
+   Splice: raw inside the main closure immediately BEFORE the gameReady
+   anchor (L41858), so capture listeners register before the menu layer
+   (L41861) and creator (L43235) handlers.
+
+   WHAT THE CENSUS FOUND (full report in NOTES.md):
+     - ONE WebGLRenderer (L2589), ONE main scene (L2606; +4 aux scenes:
+       post pass, preview, race), ONE main loop started once (L21838).
+       There is no second renderer/canvas/game.
+     - BUT the whole world is built and rendering behind the menu from
+       script eval (buildEntities L15046; menu render at 5 fps L10562),
+       and STARTING is layered twice: Play -> old intro screen ->
+       Start Day 1, with THREE handlers on #startBtn (game onclick
+       L15148, menu enterGame L41996, creator intercept L43264);
+       Continue works by programmatically clicking startBtn (L17685);
+       New Game = confirm -> location.reload -> creator -> reload
+       (three full 25 MB boots). gameReady is called 7 times
+       (idempotent), GFX/UI apply at boot and again on open/INIT.
+     - 47 script tags, 36 style tags, ~358 IIFEs, 113 setIntervals,
+       45 requestAnimationFrame call sites (~20 self-sustaining loops),
+       225 addEventListener calls. No single duplicate — death by
+       accumulation, all of it live behind the menu.
+     - ~21.9 MiB of base64 payload strings stay in the JS heap for the
+       whole session, including superseded duplicates (HM80 v1 retained
+       beside v2; cover art shipped three times).
+
+   THIS MODULE (safe, reversible, no flow redesign):
+     1. Start-once guard: a second #startBtn activation while already
+        in-game (double-tap, programmatic + user click racing) is
+        swallowed before any handler runs — startDay/AC/engine can
+        never double-fire. Resume from menu (body not .in-game) and
+        Restart Day (separate button) are untouched.
+     2. Play goes straight in: when a character already exists (creator
+        would not open) Play clicks through to Start instead of parking
+        on the old intro screen — one start, not two. How to Play
+        (#mbHow) still opens the intro. No character / fresh flow /
+        corrupt-save routing (save pack) are left exactly as shipped:
+        if anything is ambiguous, the guard does nothing.
+     3. Release superseded payload memory after boot: HM80 v1 string
+        (only once v2 is confirmed in use) and the cover preload link.
+        Everything else is listed in NOTES.md for HQ to audit before
+        freeing — several payloads are lazily parsed on spawn.
+     4. Census state() so HQ can verify counts on-device.
+   ============================================================================ */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.__NRSingleInit && window.__NRSingleInit.installed) return;
+
+  var nrsi = {
+    installed: true,
+    startsPassed: 0,
+    startsSwallowed: 0,
+    playSkips: 0,
+    freedBytes: 0,
+    lastStartAt: 0
+  };
+  function nrsiEl(id) { try { return document.getElementById(id); } catch (e) { return null; } }
+  function nrsiPlaying() {
+    try { return !!(typeof S !== 'undefined' && S && S.playing); } catch (e) { return false; }
+  }
+  function nrsiInGame() {
+    try { return document.body.classList.contains('in-game'); } catch (e) { return false; }
+  }
+  function nrsiHasCharacter() {
+    try {
+      return !!(window.NR65 && typeof window.NR65.character === 'function' &&
+                window.NR65.character());
+    } catch (e) { return false; }
+  }
+
+  /* ---- 1+2. start-once guard + Play straight in (capture phase) ---- */
+  try {
+    document.addEventListener('click', function (e) {
+      try {
+        var t = e && e.target;
+        if (!t || !t.closest) return;
+        if (t.closest('#startBtn')) {
+          var now = Date.now();
+          if (nrsiInGame() || (nrsiPlaying() && now - nrsi.lastStartAt < 1500)) {
+            /* already started: swallow the duplicate before the game,
+               menu and creator handlers can re-fire startDay */
+            nrsi.startsSwallowed++;
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            return;
+          }
+          nrsi.startsPassed++;
+          nrsi.lastStartAt = now;
+          return;
+        }
+        if (t.closest('#mbPlay')) {
+          /* Only when the shipped flow would be Play -> intro -> Start
+             with no creator and no confirm in between: not playing,
+             character exists, intro not already open. Anything else
+             (fresh, no character, mid-run) keeps shipped behaviour. */
+          var intro = nrsiEl('startScreen');
+          var introOpen = !!(intro && intro.classList && intro.classList.contains('on'));
+          if (!nrsiPlaying() && !nrsiInGame() && !introOpen && nrsiHasCharacter()) {
+            var sb = nrsiEl('startBtn');
+            if (sb) {
+              nrsi.playSkips++;
+              e.stopImmediatePropagation();
+              e.preventDefault();
+              sb.click(); /* game start + menu enterGame, shipped order */
+            }
+          }
+        }
+      } catch (err) { /* never block a start on a guard error */ }
+    }, true);
+  } catch (e) {}
+
+  /* ---- 3. release superseded payload memory, after boot settles ---- */
+  try {
+    setTimeout(function () {
+      try {
+        /* HM80 v1 is only a fallback if the v2 Adam payload failed
+           (L33177); once v2 is in use the ~0.45 MiB string is dead. */
+        if (typeof HM80_GLB_B64_V1 !== 'undefined' && HM80_GLB_B64_V1 &&
+            typeof HM80_V2_ADAM !== 'undefined' && HM80_V2_ADAM) {
+          nrsi.freedBytes += String(HM80_GLB_B64_V1).length;
+          HM80_GLB_B64_V1 = null;
+        }
+      } catch (e) {}
+      try {
+        var pre = nrsiEl('nr88CoverPreload');
+        if (pre && pre.parentNode) pre.parentNode.removeChild(pre);
+      } catch (e) {}
+    }, 5000);
+  } catch (e) {}
+
+  window.__NRSingleInit = {
+    installed: true,
+    version: 'single-init-1',
+    state: function () {
+      var canvases = 0, intervalsNote = 'see NOTES census';
+      try { canvases = document.querySelectorAll('#game canvas').length; } catch (e) {}
+      return {
+        installed: true,
+        startsPassed: nrsi.startsPassed,
+        startsSwallowed: nrsi.startsSwallowed,
+        playSkips: nrsi.playSkips,
+        freedBytes: nrsi.freedBytes,
+        gameCanvases: canvases,
+        intervalsNote: intervalsNote
+      };
+    }
+  };
+})();
+
+
 /* ===== FIX-PREVIEW SPLICE: fix-ui/ui_module.js ===== */
 /* ================= NR UI — GTA-streamlined HUD (ui-3, owner ask 2026-12-10)
    "Make the hud more streamlined like gta." Presentation only, CSS reposition
