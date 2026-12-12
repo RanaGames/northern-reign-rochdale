@@ -46544,6 +46544,163 @@ window.__NRPerfGov={
 })();}catch(e){console.error('NR perf governor failed',e);}
 
 
+/* ===== FIX-PREVIEW SPLICE: fix-settings/settings_module.js ===== */
+/* ============================================================================
+   NORTHERN REIGN — SETTINGS WHITE-SCREEN fix (owner bug, 2026-12-11)
+   Prototype for HQ integration. Line refs: live-stack-v8/index.html.
+   Splice: raw inside the main closure immediately BEFORE the gameReady
+   anchor (L41858). __GFX16 (L13191), NRHot (L2567), renderer and
+   nr14Readout (L10356) are all in scope there; the menu layer that calls
+   openSettings (L41950) runs after, so the wrapper is in place first.
+
+   ROOT CAUSE — what the settings button actually does:
+     openSettings (L41950) = syncSfx + syncMusic + __daleFsSync (all
+     textContent) + __GFX16.apply() + openPanel. The only heavy step is
+     __GFX16.apply (gfxApply, L13189–13194), which runs UNCONDITIONALLY
+     on every settings open:
+       renderer.setPixelRatio(...)  +  renderer.setSize(viewW(), viewH())
+     Three's setSize reassigns canvas.width/height even when nothing
+     changed, which reallocates the WebGL drawing buffer. On mobile it
+     also calls nr91Off() + nrHotDisposePost() (dispose post targets /
+     shadow map) every open. On a phone already at its graphics-memory
+     ceiling (cast build), that realloc is exactly the spike that loses
+     the context -> white screen, every time, deterministically.
+     The adaptive perf tick already guards its ratio change
+     (L10366: only setPixelRatio when the value differs) — gfxApply is
+     the one path that doesn't.
+     Secondary cost: the settings card carries ~30 injected row groups
+     (30 layers query '#settingsPanel .card') and animates in with
+     panelIn (opacity+transform, L458) over the full card — a full-card
+     repaint per frame on top of the buffer realloc.
+
+   FIX:
+     1. Wrap __GFX16.apply: when the tier hasn't changed and the context
+        isn't in recovery, do the label sync only — no setPixelRatio,
+        no setSize, no dispose. A real tier toggle (setGfxBtn flips
+        NRHot.high then calls apply, L13195) and context-restore
+        (L2604, NRHot.lost still true during apply) still run the
+        original apply exactly as shipped.
+     2. Kill the card's entry animation + shadow repaint for the
+        settings panel only, and contain its layout/paint.
+     3. Record canvas size before/after each settings open in state()
+        so HQ can prove on-device that opening settings no longer
+        touches the drawing buffer.
+   ============================================================================ */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.__NRSettingsFix && window.__NRSettingsFix.installed) return;
+
+  var nrsf = {
+    installed: true,
+    opens: 0,
+    reallocsAvoided: 0,
+    realApplies: 0,
+    lastBefore: null,
+    lastAfter: null,
+    lastTier: null
+  };
+  function nrsfEl(id) { try { return document.getElementById(id); } catch (e) { return null; } }
+  function nrsfCanvasSize() {
+    try {
+      if (typeof renderer !== 'undefined' && renderer && renderer.domElement) {
+        return [renderer.domElement.width, renderer.domElement.height,
+                (typeof renderer.getPixelRatio === 'function') ? renderer.getPixelRatio() : null];
+      }
+    } catch (e) {}
+    return null;
+  }
+  function nrsfTier() {
+    try {
+      if (window.__GFX16 && typeof window.__GFX16.tier === 'function') return window.__GFX16.tier();
+    } catch (e) {}
+    return null;
+  }
+  /* Label-only sync: byte-for-byte the strings gfxApply writes
+     (L13192–13193), without touching the renderer. */
+  function nrsfSyncLabels() {
+    try {
+      var t = nrsfTier();
+      var mobile = (typeof NRHot !== 'undefined' && NRHot) ? !!NRHot.mobile : false;
+      var st = nrsfEl('setGfxState'), btn = nrsfEl('setGfxBtn');
+      if (st) st.textContent = t === 1 ? (mobile ? 'Sharp+ (mobile)' : 'High (adaptive)') : 'Sharp (recommended)';
+      if (btn) btn.textContent = t === 1 ? 'Switch to Sharp' : 'Try Sharp+ for this session';
+      if (typeof nr14Readout === 'function') nr14Readout();
+    } catch (e) {}
+  }
+
+  /* ---- 1. wrap __GFX16.apply ---- */
+  try {
+    if (window.__GFX16 && typeof window.__GFX16.apply === 'function' &&
+        !window.__GFX16.__nrsfWrapped) {
+      var nrsfOrigApply = window.__GFX16.apply;
+      nrsf.lastTier = nrsfTier();
+      window.__GFX16.apply = function () {
+        var t = nrsfTier();
+        var recovering = false;
+        try { recovering = !!(typeof NRHot !== 'undefined' && NRHot && NRHot.lost); } catch (e) {}
+        if (!recovering && t !== null && t === nrsf.lastTier) {
+          /* settings-open path: labels only, drawing buffer untouched */
+          nrsf.reallocsAvoided++;
+          nrsfSyncLabels();
+          return;
+        }
+        /* tier toggle or context recovery: shipped behaviour, once */
+        nrsf.realApplies++;
+        nrsf.lastTier = t;
+        return nrsfOrigApply.apply(this, arguments);
+      };
+      window.__GFX16.__nrsfWrapped = true;
+    }
+  } catch (e) {}
+
+  /* ---- 2. settings card paint containment ---- */
+  try {
+    var nrsfStyle = document.createElement('style');
+    nrsfStyle.id = 'nrsf-settings-css';
+    nrsfStyle.textContent =
+      '#settingsPanel .card{animation:none!important;box-shadow:none!important;contain:layout paint;}' +
+      '#settingsPanel{background:rgba(3,5,8,.82);}';
+    (document.head || document.documentElement).appendChild(nrsfStyle);
+  } catch (e) {}
+
+  /* ---- 3. open diagnostics (capture, before openSettings runs) ---- */
+  try {
+    document.addEventListener('click', function (e) {
+      try {
+        var t = e && e.target;
+        if (t && t.closest && t.closest('#menuSettingsBtn,#mbSettings')) {
+          nrsf.opens++;
+          nrsf.lastBefore = nrsfCanvasSize();
+          setTimeout(function () { nrsf.lastAfter = nrsfCanvasSize(); }, 350);
+        }
+      } catch (err) {}
+    }, true);
+  } catch (e) {}
+
+  window.__NRSettingsFix = {
+    installed: true,
+    version: 'settings-fix-1',
+    state: function () {
+      return {
+        installed: true,
+        opens: nrsf.opens,
+        reallocsAvoided: nrsf.reallocsAvoided,
+        realApplies: nrsf.realApplies,
+        lastTier: nrsf.lastTier,
+        canvasBefore: nrsf.lastBefore,
+        canvasAfter: nrsf.lastAfter,
+        bufferUntouched: !!(nrsf.lastBefore && nrsf.lastAfter &&
+          nrsf.lastBefore[0] === nrsf.lastAfter[0] &&
+          nrsf.lastBefore[1] === nrsf.lastAfter[1] &&
+          nrsf.lastBefore[2] === nrsf.lastAfter[2])
+      };
+    },
+    syncLabels: nrsfSyncLabels
+  };
+})();
+
+
 /* ===== FIX-PREVIEW SPLICE: fix-ui/ui_module.js ===== */
 /* ================= NR UI — GTA-streamlined HUD (ui-3, owner ask 2026-12-10)
    "Make the hud more streamlined like gta." Presentation only, CSS reposition
