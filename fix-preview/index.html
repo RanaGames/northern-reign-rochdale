@@ -924,7 +924,39 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
 @media(max-height:380px){#nr215Title{top:18%}#nr215Skip{min-height:30px;padding:4px 12px}#nr215Caption{bottom:14%}}
 </style>
 <style id="nr30-css">#nr30ChapterCard{position:fixed;z-index:95;pointer-events:none;left:50%;top:max(12%,env(safe-area-inset-top));transform:translateX(-50%);width:min(72vw,420px);padding:12px 15px;text-align:center;color:#eee9dd;border-top:1px solid #d5b782;border-bottom:1px solid #d5b782;background:linear-gradient(90deg,transparent,#10141bea 22%,#10141bea 78%,transparent);text-shadow:0 2px 4px #000;font:12px system-ui}#nr30ChapterCard[hidden]{display:none!important}#nr30ChapterCard small,#nr30ChapterCard strong,#nr30ChapterCard span{display:block}#nr30ChapterCard small{color:#dfc390;letter-spacing:.14em;font-size:10px}#nr30ChapterCard strong{font-size:clamp(16px,3.5vw,26px);margin:4px 0}#nr30ChapterCard span{color:#c1c4c8;font-size:11px}@media(max-height:400px){#nr30ChapterCard{top:12%;padding:6px 10px}}</style>
-</head>
+<script>/* NR BOOT GATE *//* ============================ SECTION 0 ====================================
+   EARLY BOOT GATE — splice in <head> before </head>.
+   ========================================================================== */
+(function () {
+  'use strict';
+  try {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.add('nrba-booting');
+    var st = document.createElement('style');
+    st.id = 'nrba-boot-gate';
+    st.textContent =
+      /* opaque neutral loader from first paint: no old art, no old logo */
+      'html.nrba-booting #bootScreen{background:#07090d!important;opacity:1!important;transition:none!important;}' +
+      'html.nrba-booting #bootScreen .cineLogo,html.nrba-booting #menuScreen .cineLogo{display:none!important;}' +
+      /* nothing menu-shaped is visible until SECTION 1 releases the gate */
+      'html.nrba-booting #cineBg,html.nrba-booting #menuScreen{visibility:hidden!important;}' +
+      'html.nrba-booting #startScreen{display:none!important;}' +
+      /* atomic swap: no boot fade overlapping the menu */
+      'html.nrba-menu-ready #bootScreen{display:none!important;transition:none!important;}';
+    (document.head || document.documentElement).appendChild(st);
+    /* Failsafe: never trap the player behind the gate. If SECTION 1 never
+       runs (splice error, boot failure), release after 12 s so the boot
+       retry / menu are reachable exactly as shipped. */
+    setTimeout(function () {
+      try {
+        if (!document.documentElement.classList.contains('nrba-menu-ready')) {
+          document.documentElement.classList.remove('nrba-booting');
+        }
+      } catch (e) {}
+    }, 12000);
+  } catch (e) { /* never break boot for a gate */ }
+})();
+</script></head>
 <body class="noselect tasks-collapsed">
 <!-- GAME ROOT: everything visual lives inside #root so the rotated
      presentation (html.dale-rot) turns the whole game at once. -->
@@ -38801,6 +38833,309 @@ window.__NRPeoplePolish={version:'1.0',state:function(){return {roughness:(typeo
 })();}catch(e){console.error('NR people polish module failed',e);}
 
 
+/* ===== FIX-PREVIEW SPLICE: fix-boot-audio/boot_audio_module.js ===== */
+/* ============================================================================
+   NORTHERN REIGN — BOOT FLASH + EXIT AUDIO fix (owner bugs, 2026-12-11)
+   Prototype for HQ integration. Line refs: live-stack-v8/index.html.
+
+   BUG 1 — original starting screen flashes, then the new main menu.
+   Root cause (structural): the new-menu art/layout CSS lives in style
+   blocks near the END of the file (#nr37-menu-art L42697, #nr-menuart-css
+   L42713), ~42k lines after #bootScreen/#menuScreen enter the DOM
+   (L947/L963). The browser paints the boot screen with the OLD rules
+   (cineLogo visible L428, old #cineBg cover L409) while it is still
+   parsing megabytes of script, then the late CSS lands and restyles it
+   (logo hidden, new art, buttons 45% left), then the menu fades in over
+   the still-fading boot screen (boot 'gone' opacity transition .45s
+   L428–429 while showMenu runs immediately, L42003). Three visible
+   states = the double-menu flash.
+   Fix here: an early gate (SECTION 0, in <head>) makes the boot screen
+   an opaque neutral loader from first paint and keeps #menuScreen /
+   #startScreen / #cineBg invisible until SECTION 1 confirms the menu is
+   shown AND the late menu-art CSS has been parsed, then swaps atomically
+   (boot display:none same frame, no fade overlap).
+   The permanent fix is still to MOVE the two late style blocks into
+   <head> — exact patch in NOTES.md. This module makes the flash
+   impossible even before that move, and harmless after it.
+
+   BUG 2 — music keeps playing after exit / turning the game off.
+   Root cause: the menu music is two detached HTMLAudioElements
+   (new Audio(), L41874) with a crossfade interval; nothing in the menu
+   layer pauses them on pagehide/visibilitychange, and iOS Safari keeps
+   HTML audio playing in the background. The radio (L29023, also a
+   detached element) stops on visibilitychange (L29026) but not
+   pagehide; the WebAudio SFX graph zeroes its master on hide (L2204)
+   but the context is never suspended.
+   Fix here: register every media element that ever plays (play() hook +
+   Audio constructor wrap, installed before the menu layer creates its
+   elements), pause all of them + stop the radio + suspend the
+   AudioContext on pagehide / visibility-hidden / freeze, and resume
+   exactly what was playing when the player returns to the menu.
+
+   SPLICE:
+     SECTION 0: in <head>, immediately before </head> (after the main
+       style blocks so the gate wins the cascade; after NR65 is fine).
+     SECTION 1: raw inside the main closure immediately BEFORE the
+       gameReady anchor (L41858) — i.e. before the menu layer script
+       (L41861) creates the music elements.
+   ============================================================================ */
+
+/* ============================ SECTION 0 ====================================
+   EARLY BOOT GATE — splice in <head> before </head>.
+   ========================================================================== */
+(function () {
+  'use strict';
+  try {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.add('nrba-booting');
+    var st = document.createElement('style');
+    st.id = 'nrba-boot-gate';
+    st.textContent =
+      /* opaque neutral loader from first paint: no old art, no old logo */
+      'html.nrba-booting #bootScreen{background:#07090d!important;opacity:1!important;transition:none!important;}' +
+      'html.nrba-booting #bootScreen .cineLogo,html.nrba-booting #menuScreen .cineLogo{display:none!important;}' +
+      /* nothing menu-shaped is visible until SECTION 1 releases the gate */
+      'html.nrba-booting #cineBg,html.nrba-booting #menuScreen{visibility:hidden!important;}' +
+      'html.nrba-booting #startScreen{display:none!important;}' +
+      /* atomic swap: no boot fade overlapping the menu */
+      'html.nrba-menu-ready #bootScreen{display:none!important;transition:none!important;}';
+    (document.head || document.documentElement).appendChild(st);
+    /* Failsafe: never trap the player behind the gate. If SECTION 1 never
+       runs (splice error, boot failure), release after 12 s so the boot
+       retry / menu are reachable exactly as shipped. */
+    setTimeout(function () {
+      try {
+        if (!document.documentElement.classList.contains('nrba-menu-ready')) {
+          document.documentElement.classList.remove('nrba-booting');
+        }
+      } catch (e) {}
+    }, 12000);
+  } catch (e) { /* never break boot for a gate */ }
+})();
+
+/* ============================ SECTION 1 ====================================
+   MAIN MODULE — inside the main closure, before the gameReady anchor.
+   ========================================================================== */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.__NRBootAudio && window.__NRBootAudio.installed) return;
+
+  var nrba = {
+    installed: true,
+    gateReleased: false,
+    gateWaitedMs: 0,
+    mediaRegistered: 0,
+    kills: 0,
+    resumes: 0,
+    lastKillReason: '',
+    acSuspendedByUs: false
+  };
+  var nrbaMedia = [];        /* every element that has ever played */
+  var nrbaWasPlaying = [];   /* subset playing when we killed audio */
+  var nrbaGateStart = Date.now();
+
+  function nrbaEl(id) { try { return document.getElementById(id); } catch (e) { return null; } }
+  function nrbaRegister(el) {
+    try {
+      if (el && nrbaMedia.indexOf(el) < 0) {
+        nrbaMedia.push(el);
+        nrba.mediaRegistered = nrbaMedia.length;
+      }
+    } catch (e) {}
+    return el;
+  }
+
+  /* ======================================================================
+     BUG 2a — media registry. Installed before the menu layer (L41861)
+     creates its two music elements (L41874) and before anything plays.
+     The play() hook also catches detached createElement('audio')
+     elements (radio L29023) that querySelectorAll can never see.
+     ====================================================================== */
+  try {
+    if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype &&
+        !HTMLMediaElement.prototype.__nrbaPlayHook) {
+      var nrbaOrigPlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        nrbaRegister(this);
+        return nrbaOrigPlay.apply(this, arguments);
+      };
+      HTMLMediaElement.prototype.__nrbaPlayHook = true;
+    }
+  } catch (e) {}
+  try {
+    if (typeof window.Audio === 'function' && !window.Audio.__nrbaWrapped) {
+      var nrbaOrigAudio = window.Audio;
+      var nrbaAudioWrap = function (src) {
+        var el = (src !== undefined) ? new nrbaOrigAudio(src) : new nrbaOrigAudio();
+        return nrbaRegister(el);
+      };
+      nrbaAudioWrap.prototype = nrbaOrigAudio.prototype;
+      nrbaAudioWrap.__nrbaWrapped = true;
+      window.Audio = nrbaAudioWrap;
+    }
+  } catch (e) {}
+
+  /* ======================================================================
+     BUG 2b — kill all audio on exit paths; resume on return to menu.
+     ====================================================================== */
+  function nrbaKillAudio(reason) {
+    nrba.kills++;
+    nrba.lastKillReason = reason || '';
+    nrbaWasPlaying = [];
+    var seen = [];
+    function pauseOne(el) {
+      try {
+        if (!el || seen.indexOf(el) >= 0) return;
+        seen.push(el);
+        if (!el.paused && !el.ended) nrbaWasPlaying.push(el);
+        el.pause();
+      } catch (e) {}
+    }
+    nrbaMedia.forEach(pauseOne);
+    try {
+      var dom = document.querySelectorAll('audio,video');
+      for (var i = 0; i < dom.length; i++) pauseOne(dom[i]);
+    } catch (e) {}
+    /* radio: shipped stop also clears src so the stream really ends */
+    try { if (window.__RD69 && typeof window.__RD69.stop === 'function') window.__RD69.stop(); } catch (e) {}
+    /* WebAudio graph: suspend, don't just zero a gain (L2204) */
+    try {
+      if (typeof AC !== 'undefined' && AC && AC.state === 'running' &&
+          typeof AC.suspend === 'function') {
+        nrba.acSuspendedByUs = true;
+        var p = AC.suspend();
+        if (p && p.catch) p.catch(function () {});
+      }
+    } catch (e) {}
+    try {
+      if (navigator.mediaSession) navigator.mediaSession.playbackState = 'none';
+    } catch (e) {}
+  }
+  function nrbaResumeAudio() {
+    /* Only resume what we paused, and only menu-side: in-game systems
+       (radio, engine, ambience) restart themselves; resurrecting the
+       menu track over gameplay would be a new bug. */
+    var inGame = false;
+    try { inGame = document.body.classList.contains('in-game'); } catch (e) {}
+    try {
+      if (nrba.acSuspendedByUs && typeof AC !== 'undefined' && AC &&
+          AC.state === 'suspended' && typeof AC.resume === 'function') {
+        var p = AC.resume();
+        if (p && p.catch) p.catch(function () {});
+      }
+    } catch (e) {}
+    nrba.acSuspendedByUs = false;
+    if (inGame) { nrbaWasPlaying = []; return; }
+    var menu = nrbaEl('menuScreen');
+    var menuShown = !!(menu && menu.classList && menu.classList.contains('on'));
+    if (!menuShown) return; /* keep the list; a later return can resume */
+    nrbaWasPlaying.forEach(function (el) {
+      try {
+        var pr = el.play();
+        if (pr && pr.catch) pr.catch(function () {});
+        nrba.resumes++;
+      } catch (e) {}
+    });
+    nrbaWasPlaying = [];
+  }
+  try {
+    window.addEventListener('pagehide', function () { nrbaKillAudio('pagehide'); });
+    window.addEventListener('beforeunload', function () { nrbaKillAudio('beforeunload'); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) nrbaKillAudio('hidden');
+      else nrbaResumeAudio();
+    });
+    document.addEventListener('freeze', function () { nrbaKillAudio('freeze'); });
+    document.addEventListener('resume', function () { nrbaResumeAudio(); });
+    /* Returning to the menu from pause: shipped musicResume (L41994 path)
+       only restarts if music.started is false; after our pause it is still
+       true, so resume our paused elements once the menu is back. */
+    var nrbaMainMenuBtn = nrbaEl('mainMenuBtn');
+    if (nrbaMainMenuBtn) {
+      nrbaMainMenuBtn.addEventListener('click', function () {
+        setTimeout(nrbaResumeAudio, 60);
+      });
+    }
+  } catch (e) {}
+
+  /* ======================================================================
+     BUG 1 — release the boot gate atomically.
+     Conditions: menu shown (.on, L41979) AND the late menu-art CSS parsed
+     (#nr37-menu-art exists) — or a 6 s ceiling so a missing/renamed style
+     block can never hold the menu hostage. Release = one class flip:
+     gate CSS hides #bootScreen instantly (no .45 s fade overlap) and
+     unhides #cineBg/#menuScreen/#startScreen in the same frame.
+     ====================================================================== */
+  function nrbaReleaseGate(why) {
+    if (nrba.gateReleased) return;
+    nrba.gateReleased = true;
+    nrba.gateWaitedMs = Date.now() - nrbaGateStart;
+    nrba.gateWhy = why || '';
+    try {
+      document.documentElement.classList.add('nrba-menu-ready');
+      document.documentElement.classList.remove('nrba-booting');
+      var boot = nrbaEl('bootScreen');
+      if (boot) { boot.classList.add('gone'); boot.style.display = 'none'; }
+    } catch (e) {}
+  }
+  function nrbaGateReady() {
+    var menu = nrbaEl('menuScreen');
+    if (!menu || !menu.classList || !menu.classList.contains('on')) return false;
+    /* late menu-art CSS parsed? (after the head-move patch in NOTES.md
+       this is true from first paint and the gate releases immediately) */
+    if (!nrbaEl('nr37-menu-art') && Date.now() - nrbaGateStart < 6000) return false;
+    return true;
+  }
+  try {
+    var nrbaGateTimer = setInterval(function () {
+      if (nrbaGateReady()) {
+        clearInterval(nrbaGateTimer);
+        nrbaReleaseGate('menu+css');
+      } else if (Date.now() - nrbaGateStart > 12000) {
+        clearInterval(nrbaGateTimer);
+        nrbaReleaseGate('failsafe-12s');
+      }
+    }, 50);
+    /* boot retry visible = boot is in trouble; never gate the escape hatch */
+    var nrbaRetryTimer = setInterval(function () {
+      var retry = nrbaEl('bootRetry');
+      if (retry && retry.style && retry.style.display === 'block' && !nrba.gateReleased) {
+        /* keep the gate (boot screen itself is never gated) but stop
+           waiting on menu/CSS that may never come */
+        clearInterval(nrbaGateTimer);
+        clearInterval(nrbaRetryTimer);
+        nrbaReleaseGate('boot-retry');
+      }
+      if (nrba.gateReleased) clearInterval(nrbaRetryTimer);
+    }, 500);
+  } catch (e) {
+    nrbaReleaseGate('error');
+  }
+
+  window.__NRBootAudio = {
+    installed: true,
+    version: 'boot-audio-1',
+    state: function () {
+      return {
+        installed: true,
+        gateReleased: nrba.gateReleased,
+        gateWhy: nrba.gateWhy || '',
+        gateWaitedMs: nrba.gateWaitedMs,
+        mediaRegistered: nrba.mediaRegistered,
+        kills: nrba.kills,
+        resumes: nrba.resumes,
+        lastKillReason: nrba.lastKillReason,
+        acSuspendedByUs: nrba.acSuspendedByUs
+      };
+    },
+    killAudio: nrbaKillAudio,
+    resumeAudio: nrbaResumeAudio,
+    releaseGate: function () { nrbaReleaseGate('manual'); }
+  };
+})();
+
+
 /* ===== FIX-PREVIEW SPLICE: fix-combat/combatfeel_module.js ===== */
 /* ================= NR COMBAT FEEL — directional punching, full-body reactions,
    stumbling / balance recovery (additive layer, in-IIFE splice)
@@ -45955,7 +46290,11 @@ function tick(now){
   try{syncPlayer(dt);}catch(e){CAST.errors.player=String(e&&e.message||e);}
   try{syncLeader('chiko',dt);}catch(e){CAST.errors.chiko=String(e&&e.message||e);}
   try{syncLeader('sunny',dt);}catch(e){CAST.errors.sunny=String(e&&e.message||e);}
-  try{syncPlaced('kobe',dt);}catch(e){CAST.errors.kobe=String(e&&e.message||e);}
+  /* placed instances (kobe, or any name HQ/owner places for shots or
+     scripted spots) — runs after leader sync so place() wins */
+  Object.keys(placed).forEach(function(n){
+    try{syncPlaced(n,dt);}catch(e){CAST.errors[n]=String(e&&e.message||e);}
+  });
   try{syncPool(dt);}catch(e){CAST.errors.pool=String(e&&e.message||e);}
 }
 if(typeof camPlace==='function'){
