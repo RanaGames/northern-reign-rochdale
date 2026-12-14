@@ -68044,6 +68044,1190 @@ install();
     module.exports = nrCkApi;
   }
 })();
+/* Wave 5 hotfix Lane A: Tasks panel covers the thumbstick (__NRWave5Hotfix).
+   Owner phone verdict batch 1: "task menu covers the thumbstick — move it."
+   Root cause (probe evidence in NOTES.md): the ui-3 GTA layer pins
+   #tasksPanel at left:10px/top:262px/width:252px !important — exactly the
+   bottom-left thumbstick corner at 844x390 presented (collapsed panel
+   252x108 covers 94% of the 104x104 stick; expanded covers all of it, and
+   in joyr/lefty it covers the fight grid instead). The same !important
+   also defeats the movable-layout editor's inline left/top, so a saved
+   S.ui.pos.tasks spot was silently ignored.
+   Fix, presentation only: default Tasks moves to top-centre under the top
+   bar (the one HUD-free column in every mode/side scheme), height-capped
+   with internal scroll; a solver then guarantees the panel rect never
+   overlaps a primary control (stick, driving stick, steer buttons, fight
+   grid, pedals, open parley bar, side buttons, phone tab) in the current
+   state, nudging to the nearest clean spot when it would. A user-saved
+   layout spot is respected exactly when it is clear; when it sits on a
+   primary control it is nudged (stored S.ui.pos is never rewritten, so
+   flag-off / Reset UI restore it verbatim) and outlined as a warning in
+   the layout editor while dragged onto a control.
+   Parley untouched: #interactBar is only read (rect), never written;
+   Wave 0 Tasks-visible-near-NPC / panel-open-hides-Tasks semantics stay.
+   Splice: raw JS inside the main closure AFTER __NRUIShell (stylesheet
+   order), before gameReady; also works outside the closure (DOM +
+   window.__daleLayout only, absence tolerated, CONTRACTS C0.3).
+   Kill switch: dale.wave5HotfixEnabled.v1, default ON, '0' inert
+   (nothing installed). Flag-off / off() removes the stylesheet, body
+   class, listeners and our inline position, then re-applies the shipped
+   layout — exact Wave 5. HQ: register the kill key in CONTRACTS s2.1 +
+   golden allowlist. One figure-variable name: none used. */
+(function () {
+'use strict';
+var root = typeof window !== 'undefined' ? window :
+  (typeof globalThis !== 'undefined' ? globalThis : this);
+if (root.__NRWave5Hotfix) return;
+var KILL = 'dale.wave5HotfixEnabled.v1';
+var GAP = 8;            /* min clear px between Tasks and a primary control */
+var HARD = ['stick', 'dStick42', 'steerBtns', 'fightBtns', 'pedals',
+  'interactBar', 'sideBtns', 'nokiaMini'];
+var SOFT = ['h24TL', 'hpDock', 'sideFeed', 'nrGtaWeapon', 'speedCluster',
+  'statusDrawer'];
+var E = { enabled: true, installed: false, errors: 0, error: null,
+  timer: null, styleEl: null, observers: [], listeners: [], sig: '',
+  applied: null, nudged: false, savedOverlap: false, solves: 0,
+  lastPlacement: null };
+function err(e) { E.errors++; E.error = String(e && e.message || e); }
+function store() {
+  try { if (typeof localStorage !== 'undefined') return localStorage; } catch (e) {}
+  return root.localStorage || null;
+}
+function isOn() {
+  if (!E.enabled) return false;
+  try { var s = store(); if (s && s.getItem(KILL) === '0') return false; } catch (e) {}
+  return true;
+}
+function doc() { return typeof document !== 'undefined' ? document : (root.document || null); }
+function $(id) { var d = doc(); try { return d ? d.getElementById(id) : null; } catch (e) { return null; } }
+function num(v, d) { var n = parseFloat(v); return isFinite(n) ? n : (d || 0); }
+function clamp(v, lo, hi) { return hi < lo ? lo : Math.max(lo, Math.min(hi, v)); }
+
+/* ---- pure geometry (presented space; exported for the self-test) ---- */
+function overlapArea(a, b) {
+  var ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  var oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return (ox > 0 && oy > 0) ? ox * oy : 0;
+}
+function hits(a, b, gap) {
+  return a.x < b.x + b.w + gap && a.x + a.w + gap > b.x &&
+    a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
+}
+/* All solving is in LOCAL (game) space, so Tasks keeps the same spot
+   whether the phone is held landscape or portrait-rotated, like every
+   other HUD element. Obstacle rects arrive presented (getBoundingClient
+   Rect) and are converted; safe-area vars are already local-axis. */
+function localSafe(vars) {
+  vars = vars || {};
+  return { top: num(vars.sat), right: num(vars.sar),
+    bottom: num(vars.sab), left: num(vars.sal) };
+}
+function localRoot(rootRect, rot) {
+  return rot ? { x: 0, y: 0, w: rootRect.h, h: rootRect.w }
+             : { x: 0, y: 0, w: rootRect.w, h: rootRect.h };
+}
+/* Presented rect -> local rect. Rotated root is 90deg CW: local +x is
+   presented +y, local +y is presented -x (layout editor layToLocal). */
+function toLocalRect(r, rootRect, rot) {
+  if (!rot) return { x: r.x - rootRect.x, y: r.y - rootRect.y, w: r.w, h: r.h, id: r.id };
+  return { x: r.y - rootRect.y, y: rootRect.w - (r.x - rootRect.x) - r.h,
+    w: r.h, h: r.w, id: r.id };
+}
+/* Presented top-left point -> local top-left (saved S.ui.pos is stored
+   as % of the presented root by the layout editor). */
+function toLocalPoint(px, py, presentedW, rootRect, rot) {
+  if (rot) return { x: py - rootRect.y, y: rootRect.w - (px - rootRect.x) - presentedW };
+  return { x: px - rootRect.x, y: py - rootRect.y };
+}
+function boundsOf(rootRect, size, safe) {
+  return {
+    x0: rootRect.x + safe.left + 6, y0: rootRect.y + safe.top + 6,
+    x1: rootRect.x + rootRect.w - safe.right - 6 - size.w,
+    y1: rootRect.y + rootRect.h - safe.bottom - 6 - size.h
+  };
+}
+/* Default spot: top-centre, under the top bar. The centre column is the
+   only region clear of minimap/hp/feed (left), money/weapon/parley
+   (right) and both thumb clusters (bottom corners) in every scheme. */
+function defaultPreferred(rootRect, size, safe) {
+  var bd = boundsOf(rootRect, size, safe);
+  return { x: clamp(rootRect.x + (rootRect.w - size.w) / 2, bd.x0, bd.x1),
+           y: clamp(rootRect.y + safe.top + 54, bd.y0, bd.y1) };
+}
+/* Nearest placement to `preferred` that (a) sits inside the safe bounds,
+   (b) never overlaps a hard obstacle (GAP-inflated), minimising soft-HUD
+   overlap first, then distance. Preferred itself wins when already clean,
+   which is what makes a clear user-saved spot respected exactly. */
+function solvePlacement(inp) {
+  var rootRect = inp.root, size = inp.size, safe = inp.safe || localSafe({});
+  var hard = inp.hard || [], soft = inp.soft || [], gap = inp.gap == null ? GAP : inp.gap;
+  var bd = boundsOf(rootRect, size, safe);
+  var pref = { x: clamp(inp.preferred.x, bd.x0, bd.x1), y: clamp(inp.preferred.y, bd.y0, bd.y1) };
+  function score(x, y) {
+    var r = { x: x, y: y, w: size.w, h: size.h }, i;
+    for (i = 0; i < hard.length; i++) if (hits(r, hard[i], gap)) return null;
+    var softArea = 0;
+    for (i = 0; i < soft.length; i++) softArea += overlapArea(r, soft[i]);
+    var dx = x - pref.x, dy = y - pref.y;
+    return softArea + 2 * Math.sqrt(dx * dx + dy * dy);
+  }
+  var best = null, bestScore = Infinity;
+  function consider(x, y) {
+    x = clamp(x, bd.x0, bd.x1); y = clamp(y, bd.y0, bd.y1);
+    var s = score(x, y);
+    if (s != null && s < bestScore) { bestScore = s; best = { x: x, y: y }; }
+  }
+  /* Preferred wins exactly whenever it is clear of primary controls —
+     a user-saved spot over soft HUD is the user's call. Soft overlap
+     only steers the nudge when the preferred spot is hard-blocked. */
+  if (score(pref.x, pref.y) != null) return finish(pref, pref);
+  consider(pref.x, pref.y);
+  var xs = {}, ys = {}, i, o;
+  function addX(v) { xs[Math.round(clamp(v, bd.x0, bd.x1))] = 1; }
+  function addY(v) { ys[Math.round(clamp(v, bd.y0, bd.y1))] = 1; }
+  addX(bd.x0); addX(bd.x1); addY(bd.y0); addY(bd.y1);
+  for (i = 0; i < hard.length + soft.length; i++) {
+    o = i < hard.length ? hard[i] : soft[i - hard.length];
+    addX(o.x - gap - size.w); addX(o.x + o.w + gap);
+    addY(o.y - gap - size.h); addY(o.y + o.h + gap);
+  }
+  var x, y;
+  for (x = bd.x0; x <= bd.x1; x += 8) addX(x);
+  for (y = bd.y0; y <= bd.y1; y += 8) addY(y);
+  var xList = Object.keys(xs), yList = Object.keys(ys);
+  for (i = 0; i < xList.length; i++)
+    for (var j = 0; j < yList.length; j++) consider(+xList[i], +yList[j]);
+  if (!best) { /* no fully-clear spot exists (tiny root): least hard overlap */
+    var least = Infinity;
+    for (i = 0; i < xList.length; i++) for (var k = 0; k < yList.length; k++) {
+      var r2 = { x: +xList[i], y: +yList[k], w: size.w, h: size.h }, area = 0;
+      for (var m = 0; m < hard.length; m++) area += overlapArea(r2, hard[m]);
+      if (area < least) { least = area; best = { x: r2.x, y: r2.y }; }
+    }
+    if (!best) best = pref;
+    var out = finish(best, pref); out.clear = least === 0; return out;
+  }
+  return finish(best, pref);
+  function finish(p, pr) {
+    return { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10,
+      nudged: Math.abs(p.x - pr.x) > 0.6 || Math.abs(p.y - pr.y) > 0.6,
+      clear: true };
+  }
+}
+
+/* ---- stylesheet: default spot + cap + readable plate ---- */
+var CSS = [
+  /* default (no saved layout): top-centre under the bar; the solver then
+     pins exact inline coords. !important beats the ui-3 GTA pin. */
+  'html body.nr-wave5-hotfix #tasksPanel:not(.lay-moved){left:50%!important;right:auto!important;' +
+    'top:calc(54px + var(--sat,0px))!important;bottom:auto!important;transform:translateX(-50%)!important}',
+  'html body.nr-wave5-hotfix #tasksPanel{width:252px!important;max-width:calc(100% - 16px);' +
+    'max-height:min(168px,calc(100% - 222px));overflow-y:auto;overscroll-behavior:contain;' +
+    'background:rgba(8,12,20,.58)!important;border:1px solid rgba(232,179,58,.35)!important;' +
+    'border-radius:12px!important;box-shadow:0 4px 16px rgba(0,0,0,.45)!important;' +
+    'backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);padding:2px 8px 6px;box-sizing:border-box}',
+  'html body.nr-wave5-hotfix #tasksHead{min-height:44px}',
+  'html body.nr-wave5-hotfix #h24ObjLine{font-size:13px;line-height:1.35;overflow-wrap:anywhere}',
+  /* layout-editor warning: saved/dragged spot sits on a primary control */
+  'html body.nr-wave5-hotfix.lay-edit #tasksPanel.nr-hf-overlap{outline:3px solid #ff5a4e!important;outline-offset:2px}'
+].join('\n');
+
+/* ---- live DOM solve ---- */
+function rectOf(el) {
+  if (!el || !el.getBoundingClientRect) return null;
+  var r = el.getBoundingClientRect();
+  if (!r || !r.width || !r.height) return null;
+  var d = doc(), cs = null;
+  try { cs = d && d.defaultView && d.defaultView.getComputedStyle(el); } catch (e) {}
+  if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return null;
+  return { x: r.left, y: r.top, w: r.width, h: r.height };
+}
+function collect(ids, inflateNokia) {
+  var out = [], i, el, r;
+  for (i = 0; i < ids.length; i++) {
+    el = $(ids[i]); r = rectOf(el);
+    if (!r) continue;
+    if (inflateNokia && ids[i] === 'nokiaMini') { r.x -= 24; r.w += 24; } /* 44px hit zone */
+    r.id = ids[i]; out.push(r);
+  }
+  return out;
+}
+function safeVars() {
+  var d = doc(), out = {};
+  try {
+    var cs = d.defaultView.getComputedStyle(d.documentElement);
+    out = { sat: cs.getPropertyValue('--sat'), sab: cs.getPropertyValue('--sab'),
+      sal: cs.getPropertyValue('--sal'), sar: cs.getPropertyValue('--sar') };
+  } catch (e) {}
+  return out;
+}
+function savedPos() {
+  try {
+    var lay = root.__daleLayout;
+    if (lay && typeof lay.pos === 'function') {
+      var pos = lay.pos();
+      if (pos && pos.tasks && isFinite(pos.tasks.x) && isFinite(pos.tasks.y)) return pos.tasks;
+    }
+  } catch (e) {}
+  return null;
+}
+function applyPlacement(tp, placement) {
+  var vals = { left: (Math.round(placement.x * 10) / 10) + 'px',
+    top: (Math.round(placement.y * 10) / 10) + 'px', right: 'auto', bottom: 'auto',
+    transform: 'none' };
+  var key = vals.left + '|' + vals.top;
+  if (E.applied === key) return false;
+  E.applied = key;
+  for (var p in vals) {
+    try { tp.style.setProperty(p, vals[p], 'important'); } catch (e) { tp.style[p] = vals[p]; }
+  }
+  return true;
+}
+function solveNow(force) {
+  if (!E.installed) return null;
+  try {
+    var d = doc(), tp = $('tasksPanel'), rootEl = $('root');
+    if (!d || !tp || !rootEl) return null;
+    var rr = rootEl.getBoundingClientRect();
+    if (!rr.width || !rr.height) return null;
+    var rootRect = { x: rr.left, y: rr.top, w: rr.width, h: rr.height };
+    var rot = d.documentElement.classList.contains('dale-rot');
+    var safe = localSafe(safeVars());
+    var lRoot = localRoot(rootRect, rot);
+    var tr = tp.getBoundingClientRect();
+    if (!tr.width || !tr.height) return null;
+    var size = rot ? { w: tr.height, h: tr.width } : { w: tr.width, h: tr.height };
+    var hard = collect(HARD, true).map(function (r) { return toLocalRect(r, rootRect, rot); });
+    var soft = collect(SOFT, false).map(function (r) { return toLocalRect(r, rootRect, rot); });
+    var bar = d.querySelector ? d.querySelector('.bar') : null;
+    var barR = rectOf(bar); if (barR) { barR.id = 'bar'; soft.push(toLocalRect(barR, rootRect, rot)); }
+    var pos = savedPos();
+    var saved = !!pos || tp.classList.contains('lay-moved');
+    var preferred = pos
+      ? toLocalPoint(rootRect.x + pos.x / 100 * rootRect.w,
+          rootRect.y + pos.y / 100 * rootRect.h, tr.width, rootRect, rot)
+      : saved ? toLocalPoint(tr.left, tr.top, tr.width, rootRect, rot)
+      : defaultPreferred(lRoot, size, safe);
+    var prefRect = { x: preferred.x, y: preferred.y, w: size.w, h: size.h };
+    E.savedOverlap = saved && hard.some(function (o) { return overlapArea(prefRect, o) > 0; });
+    var editing = d.body.classList.contains('lay-edit');
+    tp.classList.toggle('nr-hf-overlap', !!(editing && E.savedOverlap));
+    if (editing && tp.classList.contains('lay-dragging')) {
+      /* follow the finger: re-assert the editor's inline spot with
+         !important so the ui-3 pin cannot snap it back mid-drag.
+         Nudge + warn happen on drop (pointerup -> solve). */
+      var il = tp.style.left, it = tp.style.top;
+      if (il && it) {
+        try {
+          tp.style.setProperty('left', il, 'important');
+          tp.style.setProperty('top', it, 'important');
+          tp.style.setProperty('right', 'auto', 'important');
+          tp.style.setProperty('bottom', 'auto', 'important');
+          tp.style.setProperty('transform', 'none', 'important');
+        } catch (e) {}
+        E.applied = null;
+      }
+      return null;
+    }
+    var placement = solvePlacement({ root: lRoot, size: size, safe: safe,
+      hard: hard, soft: soft, preferred: preferred });
+    E.nudged = placement.nudged;
+    E.lastPlacement = { x: placement.x, y: placement.y, clear: placement.clear,
+      saved: saved, preferred: preferred, size: size, rot: rot,
+      hard: hard.map(function (o) { return o.id; }) };
+    E.solves++;
+    applyPlacement(tp, placement);
+    return placement;
+  } catch (e) { err(e); return null; }
+}
+function signature() {
+  var d = doc(); if (!d || !d.body) return '';
+  var parts = [d.body.className, d.documentElement.className];
+  var ids = HARD.concat(SOFT, ['tasksPanel']);
+  for (var i = 0; i < ids.length; i++) {
+    var r = rectOf($(ids[i]));
+    parts.push(ids[i] + (r ? ':' + Math.round(r.x) + ',' + Math.round(r.y) +
+      ',' + Math.round(r.w) + 'x' + Math.round(r.h) : ':-'));
+  }
+  var pos = savedPos();
+  parts.push('pos:' + (pos ? pos.x + ',' + pos.y : '-'));
+  return parts.join('|');
+}
+function tick() {
+  if (!E.installed) return;
+  try {
+    var s = signature();
+    if (s !== E.sig) { E.sig = s; solveNow(); }
+  } catch (e) { err(e); }
+}
+var schedT = null;
+function schedule() {
+  if (schedT != null) return;
+  schedT = setTimeout(function () { schedT = null; E.sig = ''; tick(); }, 0);
+}
+function listen(target, type, fn, opts) {
+  if (!target || !target.addEventListener) return;
+  target.addEventListener(type, fn, opts);
+  E.listeners.push([target, type, fn, opts]);
+}
+function install() {
+  if (E.installed || !isOn()) return false;
+  var d = doc(); if (!d || !d.body) return false;
+  E.installed = true;
+  d.body.classList.add('nr-wave5-hotfix');
+  var st = d.createElement('style');
+  st.id = 'nrWave5HotfixStyle'; st.textContent = CSS;
+  (d.head || d.body).appendChild(st);
+  E.styleEl = st;
+  listen(root, 'resize', schedule);
+  listen(root, 'orientationchange', schedule);
+  listen(root, 'pointerup', schedule, true);
+  listen(root, 'pointermove', function () {
+    var tp = $('tasksPanel');
+    if (tp && tp.classList.contains('lay-dragging')) solveNow();
+  }, true);
+  try {
+    if (typeof MutationObserver !== 'undefined') {
+      var mo = new MutationObserver(schedule);
+      mo.observe(d.body, { attributes: true, attributeFilter: ['class'] });
+      var hud = $('hud');
+      if (hud) mo.observe(hud, { attributes: true, attributeFilter: ['class'] });
+      var ib = $('interactBar');
+      if (ib) mo.observe(ib, { attributes: true, attributeFilter: ['style'] });
+      E.observers.push(mo);
+    }
+  } catch (e) { err(e); }
+  if (typeof setInterval !== 'undefined') E.timer = setInterval(tick, 400);
+  E.sig = ''; tick();
+  return true;
+}
+function off() {
+  E.enabled = false;
+  if (!E.installed) return false;
+  E.installed = false;
+  var d = doc(), i;
+  if (E.timer != null && typeof clearInterval !== 'undefined') clearInterval(E.timer);
+  E.timer = null;
+  for (i = 0; i < E.observers.length; i++) try { E.observers[i].disconnect(); } catch (e) {}
+  E.observers = [];
+  for (i = 0; i < E.listeners.length; i++) {
+    try { E.listeners[i][0].removeEventListener(E.listeners[i][1], E.listeners[i][2], E.listeners[i][3]); } catch (e) {}
+  }
+  E.listeners = [];
+  if (E.styleEl && E.styleEl.remove) E.styleEl.remove();
+  E.styleEl = null;
+  if (d && d.body) d.body.classList.remove('nr-wave5-hotfix');
+  var tp = $('tasksPanel');
+  if (tp) {
+    tp.classList.remove('nr-hf-overlap');
+    ['left', 'top', 'right', 'bottom', 'transform'].forEach(function (p) {
+      try { tp.style.removeProperty(p); } catch (e) {}
+    });
+  }
+  E.applied = null; E.sig = '';
+  try { if (root.__daleLayout) root.__daleLayout.apply(); } catch (e) {}
+  return true;
+}
+function on() { E.enabled = true; return install(); }
+function state() {
+  return { installed: E.installed, enabled: isOn(), killKey: KILL,
+    nudged: E.nudged, savedOverlap: E.savedOverlap, solves: E.solves,
+    errors: E.errors, error: E.error, placement: E.lastPlacement };
+}
+function selfTest() {
+  var checks = [], pass = 0;
+  function ck(name, cond) { checks.push(name + ':' + (cond ? 'ok' : 'FAIL')); if (cond) pass++; }
+  var R = { x: 0, y: 0, w: 844, h: 390 }, safe = localSafe({});
+  var stick = { x: 14, y: 272, w: 104, h: 104 };
+  var fightL = { x: 12, y: 222, w: 210, h: 156 };
+  var fightR = { x: 622, y: 222, w: 210, h: 156 };
+  var pedalsL = { x: 12, y: 254, w: 200, h: 124 };
+  var sizeC = { w: 252, h: 108 }, sizeE = { w: 252, h: 168 };
+  ck('kill-key', KILL === 'dale.wave5HotfixEnabled.v1');
+  ck('css-default-top-centre', CSS.indexOf('left:50%!important') >= 0 &&
+    CSS.indexOf('translateX(-50%)') >= 0);
+  ck('css-cap-scroll', CSS.indexOf('max-height:min(168px') >= 0 &&
+    CSS.indexOf('overflow-y:auto') >= 0);
+  ck('css-no-parley-writes', CSS.indexOf('#interactBar') < 0);
+  ck('css-saved-not-pinned', CSS.indexOf('#tasksPanel:not(.lay-moved)') >= 0);
+  var pref = defaultPreferred(R, sizeC, safe);
+  ck('default-centred', Math.abs(pref.x - 296) < 1 && pref.y === 54);
+  var p1 = solvePlacement({ root: R, size: sizeE, safe: safe,
+    hard: [stick, fightR], soft: [], preferred: defaultPreferred(R, sizeE, safe) });
+  ck('default-expanded-clear', p1.clear && !p1.nudged &&
+    overlapArea({ x: p1.x, y: p1.y, w: sizeE.w, h: sizeE.h }, stick) === 0 &&
+    overlapArea({ x: p1.x, y: p1.y, w: sizeE.w, h: sizeE.h }, fightR) === 0);
+  var p2 = solvePlacement({ root: R, size: sizeC, safe: safe,
+    hard: [stick, fightR], soft: [], preferred: { x: 10, y: 262 } });
+  ck('on-stick-nudged-clear', p2.nudged && p2.clear &&
+    !hits({ x: p2.x, y: p2.y, w: sizeC.w, h: sizeC.h }, stick, GAP));
+  var p3 = solvePlacement({ root: R, size: sizeE, safe: safe,
+    hard: [{ x: 726, y: 272, w: 104, h: 104 }, fightL], soft: [],
+    preferred: defaultPreferred(R, sizeE, safe) });
+  ck('joyr-clear', p3.clear && !p3.nudged);
+  var p4 = solvePlacement({ root: R, size: sizeE, safe: safe,
+    hard: [pedalsL, { x: 726, y: 308, w: 104, h: 66 }], soft: [],
+    preferred: defaultPreferred(R, sizeE, safe) });
+  ck('driving-lefty-clear', p4.clear && !p4.nudged);
+  var savedClear = { x: 295.4, y: 58.5 };
+  var p5 = solvePlacement({ root: R, size: sizeC, safe: safe,
+    hard: [stick, fightR], soft: [], preferred: savedClear });
+  ck('saved-clear-exact', !p5.nudged && Math.abs(p5.x - savedClear.x) < 0.2 &&
+    Math.abs(p5.y - savedClear.y) < 0.2);
+  var p5b = solvePlacement({ root: R, size: sizeC, safe: safe,
+    hard: [stick, fightR], soft: [{ x: 10, y: 162, w: 196, h: 48 }],
+    preferred: { x: 126, y: 136 } });
+  ck('saved-over-soft-exact', !p5b.nudged && p5b.x === 126 && p5b.y === 136);
+  var p6 = solvePlacement({ root: R, size: sizeC, safe: safe,
+    hard: [stick, fightR],
+    soft: [{ x: 10, y: 162, w: 196, h: 48 }, { x: 8, y: 196, w: 188, h: 44 }],
+    preferred: { x: 14, y: 261 } });
+  ck('saved-on-stick-avoids-soft', p6.clear &&
+    overlapArea({ x: p6.x, y: p6.y, w: sizeC.w, h: sizeC.h },
+      { x: 10, y: 162, w: 196, h: 48 }) === 0);
+  var ps = localSafe({ sat: '47px', sab: '34px', sal: '1px', sar: '2px' });
+  ck('safe-local-mapping', ps.top === 47 && ps.bottom === 34 && ps.left === 1 && ps.right === 2);
+  var lr = toLocalRect({ x: 14, y: 14, w: 104, h: 104 }, { x: 0, y: 0, w: 390, h: 844 }, true);
+  ck('toLocalRect-rot-stick', lr.x === 14 && lr.y === 272 && lr.w === 104 && lr.h === 104);
+  var lp = toLocalPoint(219, 296, 117, { x: 0, y: 0, w: 390, h: 844 }, true);
+  ck('toLocalPoint-rot-default', lp.x === 296 && lp.y === 54);
+  var lroot = localRoot({ x: 0, y: 0, w: 390, h: 844 }, true);
+  ck('localRoot-rot', lroot.w === 844 && lroot.h === 390);
+  var p7 = solvePlacement({ root: lroot, size: sizeC, safe: safe,
+    hard: [lr, fightR], soft: [], preferred: defaultPreferred(lroot, sizeC, safe) });
+  ck('rotated-default-same-spot', p7.clear && !p7.nudged &&
+    Math.abs(p7.x - 296) < 1 && p7.y === 54);
+  return { ok: pass === checks.length, pass: pass, total: checks.length, checks: checks };
+}
+root.__NRWave5Hotfix = { version: 'wave5-hotfix-tasks-1', isOn: isOn,
+  state: state, selfTest: selfTest, on: on, off: off, solveNow: solveNow,
+  _pure: { overlapArea: overlapArea, hits: hits, localSafe: localSafe,
+    localRoot: localRoot, toLocalRect: toLocalRect, toLocalPoint: toLocalPoint,
+    defaultPreferred: defaultPreferred,
+    solvePlacement: solvePlacement, CSS: CSS, KILL: KILL, GAP: GAP } };
+if (typeof module !== 'undefined' && module && module.exports) {
+  module.exports = root.__NRWave5Hotfix;
+}
+try { install(); } catch (e) { err(e); }
+})();
+/* Wave 5 hotfix Lane B: HUD editable from Settings (__NRHudEditHotfix).
+   Owner phone verdict 2026-12-14: "Allow HUD to be editable in the edit
+   settings." The shipped movable-layout editor (v30.10 __daleLayout,
+   S.ui.pos percentages, Pause -> Edit Layout, Done/Reset #layoutBar,
+   capture-phase drag) already works in-game; Settings only had text
+   pointing at Pause, and enterLayoutEdit() requires S.playing&&S.paused,
+   so from the main-menu Settings it could not be opened at all.
+
+   Director call (documented in NOTES.md): ONE editor, two doors.
+   - In-game: the Settings button pauses cleanly (inputs neutralised,
+     S.paused=true), closes Settings and enters the shipped editor.
+     Done returns to the Pause menu, still paused (shipped exit path).
+   - Main-menu Settings: PREVIEW-EDIT the real HUD over the menu backdrop.
+     The shipped gate is borrowed synchronously only (S.playing/S.paused
+     set true for the enter() call itself, S.playing restored to false
+     immediately after), so the game never starts, no save can be
+     created/overwritten while previewing (svSave refuses when
+     !S.playing: "a menu-only visit never overwrites a real save"), and
+     Done restores menu + Settings exactly. A preview-only
+     On-foot/Driving toggle in the editor bar exposes steer/pedals.
+   No parallel drag engine: dragging, clamping to the root, Done/Reset,
+   IF60 hide chips/ghosts and S.ui.pos storage are all the shipped
+   editor's. This layer adds: the Settings row, the two entry paths,
+   snap + safe-area clamp on top of the shipped drag, input blocking
+   while editing, >=44px editor targets, and persistence mirroring.
+
+   Editable pieces are exactly the shipped LAY_UNITS (no new pos keys --
+   ensureGoods' sanitiser deletes unknown S.ui.pos keys, so a new key
+   would be silently dropped): feed, minimap (status drawer incl. map),
+   tasks (incl. the objective line), topbar (cash/rep/clock pills +
+   drawer/pause/camera buttons as one unit), speed, phone (Nokia tab),
+   stick, fight, steer, pedals, talk (interact/parley stack, only when
+   a prompt is actually showing -- never force-shown), bars (HP/ST).
+   The GTA weapon chip (#nrGtaWeapon) is NOT independently movable for
+   the sanitiser reason above; it stays fixed top-right (NOTES.md).
+
+   Persistence (additive): positions stay in S.ui.pos (collected into
+   the run save as shipped; in-game Done also saveNow()s). A sanitised
+   mirror is merge-written into dale.hudPrefs.v1 as hudLayoutPos
+   (read-modify-write, unknown fields preserved, CONTRACTS s7) so a
+   layout arranged from the main menu before any run exists survives
+   reload; on install/enter, an empty S.ui.pos is seeded from the
+   mirror, a non-empty S.ui.pos always wins. Corrupt prefs/pos are
+   ignored, never thrown into boot.
+
+   Kill switch: dale.wave5HotfixEnabled.v1, default ON, '0' inert
+   (no row, no style, no listeners -- exact Wave 5; S.ui.pos and the
+   mirror field are inert data the shipped editor already understands /
+   ignores). Splice: raw JS inside the main closure AFTER __daleLayout,
+   __IF60, __BR63 and __NRUIShell, before gameReady.
+   One figure-variable name: none used. */
+(function () {
+'use strict';
+var root = typeof window !== 'undefined' ? window :
+  (typeof globalThis !== 'undefined' ? globalThis : this);
+if (root.__NRHudEditHotfix) return;
+var KILL = 'dale.wave5HotfixEnabled.v1';
+var PREF_KEY = 'dale.hudPrefs.v1';
+var MIRROR_FIELD = 'hudLayoutPos';
+var SNAP_PX = 6;          /* drag grid, presented px */
+var EDGE_SNAP_PX = 8;     /* snap to safe-area edge / centre within this */
+var MIN_INSET_PX = 4;     /* safe-area floor even with no notch */
+var KNOWN_KEYS = ['feed', 'minimap', 'tasks', 'topbar', 'speed', 'phone',
+  'stick', 'fight', 'steer', 'pedals', 'talk', 'bars'];
+var EDITABLE = [
+  { key: 'topbar', label: 'Top bar (cash / rep / clock + buttons)' },
+  { key: 'tasks', label: 'Tasks + objective line' },
+  { key: 'minimap', label: 'Minimap drawer (map + status)' },
+  { key: 'feed', label: 'Side feed / alerts' },
+  { key: 'bars', label: 'HP / stamina bars' },
+  { key: 'speed', label: 'Speed cluster' },
+  { key: 'phone', label: 'Phone tab' },
+  { key: 'stick', label: 'Thumbstick' },
+  { key: 'fight', label: 'Fight buttons' },
+  { key: 'steer', label: 'Steering buttons (driving)' },
+  { key: 'pedals', label: 'Gas / brake pedals (driving)' },
+  { key: 'talk', label: 'Talk choices (when a prompt shows)' }
+];
+var E = { enabled: true, installed: false, errors: 0, error: null,
+  styleEl: null, rowEl: null, btnEl: null, noteEl: null, statusEl: null,
+  modeBtnEl: null, session: null, listeners: [], retryTimer: null,
+  retries: 0, seeded: false, lastPersist: null };
+function err(e) { E.errors++; E.error = String(e && e.message || e); }
+function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function store() {
+  try { if (typeof localStorage !== 'undefined') return localStorage; } catch (e) {}
+  return root.localStorage || null;
+}
+function on() {
+  if (!E.enabled) return false;
+  try { var s = store(); if (s && s.getItem(KILL) === '0') return false; } catch (e) {}
+  return true;
+}
+function doc() { return typeof document !== 'undefined' ? document : (root.document || null); }
+function $(id) { var d = doc(); try { return d ? d.getElementById(id) : null; } catch (e) { return null; } }
+function gS() {
+  try { if (typeof S !== 'undefined' && S) return S; } catch (e) {}
+  return root.S || null;
+}
+function layout() {
+  try { return root.__daleLayout || null; } catch (e) { return null; }
+}
+function editing() {
+  var l = layout();
+  try { return !!(l && l.editing && l.editing()); } catch (e) { return false; }
+}
+function neutralise() {
+  var done = false;
+  try { if (typeof daleNeutralInputs === 'function') { daleNeutralInputs(); done = true; } } catch (e) {}
+  try { if (typeof combatClearInputs === 'function') combatClearInputs(); } catch (e) {}
+  if (!done) { try { if (root.daleNeutralInputs) root.daleNeutralInputs(); } catch (e) {} }
+}
+function hasClass(el, c) { return !!(el && el.classList && el.classList.contains(c)); }
+function setClass(el, c, v) {
+  if (el && el.classList && el.classList.toggle) el.classList.toggle(c, !!v);
+}
+function closest(el, sel) {
+  var n = el;
+  while (n) {
+    if (sel.charAt(0) === '#' && n.id === sel.slice(1)) return n;
+    if (sel.charAt(0) === '.' && hasClass(n, sel.slice(1))) return n;
+    n = n.parentNode || n.parent || null;
+  }
+  return null;
+}
+
+/* ---- positions: sanitise / mirror / seed (additive persistence) ---- */
+function sanitizePos(pos) {
+  var out = {};
+  if (!isObj(pos)) return out;
+  KNOWN_KEYS.forEach(function (k) {
+    var p = pos[k];
+    if (isObj(p) && typeof p.x === 'number' && typeof p.y === 'number' &&
+        isFinite(p.x) && isFinite(p.y)) {
+      out[k] = { x: Math.round(Math.max(0, Math.min(100, p.x)) * 100) / 100,
+                 y: Math.round(Math.max(0, Math.min(100, p.y)) * 100) / 100 };
+    }
+  });
+  return out;
+}
+function posMap() {
+  var l = layout();
+  try { if (l && l.pos) { var m = l.pos(); if (isObj(m)) return m; } } catch (e) {}
+  var s = gS();
+  if (!s) return null;
+  if (!isObj(s.ui)) s.ui = { hud: 1, ctl: 1, mm: 1, mmShow: true, feed: 1, pos: {} };
+  if (!isObj(s.ui.pos)) s.ui.pos = {};
+  return s.ui.pos;
+}
+function readPrefs() {
+  var out = {};
+  try { var s = store(); var r = s && s.getItem(PREF_KEY); if (r) out = JSON.parse(r) || {}; }
+  catch (e) { out = {}; } /* corrupt prefs: boot-safe, treated as empty */
+  return isObj(out) ? out : {};
+}
+function writeMirror(pos) {
+  try {
+    var s = store(); if (!s) return false;
+    var cur = readPrefs(); /* merge-write: unknown fields preserved */
+    cur[MIRROR_FIELD] = sanitizePos(pos);
+    s.setItem(PREF_KEY, JSON.stringify(cur));
+    E.lastPersist = 'mirror';
+    return true;
+  } catch (e) { err(e); return false; }
+}
+function persist(reason) {
+  var m = posMap();
+  writeMirror(m || {});
+  var s = gS();
+  if (s && s.playing) {
+    /* in a run: S.ui.pos rides the save; write it now so a crash or
+       tab-kill right after Done cannot lose the new layout */
+    try {
+      if (root.__SAVE35 && root.__SAVE35.saveNow) {
+        if (root.__SAVE35.saveNow()) E.lastPersist = 'mirror+save';
+      }
+    } catch (e) { err(e); }
+  }
+  return E.lastPersist;
+}
+function seedFromMirror() {
+  var m = posMap(); if (!m) return false;
+  if (Object.keys(sanitizePos(m)).length) return false; /* run truth wins */
+  var mirror = sanitizePos(readPrefs()[MIRROR_FIELD]);
+  var keys = Object.keys(mirror);
+  if (!keys.length) return false;
+  keys.forEach(function (k) { m[k] = mirror[k]; });
+  E.seeded = true;
+  var l = layout();
+  try { if (l && l.apply) l.apply(); } catch (e) {}
+  return true;
+}
+
+/* ---- snap + safe-area clamp (pure core, exported for tests) ----
+   Presented-space px. insets = {left,top,right,bottom} presented px.
+   Result keeps the whole box inside root-minus-insets (or pinned to
+   the safe origin if the box is bigger than the safe area), snapped
+   to the SNAP_PX grid and to safe edges/centre within EDGE_SNAP_PX. */
+function snapClamp(px, py, w, h, rr, insets, snap) {
+  insets = insets || {};
+  var il = Math.max(MIN_INSET_PX, insets.left || 0);
+  var it = Math.max(MIN_INSET_PX, insets.top || 0);
+  var ir = Math.max(MIN_INSET_PX, insets.right || 0);
+  var ib = Math.max(MIN_INSET_PX, insets.bottom || 0);
+  var minX = rr.left + il, minY = rr.top + it;
+  var maxX = rr.right - ir - w, maxY = rr.bottom - ib - h;
+  if (maxX < minX) maxX = minX;
+  if (maxY < minY) maxY = minY;
+  var x = Math.max(minX, Math.min(maxX, px));
+  var y = Math.max(minY, Math.min(maxY, py));
+  if (snap) {
+    x = minX + Math.round((x - minX) / SNAP_PX) * SNAP_PX;
+    y = minY + Math.round((y - minY) / SNAP_PX) * SNAP_PX;
+    var cx = rr.left + (rr.width - w) / 2, cy = rr.top + (rr.height - h) / 2;
+    if (Math.abs(x - minX) <= EDGE_SNAP_PX) x = minX;
+    else if (Math.abs(x - maxX) <= EDGE_SNAP_PX) x = maxX;
+    else if (Math.abs(x - cx) <= EDGE_SNAP_PX) x = cx;
+    if (Math.abs(y - minY) <= EDGE_SNAP_PX) y = minY;
+    else if (Math.abs(y - maxY) <= EDGE_SNAP_PX) y = maxY;
+    else if (Math.abs(y - cy) <= EDGE_SNAP_PX) y = cy;
+    x = Math.max(minX, Math.min(maxX, x));
+    y = Math.max(minY, Math.min(maxY, y));
+  }
+  return { x: x, y: y };
+}
+function safeInsets() {
+  /* --sal/--sar/--sat/--sab are local-space; in rotated presentation
+     left/right insets swap meaning, so take the max of each axis pair:
+     conservative in both presentations, never under the notch. */
+  var v = { sal: 0, sar: 0, sat: 0, sab: 0 };
+  try {
+    var d = doc();
+    var cs = root.getComputedStyle && d && d.documentElement ?
+      root.getComputedStyle(d.documentElement) : null;
+    if (cs && cs.getPropertyValue) {
+      Object.keys(v).forEach(function (k) {
+        var n = parseFloat(cs.getPropertyValue('--' + k));
+        if (isFinite(n) && n > 0) v[k] = n;
+      });
+    }
+  } catch (e) {}
+  var horiz = Math.max(v.sal, v.sar), vert = Math.max(v.sat, v.sab);
+  return { left: horiz, right: horiz, top: vert, bottom: vert };
+}
+function rootRect() {
+  var r = $('root');
+  if (r && r.getBoundingClientRect) {
+    var b = r.getBoundingClientRect();
+    if (b && b.width > 0 && b.height > 0) return b;
+  }
+  var w = root.innerWidth || 0, h = root.innerHeight || 0;
+  return { left: 0, top: 0, right: w, bottom: h, width: w, height: h };
+}
+/* After the shipped drag handler has moved+stored a unit (our window
+   capture listener registers after it), snap/clamp its stored spot and
+   re-apply. The shipped drag recomputes from drag-start each move, so
+   snapping never accumulates error. snap=false = safe-area clamp only
+   (used on enter, so a previously placed piece is not re-gridded). */
+function applySnap(snap) {
+  var l = layout(); if (!l || !editing()) return false;
+  var m = posMap(); if (!m) return false;
+  var rr = rootRect(); if (!rr.width || !rr.height) return false;
+  var insets = safeInsets(), changed = false;
+  var units = l.units || [];
+  for (var i = 0; i < units.length; i++) {
+    var u = units[i], p = m[u.key];
+    if (!p || !u.el) continue;
+    var el = null;
+    try { el = u.el(); } catch (e) {}
+    if (!el || !el.getBoundingClientRect) continue;
+    if (snap && !hasClass(el, 'lay-dragging')) continue;
+    var r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    var px = rr.left + p.x / 100 * rr.width;
+    var py = rr.top + p.y / 100 * rr.height;
+    var s = snapClamp(px, py, r.width, r.height, rr, insets, snap);
+    var nx = Math.round(((s.x - rr.left) / rr.width * 100) * 100) / 100;
+    var ny = Math.round(((s.y - rr.top) / rr.height * 100) * 100) / 100;
+    if (Math.abs(nx - p.x) > 0.005 || Math.abs(ny - p.y) > 0.005) {
+      m[u.key] = { x: nx, y: ny };
+      changed = true;
+    }
+  }
+  if (changed && l.apply) { try { l.apply(); } catch (e) { err(e); } }
+  return changed;
+}
+
+/* ---- editor furniture: note swap, preview mode toggle ---- */
+function layoutNoteEl() {
+  var bar = $('layoutBar');
+  if (!bar || !bar.querySelector) return null;
+  return bar.querySelector('.lb-note');
+}
+function refreshUnitMarks() {
+  var l = layout(); if (!l || !l.units) return;
+  l.units.forEach(function (u) {
+    var el = null;
+    try { el = u.el && u.el(); } catch (e) {}
+    if (!el) return;
+    var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    setClass(el, 'lay-unit', !!(r && r.width > 0 && r.height > 0));
+  });
+  try { if (l.apply) l.apply(); } catch (e) {}
+}
+function setPreviewMode(driving) {
+  var d = doc(); if (!d || !d.body) return;
+  setClass(d.body, 'driving', driving);
+  setClass(d.body, 'onfoot', !driving);
+  if (E.modeBtnEl) {
+    E.modeBtnEl.textContent = driving ? 'On-foot pieces' : 'Driving pieces';
+    E.modeBtnEl.setAttribute('aria-label', driving ?
+      'Show on-foot HUD pieces' : 'Show driving HUD pieces (steering and pedals)');
+  }
+  refreshUnitMarks();
+}
+function addModeButton() {
+  var d = doc(), bar = $('layoutBar');
+  if (!d || !bar || E.modeBtnEl) return;
+  var b = d.createElement('button');
+  b.type = 'button'; b.className = 'btn ghost nr-hud-modebtn';
+  b.id = 'nrHudModeBtn';
+  b.addEventListener('click', function () {
+    if (!E.session || E.session.kind !== 'preview') return;
+    E.session.driving = !E.session.driving;
+    setPreviewMode(E.session.driving);
+  });
+  bar.appendChild(b);
+  E.modeBtnEl = b;
+}
+function removeModeButton() {
+  try { if (E.modeBtnEl && E.modeBtnEl.remove) E.modeBtnEl.remove(); } catch (e) {}
+  E.modeBtnEl = null;
+}
+
+/* ---- enter / finish ---- */
+function snapshot() {
+  var d = doc(), s = gS();
+  return {
+    playing: !!(s && s.playing), paused: !!(s && s.paused),
+    hudOn: hasClass($('hud'), 'on'),
+    menuOn: hasClass($('menuScreen'), 'on'),
+    settingsOn: hasClass($('settingsPanel'), 'on'),
+    pauseOn: hasClass($('pauseScreen'), 'on'),
+    onfoot: !!(d && hasClass(d.body, 'onfoot')),
+    driving: !!(d && hasClass(d.body, 'driving')),
+    note: null
+  };
+}
+function enterEdit() {
+  if (!on() || E.session) return false;
+  var l = layout(), s = gS(), d = doc();
+  if (!l || !l.enter || !s || !d || !d.body) {
+    if (E.statusEl) E.statusEl.textContent =
+      'HUD editor unavailable in this build — Pause → Edit Layout still works in-game.';
+    return false;
+  }
+  if (editing()) { /* already in the shipped editor: just reveal it */
+    setClass($('settingsPanel'), 'on', false);
+    return true;
+  }
+  if (s.playing && d.querySelectorAll) {
+    /* never stack the editor over a shop/interior/map/day screen */
+    var open = d.querySelectorAll('.screen.on'), blocked = null;
+    for (var i = 0; i < open.length; i++) {
+      if (open[i].id && open[i].id !== 'pauseScreen') blocked = open[i].id;
+    }
+    if (blocked) {
+      if (E.statusEl) E.statusEl.textContent =
+        'Close the current screen first, then Edit HUD from Pause or Settings.';
+      return false;
+    }
+  }
+  seedFromMirror();
+  var snap = snapshot();
+  var kind = snap.playing ? 'ingame' : 'preview';
+  var note = layoutNoteEl();
+  snap.note = note ? note.textContent : null;
+  try {
+    neutralise();
+    setClass($('settingsPanel'), 'on', false);
+    if (kind === 'preview') {
+      setClass($('menuScreen'), 'on', false);
+      setClass($('hud'), 'on', true);
+      if (!snap.onfoot && !snap.driving) setClass(d.body, 'onfoot', true);
+    } else {
+      setClass($('hud'), 'on', true);
+    }
+    /* Borrow the shipped gate. In-game this is the real pause; in
+       preview S.playing is true only for this synchronous call and
+       restored immediately, so no tick/save/gameplay can observe a
+       started game (svSave refuses while !S.playing). S.paused stays
+       true for the whole edit in both kinds. */
+    s.playing = true; s.paused = true;
+    l.enter();
+    if (kind === 'preview') s.playing = false;
+    if (!editing()) throw new Error('layout editor did not enter');
+  } catch (e) {
+    err(e);
+    s.playing = snap.playing; s.paused = snap.paused;
+    setClass($('hud'), 'on', snap.hudOn);
+    setClass($('menuScreen'), 'on', snap.menuOn);
+    setClass($('settingsPanel'), 'on', snap.settingsOn);
+    setClass(d.body, 'onfoot', snap.onfoot);
+    setClass(d.body, 'driving', snap.driving);
+    if (E.statusEl) E.statusEl.textContent =
+      'Could not open the HUD editor — nothing was changed.';
+    return false;
+  }
+  E.session = { kind: kind, snap: snap, driving: snap.driving && !snap.onfoot };
+  setClass(d.body, 'nr-hud-edit', true);
+  setClass(d.body, 'nr-hud-preview', kind === 'preview');
+  if (note) note.textContent = kind === 'preview' ?
+    'Drag the outlined pieces — Done returns to Settings' :
+    'Drag the outlined pieces — Done returns to Pause';
+  if (kind === 'preview') { addModeButton(); setPreviewMode(E.session.driving); }
+  refreshUnitMarks(); /* re-mark now edit-only min-heights apply (empty feed) */
+  applySnap(false); /* safe-area clamp of any stored spots */
+  var done = $('layoutDoneBtn');
+  try { if (done && done.focus) done.focus(); } catch (e) {}
+  return true;
+}
+function finishEdit() {
+  var sess = E.session;
+  if (!sess) return false;
+  E.session = null;
+  var l = layout(), s = gS(), d = doc(), snap = sess.snap;
+  persist('done');
+  try { if (l && l.exit) l.exit(); } catch (e) { err(e); }
+  /* shipped exit() re-opens Pause and stays paused: correct landing
+     in-game. Preview restores menu + Settings exactly instead. */
+  removeModeButton();
+  if (d && d.body) {
+    setClass(d.body, 'nr-hud-edit', false);
+    setClass(d.body, 'nr-hud-preview', false);
+  }
+  var note = layoutNoteEl();
+  if (note && snap.note !== null) note.textContent = snap.note;
+  if (sess.kind === 'preview') {
+    setClass($('pauseScreen'), 'on', snap.pauseOn);
+    setClass($('hud'), 'on', snap.hudOn);
+    setClass($('menuScreen'), 'on', snap.menuOn);
+    setClass($('settingsPanel'), 'on', true);
+    if (d && d.body) {
+      setClass(d.body, 'onfoot', snap.onfoot);
+      setClass(d.body, 'driving', snap.driving);
+    }
+    if (s) { s.playing = snap.playing; s.paused = snap.paused; }
+    neutralise();
+    try { if (E.btnEl && E.btnEl.focus) E.btnEl.focus(); } catch (e) {}
+  } else {
+    if (s) s.paused = true; /* Done lands on Pause, still paused */
+    neutralise();
+  }
+  syncNote();
+  return true;
+}
+
+/* ---- input blocking while editing ----
+   Shipped capture drag already stops unit handlers (stick, pedals,
+   fight, talk chips). This layer additionally blocks keyboard gameplay
+   (WASD/E/F/Q/space driving+parley keys), canvas/menu clicks, wheel
+   and context menu for the whole edit, in our sessions AND the shipped
+   Pause -> Edit Layout path. Allowed: editor bar, IF60 hide chips /
+   restore ghosts, and pointer gestures on movable units (which the
+   shipped drag handler must receive). Escape = Done. */
+function eventAllowed(e) {
+  var t = e && e.target;
+  if (!t) return false;
+  if (closest(t, '#layoutBar')) return true;
+  if (closest(t, '.if60-chip') || closest(t, '.if60-ghost')) return true;
+  var l = layout();
+  if (l && l.units) {
+    for (var i = 0; i < l.units.length; i++) {
+      var el = null;
+      try { el = l.units[i].el && l.units[i].el(); } catch (ex) {}
+      if (el && (t === el || (el.contains && el.contains(t)))) return true;
+    }
+  }
+  return false;
+}
+function blockEvent(e) {
+  if (!editing()) return;
+  if (e.type === 'keydown' || e.type === 'keyup') {
+    var k = String(e.key || '').toLowerCase();
+    if (k === 'escape' && e.type === 'keydown' && E.session) {
+      if (e.preventDefault) e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+      finishEdit();
+      return;
+    }
+    if ((k === 'tab' || k === 'enter' || k === ' ') &&
+        (closest(e.target, '#layoutBar') || closest(e.target, '.if60-chip') ||
+         closest(e.target, '.if60-ghost'))) return;
+    if (e.preventDefault) e.preventDefault();
+    if (e.stopPropagation) e.stopPropagation();
+    return;
+  }
+  if (eventAllowed(e)) return;
+  if (e.preventDefault) e.preventDefault();
+  if (e.stopPropagation) e.stopPropagation();
+}
+function onPointerMove(e) {
+  if (!editing()) return;
+  applySnap(true);
+}
+function onPointerUp(e) {
+  if (!editing()) return;
+  persist('drag');
+}
+function onDoneClick(e) {
+  if (!E.session) { persist('done-shipped'); return; }
+  /* capture phase on document: runs before the shipped Done handler,
+     which finishEdit() then invokes via layout.exit() itself */
+  if (e.preventDefault) e.preventDefault();
+  if (e.stopPropagation) e.stopPropagation();
+  finishEdit();
+}
+function onResetClick(e) {
+  /* bubble: shipped resetLayout / IF60 resetUi run first, then mirror */
+  persist('reset');
+  if (editing()) refreshUnitMarks();
+}
+
+/* ---- settings row ---- */
+var CSS = [
+'body.nr-hud-hotfix #nrHudEditRow{border:1px solid rgba(232,179,58,.55);border-radius:12px;padding:10px;margin:10px 0;background:rgba(232,179,58,.07)}',
+'body.nr-hud-hotfix #nrHudEditRow .nr-hud-head{font-family:"Barlow Condensed",sans-serif;letter-spacing:.12em;text-transform:uppercase;color:var(--gold,#e8b33a);font-size:15px;margin:0 0 2px}',
+'body.nr-hud-hotfix #nrHudEditBtn{width:100%;min-height:52px;margin:6px 0 2px;font-size:17px}',
+'body.nr-hud-hotfix #nrHudEditRow .small{margin:4px 0 0}',
+'body.nr-hud-edit #layoutBar{flex-wrap:wrap;justify-content:center;bottom:calc(18px + var(--sab,0px))}',
+'body.nr-hud-edit #layoutBar .btn{min-height:44px;min-width:44px;padding:10px 16px}',
+'body.nr-hud-edit #layoutBar .lb-note{white-space:normal;text-align:center}',
+'body.nr-hud-edit .if60-chip{width:44px!important;height:44px!important;line-height:42px!important}',
+'body.nr-hud-edit .if60-ghost{min-height:44px}',
+'body.nr-hud-edit #sideFeed{min-height:44px}', /* empty feed has no box shipped: give it a grabbable 44px outline in edit only; stored top-left is unaffected */
+'body.nr-hud-preview #cineBg{display:none!important}' /* cover art z38 sits above #hud z10: preview must hide it or the pieces are invisible; class removal on Done restores it */
+].join('\n');
+function syncNote() {
+  if (!E.noteEl) return;
+  var s = gS();
+  E.noteEl.textContent = (s && s.playing) ?
+    'Drag the cash/top bar, tasks + objective, minimap, stick, fight ' +
+    'buttons and more where you want them. The game pauses while you edit.' :
+    'Preview the HUD and drag the cash/top bar, tasks + objective, ' +
+    'minimap, stick, fight buttons and more where you want them — ' +
+    'no need to start a run first. Layout is kept on this device.';
+}
+function buildRow() {
+  var d = doc(); if (!d || !d.createElement) return false;
+  if (E.rowEl) return true;
+  var panel = $('settingsPanel');
+  var card = panel && panel.querySelector ? panel.querySelector('.card') : null;
+  if (!card) return false;
+  var row = d.createElement('div');
+  row.id = 'nrHudEditRow';
+  var head = d.createElement('div');
+  head.className = 'nr-hud-head'; head.textContent = 'HUD layout';
+  row.appendChild(head);
+  var btn = d.createElement('button');
+  btn.type = 'button'; btn.className = 'btn gold'; btn.id = 'nrHudEditBtn';
+  btn.textContent = '✎ Edit HUD';
+  btn.setAttribute('aria-label', 'Edit HUD layout: drag HUD pieces to move them');
+  btn.addEventListener('click', function () { try { enterEdit(); } catch (e) { err(e); } });
+  row.appendChild(btn);
+  var note = d.createElement('p');
+  note.className = 'small'; note.id = 'nrHudEditNote';
+  row.appendChild(note);
+  var status = d.createElement('p');
+  status.className = 'small'; status.id = 'nrHudEditStatus';
+  status.setAttribute('aria-live', 'polite');
+  row.appendChild(status);
+  /* prominent: directly under the Settings heading, above every
+     injected row; fall back to before Back if the card shape differs */
+  var h2 = card.querySelector ? card.querySelector('h2') : null;
+  if (h2 && h2.nextSibling && card.insertBefore) card.insertBefore(row, h2.nextSibling);
+  else if (h2 && card.appendChild && h2.parentNode === card && card.children &&
+           card.children.length > 1) card.insertBefore(row, card.children[1]);
+  else {
+    var back = card.querySelector ? card.querySelector('[data-close]') : null;
+    if (back && card.insertBefore) card.insertBefore(row, back);
+    else card.appendChild(row);
+  }
+  E.rowEl = row; E.btnEl = btn; E.noteEl = note; E.statusEl = status;
+  syncNote();
+  return true;
+}
+
+/* ---- install / uninstall (flag-off = exact Wave 5) ---- */
+function listen(target, type, fn, capture) {
+  if (!target || !target.addEventListener) return;
+  target.addEventListener(type, fn, !!capture);
+  E.listeners.push({ target: target, type: type, fn: fn, capture: !!capture });
+}
+function install() {
+  if (E.installed || !on()) return false;
+  var d = doc(); if (!d || !d.body) return false;
+  try {
+    seedFromMirror();
+    setClass(d.body, 'nr-hud-hotfix', true);
+    var st = d.createElement('style');
+    st.id = 'nrHudEditStyle'; st.textContent = CSS;
+    (d.head || d.body).appendChild(st);
+    E.styleEl = st;
+    buildRow();
+    if (!E.rowEl && typeof setInterval !== 'undefined') {
+      E.retryTimer = setInterval(function () {
+        E.retries++;
+        if (buildRow() || E.retries > 40) {
+          clearInterval(E.retryTimer); E.retryTimer = null;
+        }
+      }, 500);
+    }
+    ['pointerdown', 'click', 'wheel', 'contextmenu', 'touchstart'].forEach(function (t) {
+      listen(d, t, blockEvent, true);
+    });
+    listen(d, 'keydown', blockEvent, true);
+    listen(d, 'keyup', blockEvent, true);
+    listen(root, 'pointermove', onPointerMove, true);
+    listen(root, 'pointerup', onPointerUp, true);
+    var done = $('layoutDoneBtn'), reset = $('layoutResetBtn');
+    if (done) listen(done, 'click', onDoneClick, true);
+    if (reset) listen(reset, 'click', onResetClick, false);
+    var resetUi = $('if60ResetUiBtn');
+    if (resetUi) listen(resetUi, 'click', onResetClick, false);
+    ['mbSettings', 'menuSettingsBtn', 'pauseBtn'].forEach(function (id) {
+      var b = $(id);
+      if (b) listen(b, 'click', syncNote, false);
+    });
+    E.installed = true;
+    return true;
+  } catch (e) { err(e); uninstall(); return false; }
+}
+function uninstall() {
+  if (E.session) { try { finishEdit(); } catch (e) {} }
+  if (E.retryTimer !== null && typeof clearInterval !== 'undefined') {
+    clearInterval(E.retryTimer);
+  }
+  E.retryTimer = null;
+  E.listeners.forEach(function (h) {
+    try { h.target.removeEventListener(h.type, h.fn, h.capture); } catch (e) {}
+  });
+  E.listeners = [];
+  removeModeButton();
+  try { if (E.rowEl && E.rowEl.remove) E.rowEl.remove(); } catch (e) {}
+  E.rowEl = null; E.btnEl = null; E.noteEl = null; E.statusEl = null;
+  try { if (E.styleEl && E.styleEl.remove) E.styleEl.remove(); } catch (e) {}
+  E.styleEl = null;
+  var d = doc();
+  if (d && d.body) {
+    setClass(d.body, 'nr-hud-hotfix', false);
+    setClass(d.body, 'nr-hud-edit', false);
+    setClass(d.body, 'nr-hud-preview', false);
+  }
+  E.installed = false;
+  return true;
+}
+function setEnabled(v) {
+  E.enabled = !!v;
+  try { var s = store(); if (s) s.setItem(KILL, v ? '1' : '0'); } catch (e) {}
+  if (v) install(); else uninstall();
+  return on();
+}
+function state() {
+  var m = posMap();
+  return {
+    version: 'wave5-hotfix-edit-hud-1', killKey: KILL,
+    enabled: on(), installed: E.installed,
+    rowPresent: !!E.rowEl, editing: editing(),
+    session: E.session ? E.session.kind : null,
+    editable: EDITABLE.map(function (u) { return u.key; }),
+    pos: sanitizePos(m || {}), seededFromMirror: E.seeded,
+    lastPersist: E.lastPersist, snapPx: SNAP_PX, minTargetPx: 44,
+    errors: E.errors, error: E.error
+  };
+}
+function selfTest() {
+  var checks = [];
+  function ck(name, cond) { checks.push({ name: name, ok: !!cond }); }
+  ck('kill-key', KILL === 'dale.wave5HotfixEnabled.v1');
+  ck('css-settings-52', CSS.indexOf('#nrHudEditBtn{width:100%;min-height:52px') >= 0);
+  ck('css-editor-44', CSS.indexOf('#layoutBar .btn{min-height:44px') >= 0);
+  ck('css-chip-44', CSS.indexOf('.if60-chip{width:44px') >= 0);
+  ck('css-preview-above-cover', CSS.indexOf('#cineBg{display:none') >= 0);
+  ck('editable-topbar-tasks', EDITABLE.some(function (u) { return u.key === 'topbar'; }) &&
+     EDITABLE.some(function (u) { return u.key === 'tasks'; }));
+  var rr = { left: 0, top: 0, right: 844, bottom: 390, width: 844, height: 390 };
+  var a = snapClamp(-50, 999, 100, 40, rr, { left: 20, top: 0, right: 20, bottom: 10 }, true);
+  ck('snap-clamp-safe', a.x === 20 && a.y === 390 - 10 - 40);
+  var b = snapClamp(103, 51, 100, 40, rr, {}, true);
+  ck('snap-grid', (b.x - MIN_INSET_PX) % SNAP_PX === 0 &&
+     (b.y - MIN_INSET_PX) % SNAP_PX === 0);
+  var c = snapClamp(103, 51, 100, 40, rr, {}, false);
+  ck('clamp-only-no-grid', c.x === 103 && c.y === 51);
+  var sp = sanitizePos({ topbar: { x: 120, y: -3 }, bogus: { x: 1, y: 1 },
+    tasks: { x: 'x', y: 2 }, feed: null });
+  ck('sanitize-pos', sp.topbar.x === 100 && sp.topbar.y === 0 &&
+     !sp.bogus && !sp.tasks && !sp.feed);
+  ck('sanitize-corrupt', Object.keys(sanitizePos('junk')).length === 0 &&
+     Object.keys(sanitizePos(null)).length === 0);
+  return { ok: checks.every(function (x) { return x.ok; }), checks: checks };
+}
+
+root.__NRHudEditHotfix = {
+  version: 'wave5-hotfix-edit-hud-1',
+  on: function () { return setEnabled(true); },
+  off: function () { return setEnabled(false); },
+  isOn: on, state: state, selfTest: selfTest,
+  enterEdit: enterEdit, finishEdit: finishEdit,
+  editableUnits: function () { return EDITABLE.slice(); },
+  snapClamp: snapClamp, sanitizePos: sanitizePos,
+  applySnap: applySnap, persist: persist,
+  css: function () { return CSS; }
+};
+if (typeof module !== 'undefined' && module && module.exports) {
+  module.exports = root.__NRHudEditHotfix;
+}
+install();
+})();
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
