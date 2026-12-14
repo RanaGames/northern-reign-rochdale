@@ -75867,6 +75867,3205 @@ try { install(); } catch (e) { err(e); }
   }
 })();
 
+/* =====================================================================
+   NORTHERN REIGN TEST-BUILD — WAVE 8 LANE A: NAMED MOVEMENT + DWELL
+   (__NRNamedMove)  Baseline md5 d0d3d48b (crashfix, test-only).
+   Literal schedule travel for named people, on Wave 5 __NRSchedules
+   intent, Wave 3 __NRPeople leases, __NRPedNav travel/advance and
+   __NRPoseBus publish. Advise-wrap only:
+   - NEVER writes a body's x/z. Only walker target tx/tz (the Wave 5
+     sanctioned seam) plus leader waitT hold (ML70 precedent: hold the
+     wander re-pick while borrowed) and ped waitT=0 on issue (Wave 5).
+   - LEADERS BOUNDED: destination is the schedule place CLAMPED to
+     LEADER_R of the taught spot (def.x/def.z, read live — NR46 moves
+     Sunny's def to his home spot); home blocks return to the spot;
+     overbound bodies get return steering, never a teleport. Marker
+     truth: markerFor() returns the ACTUAL body position, or an honest
+     area (spot + radius) when no body resolves — never the intent
+     place dressed as exact. Minimap leader dots already read L.x/L.z
+     and the Kuzzo mission marker already reads the live record.
+   - NON-LEADER NAMED: destination is the schedule place itself,
+     routed via pednav travel()+advance() waypoints into tx/tz,
+     arrival <=26u claims the affordance and dwells. In the current
+     build no non-leader named body is steerable through a sanctioned
+     seam (mates have no body until invited, then follow-owned; CT59
+     figures are closure-private; aunties are static witnesses whose
+     fig.position is set once; rival is patrol-owned) — those report
+     annotated-<reason> with intent/marker/pose hint only, never a
+     faked journey. The engine drives any such body the day a lane
+     binds one with x/z/tx/tz + a walker (proven in self-test).
+   - DWELL POSE HINTS: affordance pose -> idle intent, merged into
+     the pose bus after the shipped animateFigure chain (outermost
+     advise wrap; combat/talk/locomotion raw values preserved, idle
+     only raised while still). No new geometry/textures/DOM/UI.
+   - Parley gate untouched: no presentation surface; a body that is
+     the current interact target is busy and never steered.
+   - Panda denied; Zara/Salina/Tinder not integrated (denied here
+     even where the registry seed lacks Tinder); Sunny placeholder
+     flag carried through every answer. No save section, no mirror
+     key, no storage writes: intent is deterministic (Wave 5) and
+     movement state is runtime-only, so old saves are untouched.
+   - Kill: dale.wave8NamedEnabled.v1 default ON, '0' = exact-off
+     inert same-name surface (no timer, wrap, lease or target write).
+   SPLICE (HQ): inside main closure, immediately BEFORE anchor:
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   One body-variable name in this file: `body`.
+   ===================================================================== */
+(function () {
+  'use strict';
+  var VERSION = 'w8-named-1';
+  var KILL_KEY = 'dale.wave8NamedEnabled.v1';
+  var TICK_MS = 500;
+  var LEADER_R = 180;        /* taught-spot radius: label shows <300u,
+                                shipped wander box is +-32u, Chiko's
+                                roam is the excursion model (audit
+                                cross-challenge: anchored presence) */
+  var OVERBOUND_R = 220;     /* return steering re-pins past this even
+                                if another controller overrode us */
+  var ARRIVE_U = 26;         /* Wave 5 dwell radius */
+  var NEAR_U = 1600;         /* route queries only inside this */
+  var MAX_NAMED = 24;        /* per-tick cap: named census is ~21 */
+  var MAX_ROUTES = 2;        /* travel() queries per tick (pednav has
+                                its own per-frame budget on top) */
+  var DENIED = { panda: true, zara: true, salina: true, tinder: true };
+  var NAMED_KINDS = { leader: 1, mate: 1, crew: 1, aunty: 1, rival: 1 };
+  /* Affordance pose (Wave 5 AFFORD poses) -> idle intent weight.
+     Hints only: arbitration in the pose bus still suppresses idle
+     under locomotion/talk/combat. */
+  var POSE_IDLE = { watch: 0.85, hang: 0.9, lean: 0.8, queue: 0.7,
+    browse: 0.65, dwell: 0.9, wait: 0.75, work: 0.6, counter: 0.6 };
+  var BUSY_FIELDS = ['fleeing', 'fighting', 'down', 'inCustody',
+    'chatting', 'talking', 'inConversation', 'following', 'scripted'];
+
+  function isObj(v) { return !!v && typeof v === 'object'; }
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function slug(s) {
+    return String(s || '').toLowerCase()
+      .replace(/^(person|leader|mate|crew|aunty|rival)[:_]/, '')
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  }
+  function dist(ax, az, bx, bz) {
+    var dx = ax - bx, dz = az - bz;
+    return Math.sqrt(dx * dx + dz * dz);
+  }
+  /* Pure: clamp a destination into the taught-spot disc. The whole
+     leader bound in one function — self-test pins it. */
+  function clampToRadius(x, z, cx, cz, r) {
+    var d = dist(x, z, cx, cz);
+    if (d <= r || d < 0.0001) return { x: x, z: z, clamped: false };
+    return { x: cx + (x - cx) / d * r, z: cz + (z - cz) / d * r,
+      clamped: true };
+  }
+  function poseIdle(pose) {
+    return fin(POSE_IDLE[pose]) ? POSE_IDLE[pose] : 0.75;
+  }
+
+  function create(env) {
+    env = env || {};
+    var enabled = env.enabled !== false;
+    var people = null, schedules = null, pedNav = null, poseBus = null;
+    function refresh() { /* neighbours may splice after us: lazy refs */
+      people = pick(env.people); schedules = pick(env.schedules);
+      pedNav = pick(env.pedNav); poseBus = pick(env.poseBus);
+    }
+    function pick(v) {
+      try { return (typeof v === 'function') ? v() : (v || null); }
+      catch (e) { return null; }
+    }
+    refresh();
+    var stateById = {};   /* personId -> reused runtime record */
+    var hintByBody = (typeof Map !== 'undefined') ? new Map() : null;
+    var timer = null;
+    var stats = { ticks: 0, steered: 0, travelling: 0, dwelling: 0,
+      annotated: 0, deferred: 0, overridden: 0, routes: 0,
+      routeFails: 0, leases: 0, leaseRefused: 0, claims: 0,
+      posePublishes: 0, returns: 0, errors: 0, lastError: null };
+
+    function note(e) {
+      stats.errors++;
+      stats.lastError = String((e && e.message) || e);
+    }
+    function records() {
+      refresh();
+      try {
+        if (people && people.records) return people.records() || [];
+      } catch (e) { note(e); }
+      return [];
+    }
+    function resolve(anyId) {
+      if (!anyId || DENIED[slug(anyId)]) return null;
+      refresh();
+      try {
+        if (people && people.resolveId) {
+          var id = people.resolveId(anyId);
+          return (id && !DENIED[slug(id)]) ? id : null;
+        }
+      } catch (e) { note(e); }
+      var rows = records(), i;
+      for (i = 0; i < rows.length; i++) {
+        if (rows[i].id === anyId) return anyId;
+        if (slug(rows[i].id) === slug(anyId)) return rows[i].id;
+      }
+      return null;
+    }
+    function record(id) {
+      try {
+        if (people && people.get) return people.get(id);
+      } catch (e) { note(e); }
+      var rows = records(), i;
+      for (i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i];
+      return null;
+    }
+    function bodyOf(id) {
+      try {
+        var body = env.bodyFor ? env.bodyFor(id) : null;
+        if (body && fin(body.x) && fin(body.z)) return body;
+      } catch (e) { note(e); }
+      return null;
+    }
+    function spotOf(id, rec) {
+      try {
+        var s = env.spotFor ? env.spotFor(id, rec) : null;
+        if (s && fin(s.x) && fin(s.z)) return s;
+      } catch (e) { note(e); }
+      return null;
+    }
+    function playerPos() {
+      try {
+        var p = env.player ? env.player() : null;
+        if (p && fin(p.x) && fin(p.z)) return p;
+      } catch (e) { note(e); }
+      return null;
+    }
+    function intentOf(id) {
+      try {
+        if (schedules && schedules.intentFor) {
+          return schedules.intentFor(id) || null;
+        }
+      } catch (e) { note(e); }
+      return null;
+    }
+    function recState(id) {
+      var st = stateById[id];
+      if (!st) {
+        st = stateById[id] = { id: id, status: 'intended',
+          blockKey: null, destX: null, destZ: null, issuedX: null,
+          issuedZ: null, overrides: 0, leaseUntil: 0, claimedPlace: null,
+          pose: null, poseIdle: 0, raw: { idle: 0, locomotion: 0,
+            talk: 0, foot: 0, climb: 0, combat: 0 } };
+      }
+      return st;
+    }
+    function setHint(st, id, body, pose) {
+      st.pose = pose || null;
+      st.poseIdle = pose ? poseIdle(pose) : 0;
+      if (!hintByBody) return;
+      var visual = null;
+      try { visual = env.figFor ? env.figFor(id, body) : null; }
+      catch (e) { note(e); }
+      if (visual && pose) hintByBody.set(visual, st);
+      else if (visual) hintByBody.delete(visual);
+    }
+    function bodyBusy(body) {
+      var i;
+      for (i = 0; i < BUSY_FIELDS.length; i++) {
+        if (body[BUSY_FIELDS[i]]) return BUSY_FIELDS[i];
+      }
+      if (fin(body.hp) && body.hp <= 0) return 'down';
+      return null;
+    }
+
+    /* Marker truth: actual position when a body resolves; otherwise
+       an honest area around the taught spot. Intent place is never
+       returned as an exact point. */
+    function markerFor(anyId) {
+      var id = resolve(anyId);
+      if (!id) return null;
+      var rec = record(id) || { id: id, kind: 'resident' };
+      var body = bodyOf(id);
+      var spot = spotOf(id, rec);
+      var st = stateById[id] || null;
+      var base = { personId: id, name: rec.name || rec.label || id,
+        label: rec.label || rec.name || id, kind: rec.kind,
+        placeholder: !!rec.placeholder,
+        status: st ? st.status : 'intended',
+        street: (spot && spot.street) || rec.street || null,
+        areaId: rec.areaId || null };
+      if (body) {
+        base.x = body.x; base.z = body.z; base.exact = true;
+        base.radius = 0;
+        base.distFromSpot = spot
+          ? Math.round(dist(body.x, body.z, spot.x, spot.z)) : null;
+        base.withinBound = rec.kind === 'leader' && spot
+          ? base.distFromSpot <= LEADER_R : null;
+        return base;
+      }
+      if (spot) {
+        base.x = spot.x; base.z = spot.z; base.exact = false;
+        base.radius = rec.kind === 'leader' ? LEADER_R : ARRIVE_U;
+        base.distFromSpot = null; base.withinBound = null;
+        base.areaLabel = 'round ' + (base.street || 'his ends');
+        return base;
+      }
+      return null;
+    }
+    function findability(anyId) {
+      var m = markerFor(anyId);
+      if (!m) return null;
+      var intent = intentOf(m.personId);
+      m.findable = true; /* markerFor only answers with a real point
+                            or an honest area; null otherwise */
+      m.activity = intent ? intent.activity : null;
+      m.affordance = intent ? intent.affordance : null;
+      m.intentPlace = intent && intent.place
+        ? { id: intent.place.id, name: intent.place.name } : null;
+      return m;
+    }
+
+    function tick(opts) {
+      opts = opts || {};
+      if (!enabled) return { ok: false, reason: 'disabled' };
+      stats.ticks++; refresh();
+      var rows = records(), pp = playerPos(), routesLeft = MAX_ROUTES;
+      var summary = { ok: true, named: 0, travelling: 0, dwelling: 0,
+        annotated: 0, deferred: 0 };
+      var seen = 0, i, rec;
+      for (i = 0; i < rows.length && seen < MAX_NAMED; i++) {
+        rec = rows[i];
+        if (!rec || !rec.id || DENIED[slug(rec.id)]) continue;
+        if (!NAMED_KINDS[rec.kind]) continue; /* residents/staff are
+          Wave 5's; officers/player are never schedule-steered here */
+        seen++; summary.named++;
+        try { step(rec, pp, function () {
+          if (routesLeft <= 0) return false;
+          routesLeft--; return true;
+        }, summary); } catch (e) { note(e); }
+      }
+      return summary;
+    }
+
+    function step(rec, pp, takeRoute, summary) {
+      var id = rec.id, st = recState(id);
+      var intent = intentOf(id);
+      var body = bodyOf(id);
+      var spot = spotOf(id, rec);
+      var isLeader = rec.kind === 'leader';
+      var place = intent && intent.place && fin(intent.place.x)
+        ? intent.place : null;
+      var activity = intent ? intent.activity : null;
+
+      /* Destination: leaders clamped to the taught-spot disc (home
+         blocks and missing intent return to the spot — findability
+         is the default, excursion is the exception); non-leaders go
+         to the schedule place itself. */
+      var dest = null, clamped = false;
+      if (isLeader && spot) {
+        if (!place || activity === 'home') dest = { x: spot.x, z: spot.z };
+        else {
+          var c = clampToRadius(place.x, place.z, spot.x, spot.z, LEADER_R);
+          dest = { x: c.x, z: c.z }; clamped = c.clamped;
+        }
+      } else if (place) dest = { x: place.x, z: place.z };
+      st.clamped = clamped;
+      st.activity = activity;
+      st.affordance = intent ? intent.affordance : null;
+
+      if (!body) {
+        st.status = 'annotated-no-body';
+        setHint(st, id, null, null);
+        summary.annotated++; stats.annotated++;
+        return;
+      }
+      var distPlayer = pp ? dist(body.x, body.z, pp.x, pp.z) : null;
+      var distSpot = spot ? dist(body.x, body.z, spot.x, spot.z) : null;
+      st.distFromSpot = distSpot === null ? null : Math.round(distSpot);
+
+      /* Owned / busy / presence / parley: never fight a controller. */
+      var busy = bodyBusy(body);
+      if (!busy && env.busyFor) {
+        try { busy = env.busyFor(id, body, rec) || null; }
+        catch (e) { note(e); }
+      }
+      if (busy) {
+        st.status = 'deferred-' + busy;
+        /* A pinned leader (NR46 Sunny) still dwells: pose hint on,
+           target untouched. Presence hold likewise. */
+        var dwellPose = (busy === 'bounded-nr46' || busy === 'presence')
+          ? (st.affordance || 'watch') : null;
+        setHint(st, id, body, dwellPose);
+        summary.deferred++; stats.deferred++;
+        return;
+      }
+
+      /* Steerable seam check (host knows which bodies have a walker
+         behind tx/tz). Unsteerable named: annotate + dwell hint if
+         already at the place/spot; no invented journey. */
+      var steer = { ok: fin(body.tx) && fin(body.tz), reason: 'no-walker' };
+      if (env.steerableFor) {
+        try { steer = env.steerableFor(id, body, rec) || steer; }
+        catch (e) { note(e); }
+      }
+      if (!steer.ok) {
+        st.status = 'annotated-' + (steer.reason || 'no-walker');
+        var at = dest && dist(body.x, body.z, dest.x, dest.z) <= ARRIVE_U;
+        var atSpot = spot && distSpot !== null && distSpot <= ARRIVE_U;
+        setHint(st, id, body,
+          (at || atSpot) ? (st.affordance || 'watch') : null);
+        summary.annotated++; stats.annotated++;
+        return;
+      }
+      if (!dest) {
+        st.status = 'deferred-no-place';
+        summary.deferred++; stats.deferred++;
+        return;
+      }
+
+      var blockKey = (intent ? intent.day + ':' + intent.block.idx : 'x') +
+        ':' + (place ? place.id : 'spot') + ':' +
+        Math.round(dest.x) + ',' + Math.round(dest.z);
+      if (st.blockKey !== blockKey) {
+        st.blockKey = blockKey; st.overrides = 0;
+        st.issuedX = null; st.issuedZ = null;
+        if (st.claimedPlace && schedules && schedules.releaseClaim) {
+          try { schedules.releaseClaim(id); } catch (e) { note(e); }
+          st.claimedPlace = null;
+        }
+      }
+      st.destX = dest.x; st.destZ = dest.z;
+
+      /* Override detection: another controller re-pinned tx/tz since
+         our last issue. Count, and after 3 in a block defer to it
+         (Chiko's roam keeps his streets) — except leader bound
+         enforcement past OVERBOUND_R, which always re-pins return. */
+      var overbound = isLeader && distSpot !== null && distSpot > OVERBOUND_R;
+      if (st.issuedX !== null && fin(body.tx) &&
+          dist(body.tx, body.tz, st.issuedX, st.issuedZ) > 1) {
+        st.overrides++; stats.overridden++;
+      }
+      if (st.overrides >= 3 && !overbound) {
+        st.status = 'deferred-overridden';
+        setHint(st, id, body, null);
+        summary.deferred++; stats.deferred++;
+        return;
+      }
+
+      /* Distant-light for non-leaders (audit tiers): no route, no
+         target write beyond 1600u. Leaders still get one target per
+         block — updateLeaders walks them regardless, and the bound
+         must hold whether or not the player is watching. */
+      var near = distPlayer === null || distPlayer <= NEAR_U;
+      if (!near && !isLeader) {
+        st.status = 'annotated-distant';
+        setHint(st, id, body, null);
+        summary.annotated++; stats.annotated++;
+        return;
+      }
+
+      /* Lease gate: only drive a body nobody else has leased. */
+      var nowMs = Date.now();
+      if (people && people.lease && nowMs > st.leaseUntil - 30000) {
+        var lease = null;
+        try {
+          lease = people.lease(id, 'wave8-named',
+            { mode: 'schedule', ttlMs: 120000 });
+        } catch (e) { note(e); }
+        if (!(lease && lease.ok)) {
+          st.status = 'deferred-lease';
+          summary.deferred++; stats.deferred++; stats.leaseRefused++;
+          return;
+        }
+        st.leaseUntil = nowMs + 120000; stats.leases++;
+      }
+
+      var distDest = dist(body.x, body.z, dest.x, dest.z);
+      if (distDest <= ARRIVE_U && !overbound) {
+        /* Dwell: claim the affordance slot, pin target to here so
+           the walker rests, hold leader wander re-pick, pose hint. */
+        if (place && st.claimedPlace !== place.id &&
+            schedules && schedules.claim) {
+          try {
+            var cl = schedules.claim(id, place.id, st.affordance);
+            if (cl && cl.ok) { st.claimedPlace = place.id; stats.claims++; }
+          } catch (e) { note(e); }
+        }
+        body.tx = body.x; body.tz = body.z;
+        st.issuedX = body.tx; st.issuedZ = body.tz;
+        if (fin(body.waitT)) body.waitT = Math.max(body.waitT, 2);
+        st.status = activity === 'home' ? 'dwelling-home' : 'dwelling';
+        setHint(st, id, body, st.affordance || 'watch');
+        summary.dwelling++; stats.dwelling++;
+        return;
+      }
+
+      /* Travel: pednav plan + waypoint when near; direct target when
+         far (leader) or pednav absent. Position fields never written. */
+      var target = dest;
+      if (near && pedNav && pedNav.travel && pedNav.advance) {
+        var needPlan = st.plannedKey !== blockKey;
+        if (needPlan && !takeRoute()) {
+          st.status = 'deferred-route-budget';
+          summary.deferred++; stats.deferred++;
+          return; /* next tick; never fall back to a wall-slide */
+        }
+        if (needPlan) {
+          var planned = null;
+          try {
+            planned = pedNav.travel(body, dest, { pace: 22 });
+          } catch (e) { note(e); }
+          stats.routes++;
+          if (planned && !planned.ok) {
+            st.status = 'deferred-' + (planned.reason || 'no-route');
+            stats.routeFails++;
+            summary.deferred++; stats.deferred++;
+            return; /* pednav abandonment block governs retry */
+          }
+          st.plannedKey = blockKey;
+        }
+        try {
+          var adv = pedNav.advance(body, {});
+          if (adv && fin(adv.x) && fin(adv.z) && !adv.done) target = adv;
+        } catch (e) { note(e); }
+      }
+      body.tx = target.x; body.tz = target.z;
+      st.issuedX = body.tx; st.issuedZ = body.tz;
+      if (fin(body.waitT)) {
+        /* Leader waitT expiry randomises the target: hold it (ML70
+           borrowed-leader precedent). Other walkers: waitT is a
+           dwell timer, zero it on issue (Wave 5 precedent). */
+        body.waitT = isLeader ? Math.max(body.waitT, 2) : 0;
+      }
+      st.status = overbound ? 'returning-overbound'
+        : (activity === 'home' ? 'returning-home' : 'travelling');
+      if (overbound || activity === 'home') stats.returns++;
+      stats.travelling++; stats.steered++;
+      summary.travelling++;
+      setHint(st, id, body, null);
+    }
+
+    /* Pose-bus merge, called by the host animateFigure advise wrap
+       AFTER the shipped chain (so the snapshot already holds the
+       derived raw intents). Raises idle only; every other channel is
+       passed through untouched. Returns true if published. */
+    function poseMerge(visual, dt) {
+      if (!enabled || !visual || !hintByBody) return false;
+      var st = hintByBody.get(visual);
+      if (!st || !st.pose) return false;
+      refresh();
+      if (!poseBus || !poseBus.publish) return false;
+      var raw = st.raw;
+      raw.idle = st.poseIdle; raw.locomotion = 0; raw.talk = 0;
+      raw.foot = 0; raw.climb = 0; raw.combat = 0;
+      try {
+        var snap = poseBus.snapshot ? poseBus.snapshot(visual) : null;
+        if (snap && snap.raw) {
+          raw.locomotion = snap.raw.locomotion || 0;
+          raw.talk = snap.raw.talk || 0;
+          raw.foot = snap.raw.foot || 0;
+          raw.climb = snap.raw.climb || 0;
+          raw.combat = snap.raw.combat || 0;
+          if (fin(snap.raw.idle)) {
+            raw.idle = Math.max(raw.idle, snap.raw.idle);
+          }
+        }
+        if (raw.combat > 0.05 || raw.locomotion > 0.2) return false;
+        poseBus.publish(visual, raw, fin(dt) ? dt : 0.016);
+        stats.posePublishes++;
+        return true;
+      } catch (e) { note(e); return false; }
+    }
+
+    function state() {
+      var byStatus = {}, id, leaders = [];
+      for (id in stateById) {
+        var s = stateById[id].status || 'intended';
+        byStatus[s] = (byStatus[s] || 0) + 1;
+      }
+      var rows = records(), i;
+      for (i = 0; i < rows.length; i++) {
+        if (rows[i].kind !== 'leader' || DENIED[slug(rows[i].id)]) continue;
+        var m = markerFor(rows[i].id);
+        if (m) leaders.push({ id: m.personId, exact: m.exact,
+          distFromSpot: m.distFromSpot, withinBound: m.withinBound,
+          status: m.status, placeholder: m.placeholder });
+      }
+      refresh();
+      return { version: VERSION, enabled: enabled, killKey: KILL_KEY,
+        tickMs: TICK_MS, leaderR: LEADER_R, overboundR: OVERBOUND_R,
+        arriveU: ARRIVE_U, nearU: NEAR_U, maxNamed: MAX_NAMED,
+        maxRoutesPerTick: MAX_ROUTES, timer: !!timer,
+        neighbours: { people: !!people, schedules: !!schedules,
+          pedNav: !!pedNav, poseBus: !!poseBus },
+        byStatus: byStatus, leaders: leaders,
+        poseHints: hintByBody ? hintByBody.size : 0,
+        stats: JSON.parse(JSON.stringify(stats)),
+        saveSection: null, mirrorKey: null };
+    }
+
+    function selfTest() {
+      var checks = [], fails = 0;
+      function check(name, ok) {
+        checks.push({ name: name, ok: !!ok }); if (!ok) fails++;
+      }
+      var c = clampToRadius(1000, 0, 0, 0, LEADER_R);
+      check('leader dest clamped to radius',
+        c.clamped && Math.round(dist(c.x, c.z, 0, 0)) === LEADER_R);
+      check('inside dest untouched',
+        !clampToRadius(10, 10, 0, 0, LEADER_R).clamped);
+      check('panda/zara/salina/tinder denied',
+        resolve('panda') === null && resolve('zara') === null &&
+        resolve('salina') === null && resolve('tinder') === null &&
+        markerFor('panda') === null);
+      check('pose idle weights bounded',
+        poseIdle('watch') > 0 && poseIdle('watch') <= 1 &&
+        poseIdle('nonsense') > 0 && poseIdle('nonsense') <= 1);
+      check('registry readable or honestly empty',
+        Array.isArray(records()));
+      return { ok: fails === 0, checks: checks, state: state() };
+    }
+
+    var api = {
+      version: VERSION, enabled: enabled, killKey: KILL_KEY,
+      tick: tick, state: state, selfTest: selfTest,
+      markerFor: markerFor, findability: findability,
+      poseMerge: poseMerge,
+      clampToRadius: clampToRadius,
+      off: function () {
+        enabled = false;
+        if (timer) { clearInterval(timer); timer = null; }
+        if (hintByBody) hintByBody.clear();
+        refresh();
+        var id;
+        for (id in stateById) {
+          var st = stateById[id];
+          st.pose = null; st.leaseUntil = 0;
+          try {
+            if (people && people.release) {
+              people.release(id, 'wave8-named');
+            }
+            if (st.claimedPlace && schedules && schedules.releaseClaim) {
+              schedules.releaseClaim(id);
+            }
+          } catch (e) { note(e); }
+          st.claimedPlace = null;
+        }
+        return { ok: true, enabled: false };
+      },
+      _start: function () {
+        if (!enabled || timer || typeof setInterval === 'undefined') {
+          return false;
+        }
+        timer = setInterval(function () {
+          try { tick(); } catch (e) { note(e); }
+        }, TICK_MS);
+        if (timer && timer.unref) timer.unref();
+        return true;
+      }
+    };
+    if (!enabled) { /* exact-off: same names, no timer/wrap/writes */
+      var no = function () { return { ok: false, reason: 'disabled' }; };
+      api.tick = no;
+      api.markerFor = function () { return null; };
+      api.findability = function () { return null; };
+      api.poseMerge = function () { return false; };
+      api.selfTest = function () {
+        return { ok: true, disabled: true, checks: [] };
+      };
+      api._start = function () { return false; };
+      api.off = function () { return { ok: true, enabled: false }; };
+    }
+    return api;
+  }
+
+  /* ---- host wiring (browser splice; inert in node) ------------------ */
+  var killOff = false;
+  try {
+    killOff = typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killOff = false; }
+  var root = (typeof window !== 'undefined') ? window : null;
+  if (root) {
+    try {
+      var api = create({
+        enabled: !killOff,
+        people: function () { return root.__NRPeople || null; },
+        schedules: function () { return root.__NRSchedules || null; },
+        pedNav: function () { return root.__NRPedNav || null; },
+        poseBus: function () { return root.__NRPoseBus || null; },
+        player: function () {
+          return (typeof player !== 'undefined' && player) ? player : null;
+        },
+        bodyFor: function (id) {
+          var pools = [['leaders',
+              typeof leaders !== 'undefined' ? leaders : null],
+            ['crew', typeof crew !== 'undefined' ? crew : null],
+            ['aunties', typeof aunties !== 'undefined' ? aunties : null]];
+          var peopleApi = root.__NRPeople, i, idx;
+          if (peopleApi && peopleApi.indexFor) {
+            for (i = 0; i < pools.length; i++) {
+              idx = peopleApi.indexFor(id, pools[i][0]);
+              if (idx >= 0 && Array.isArray(pools[i][1]) &&
+                  pools[i][1][idx] && fin(pools[i][1][idx].x)) {
+                return pools[i][1][idx];
+              }
+            }
+          }
+          /* Leader fallback by shipped id (chico spelling in code). */
+          if (typeof leaders !== 'undefined' && Array.isArray(leaders)) {
+            var s = slug(id);
+            for (i = 0; i < leaders.length; i++) {
+              var lid = leaders[i].def && leaders[i].def.id;
+              if (lid === s || (lid === 'chico' && s === 'chiko')) {
+                return leaders[i];
+              }
+            }
+          }
+          /* CT59 named figures: closure-private records, but the
+             owner publishes live positions via __CT59.state().figs.
+             A read-only position shell (no tx/tz) gives marker truth
+             without pretending we can steer the body. */
+          try {
+            if (root.__CT59 && root.__CT59.state) {
+              var fp = root.__CT59.state().figs;
+              var key = slug(id);
+              if (fp && fp[key] && fin(fp[key][0]) && fin(fp[key][1])) {
+                return { x: fp[key][0], z: fp[key][1], ct59Shell: true };
+              }
+            }
+          } catch (e) {}
+          return null;
+        },
+        figFor: function (id, body) {
+          return (body && (body.fig || body.mesh)) || null;
+        },
+        spotFor: function (id, rec) {
+          var s = slug(id), i;
+          if (typeof leaders !== 'undefined' && Array.isArray(leaders)) {
+            for (i = 0; i < leaders.length; i++) {
+              var d = leaders[i].def;
+              if (d && (d.id === s || (d.id === 'chico' && s === 'chiko'))) {
+                return { x: d.x, z: d.z, street: d.street };
+              }
+            }
+          }
+          if (typeof MATES !== 'undefined' && Array.isArray(MATES)) {
+            for (i = 0; i < MATES.length; i++) {
+              if (MATES[i].id === s && MATES[i].home) {
+                return { x: MATES[i].home.x, z: MATES[i].home.z,
+                  street: null };
+              }
+            }
+          }
+          return null;
+        },
+        busyFor: function (id, body, rec) {
+          var s = slug(id);
+          /* Parley gate: the current interact target never moves. */
+          try {
+            if (typeof interactNPC !== 'undefined' && interactNPC) {
+              if (interactNPC.leaderRef === body ||
+                  interactNPC.ref === body ||
+                  interactNPC.crewRef === body) return 'parley';
+            }
+          } catch (e) {}
+          if (rec.kind === 'leader') {
+            if (body.state && body.state !== 'active') {
+              return 'leader-' + body.state;
+            }
+            if (body.inCar) return 'leader-in-car';
+            try {
+              if (root.__ML70 && root.__ML70.isBorrowed &&
+                  root.__ML70.isBorrowed(body.def.id)) return 'mandem-borrowed';
+            } catch (e) {}
+            /* Sunny is pinned to his home spot by NR46 idle: bounded
+               already, target writes would fight it every frame. */
+            if (s === 'sunny') {
+              try {
+                if (root.__NR46 && root.__NR46.state &&
+                    root.__NR46.state().ready) return 'bounded-nr46';
+              } catch (e) {}
+            }
+            /* Presence: shipped walker stops and faces the player
+               inside 70u; issuing targets into that is churn. */
+            try {
+              if (typeof player !== 'undefined' && player &&
+                  dist(body.x, body.z, player.x, player.z) < 70) {
+                return 'presence';
+              }
+            } catch (e) {}
+          }
+          if (rec.kind === 'mate' && (body.withYou || body.pickup)) {
+            return 'mate-owned';
+          }
+          return null;
+        },
+        steerableFor: function (id, body, rec) {
+          if (rec.kind === 'leader') return { ok: true };
+          if (rec.kind === 'aunty') {
+            return { ok: false, reason: 'witness-static' };
+          }
+          if (rec.kind === 'mate') {
+            return { ok: false, reason: 'mate-owned' };
+          }
+          if (rec.kind === 'crew') {
+            return { ok: false, reason: 'closure-private' };
+          }
+          if (rec.kind === 'rival') {
+            return { ok: false, reason: 'patrol-owned' };
+          }
+          return { ok: fin(body.tx) && fin(body.tz),
+            reason: 'no-walker' };
+        }
+      });
+      root.__NRNamedMove = api;
+      if (!killOff) {
+        api._start();
+        /* Dwell pose advise wrap: outermost animateFigure wrap,
+           original return/args preserved; O(1) Map lookup per call,
+           publish only for dwelling named bodies. */
+        if (typeof animateFigure === 'function') {
+          var origAnimate = animateFigure;
+          var wrappedAnimate = function (visual, dt) {
+            var out = origAnimate.apply(this, arguments);
+            try { api.poseMerge(visual, dt); } catch (e) {}
+            return out;
+          };
+          animateFigure = wrappedAnimate;
+          var origOff = api.off;
+          api.off = function () {
+            if (typeof animateFigure !== 'undefined' &&
+                animateFigure === wrappedAnimate) {
+              animateFigure = origAnimate;
+            }
+            return origOff();
+          };
+        }
+      }
+    } catch (err) {
+      try {
+        root.__NRNamedMove = { version: VERSION, enabled: false,
+          state: function () {
+            return { enabled: false,
+              error: String((err && err.message) || err) };
+          },
+          selfTest: function () { return { ok: false, checks: [] }; } };
+      } catch (x) {}
+    }
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { create: create, version: VERSION,
+      killKey: KILL_KEY, clampToRadius: clampToRadius,
+      poseIdle: poseIdle, leaderR: LEADER_R };
+  }
+})();
+
+/* Northern Reign TEST-BUILD Wave 8 Lane B — gossip callers + social
+   display truth (__NRWave8Gossip). Splice inside the main closure
+   immediately before the gameReady line, AFTER Wave 3 social
+   (__NRSocial), Wave 5 gossip (__NRGossip) and R76 relationships.
+   Caller layer only: no new rumour store, no new axes, no geometry,
+   no textures, no per-frame work. It calls the doors Waves 3/5 built
+   (meet / overhear / lineFor / memoryFor / parleyOffer) that nothing
+   in the shipped file calls yet, and it makes the phone's displayed
+   Trust/Familiarity equal the Wave 3 latent-derived axes instead of
+   R76's separate NM39-mass derivation.
+   Kill switch: localStorage 'dale.wave8GossipEnabled.v1' === '0'
+   (default ON) = exact-off inert stub: no interval, no wraps, no
+   observer, no subscription, no storage writes.
+   Parley NEVER auto-pops: ambient speech is a feed 'say' bubble;
+   parley text only follows the player's own interact tap. */
+(function () {
+  'use strict';
+  var nrW8KillKey = 'dale.wave8GossipEnabled.v1';
+  var nrW8StoreKey = 'dale.wave8Gossip.v1';
+  var nrW8Version = 'wave8-gossip-1';
+  var nrW8Caps = { tickMs: 900, speakRadius: 55, meetRadius: 70,
+    globalSpeakGapSec: 28, perPersonPerDay: 1, speakPerDay: 6,
+    meetGapSec: 45, meetPerDay: 8, feedPerDay: 2, feedMinSev: 3,
+    storeBytes: 4096, spokenKeys: 96, seenFeed: 64, nearbyScan: 8 };
+  /* topic phrase + valence, mirroring Wave 5's table (read-only copy
+     for wording; Wave 5 stays the owner of rumour truth). */
+  var nrW8Topic = { violence: ['someone got put down', -1],
+    crime: ['summat dodgy went off', -1],
+    money: ['money changed hands', 0],
+    kindness: ['you sorted someone out', 1],
+    truce: ['words were had about peace', 1],
+    street: ['summat happened on the street', 0],
+    other: ['summat went down', 0] };
+  var nrW8TypeValence = { 'fee-sorted': 1, 'fee-let-down': -1,
+    'truce-broken': -1, 'parley-refused': -1, 'help': 1,
+    'apology': 1, 'bigup': 1, 'steal': -1, 'assault': -1,
+    'leader-put-down': -1, 'threat': -1, 'complaint': -1 };
+
+  function nrW8Num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
+  function nrW8Str(v, n) {
+    return (typeof v === 'string' ? v : '').slice(0, n || 80);
+  }
+  function nrW8Denied(id) {
+    return typeof id !== 'string' || !id ||
+      /(^|[:_-])panda($|[:_-])/i.test(id);
+  }
+  function nrW8Slug(s) {
+    return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'street';
+  }
+  /* R76 npcId -> Wave 3 social id. Aunty index resolves through the
+     host (aunties array order is the shared order both layers use). */
+  function nrW8SocialId(r76Id, auntyIdOf) {
+    if (typeof r76Id !== 'string' || nrW8Denied(r76Id)) return null;
+    if (r76Id.indexOf('leader_') === 0) return 'leader:' + r76Id.slice(7);
+    if (r76Id.indexOf('mate_') === 0) return 'mate:' + r76Id.slice(5);
+    var m = /^aunty(\d+)$/.exec(r76Id);
+    if (m && typeof auntyIdOf === 'function') {
+      try { return auntyIdOf(Number(m[1])) || null; } catch (e) { return null; }
+    }
+    if (/^(leader|mate|aunty|crew):/.test(r76Id)) return r76Id;
+    return null;
+  }
+  function nrW8Register(axes) {
+    if (!axes) return 'neutral';
+    if (nrW8Num(axes.hostility, 0) >= 65) return 'cold';
+    if (nrW8Num(axes.fear, 0) >= 55) return 'wary';
+    if (nrW8Num(axes.trust, 0) >= 60 &&
+        nrW8Num(axes.familiarity, 0) >= 12) return 'warm';
+    if (nrW8Num(axes.familiarity, 0) < 12) return 'stranger';
+    return 'neutral';
+  }
+  /* One backed line from one memory row. Claims only what the row
+     backs: topic phrase, area, day, teller. Weak strength hedges.
+     Northern glossary only; no innit/bruv/fam anywhere below. */
+  function nrW8Compose(mem, axes, viaName, today) {
+    if (!mem || mem.truth === false) return null;
+    var row = nrW8Topic[mem.topic] || nrW8Topic.other;
+    var valence = nrW8TypeValence[mem.type] !== undefined
+      ? nrW8TypeValence[mem.type] : row[1];
+    var where = mem.area ? ' round ' + mem.area : '';
+    var when = mem.day === today ? 'today'
+      : (today - mem.day === 1 ? 'yesterday' : 'day ' + mem.day);
+    var via = viaName ? ' ' + viaName + ' was saying.' : '';
+    var reg = nrW8Register(axes);
+    var weak = nrW8Num(mem.strength, 0) < 0.45;
+    var core = row[0] + where + ', ' + when;
+    if (weak) {
+      if (reg === 'cold') return 'Heard summat — ' + core +
+        '? Best not be mithering folk round here.' + via;
+      if (valence > 0) return 'Heard summat proper — ' + core +
+        '? Sound if it is true.' + via;
+      return 'Heard summat — ' + core + '?' + via;
+    }
+    if (reg === 'cold') return 'Word is ' + core +
+      '. Do not mither us, our kid.' + via;
+    if (reg === 'wary') return 'Word is ' + core +
+      '. Nowt to do with me, that.' + via;
+    if (valence > 0) return 'Word is ' + core +
+      '. Proper sound, that. Ta for sorting it.' + via;
+    if (valence < 0) return 'Word is ' + core +
+      '. Folk are skint enough without that carry-on.' + via;
+    if (reg === 'warm') return 'Word is ' + core +
+      '. You alright, our kid?' + via;
+    if (reg === 'stranger') return 'Word is ' + core +
+      '. New face round the gaff, are you?' + via;
+    return 'Word is ' + core + '. Buzzing round here, it is.' + via;
+  }
+
+  function nrW8Create(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var spoken = {};       /* personId -> day last spoken (bounded) */
+    var spokenRumour = {}; /* personId|rumourId -> day (bounded) */
+    var seenFeed = [];
+    var feedDay = 0, feedCount = 0, speakDay = 0, speakCount = 0;
+    var meetDay = 0, meetCount = 0;
+    var lastSpeakAt = -1e9, lastMeetAt = -1e9, rotate = 0;
+    var stats = { ticks: 0, spoken: 0, meets: 0, overhears: 0,
+      greetings: 0, parleyBriefs: 0, feedLines: 0, refusedLie: 0,
+      refusedUnwitnessed: 0, displayPatched: 0, capped: 0 };
+
+    function day() {
+      try { return Math.max(1, Math.floor(host.day ? host.day() : 1)); }
+      catch (e) { return 1; }
+    }
+    function now() {
+      try { return nrW8Num(host.now ? host.now() : 0, 0); }
+      catch (e) { return 0; }
+    }
+    function social() {
+      try { return host.social ? host.social() : null; }
+      catch (e) { return null; }
+    }
+    function gossip() {
+      try { return host.gossip ? host.gossip() : null; }
+      catch (e) { return null; }
+    }
+    function rollCounters() {
+      var d = day();
+      if (feedDay !== d) { feedDay = d; feedCount = 0; }
+      if (speakDay !== d) { speakDay = d; speakCount = 0; }
+      if (meetDay !== d) { meetDay = d; meetCount = 0; }
+      return d;
+    }
+    function prune(map, cap, today) {
+      var keys = Object.keys(map);
+      keys.forEach(function (k) {
+        if (today - nrW8Num(map[k], 0) > 3) delete map[k];
+      });
+      keys = Object.keys(map);
+      while (keys.length > cap) delete map[keys.shift()];
+    }
+    function persist() {
+      if (!enabled || !host.storage) return;
+      try {
+        var payload = JSON.stringify({ v: 1, day: day(),
+          spoken: spoken, spokenRumour: spokenRumour,
+          seenFeed: seenFeed.slice(-nrW8Caps.seenFeed),
+          feedDay: feedDay, feedCount: feedCount });
+        if (payload.length > nrW8Caps.storeBytes) {
+          spokenRumour = {};
+          payload = JSON.stringify({ v: 1, day: day(), spoken: spoken,
+            spokenRumour: {}, seenFeed: [], feedDay: feedDay,
+            feedCount: feedCount });
+        }
+        if (payload.length <= nrW8Caps.storeBytes) {
+          host.storage.setItem(nrW8StoreKey, payload);
+        }
+      } catch (e) {}
+    }
+    function load() {
+      if (!host.storage) return;
+      try {
+        var raw = host.storage.getItem(nrW8StoreKey);
+        if (!raw || raw.length > nrW8Caps.storeBytes * 2) return;
+        var p = JSON.parse(raw);
+        if (!p || p.v !== 1) return;
+        var today = day();
+        [ ['spoken', spoken], ['spokenRumour', spokenRumour] ]
+          .forEach(function (pair) {
+            var src = p[pair[0]];
+            if (!src || typeof src !== 'object') return;
+            Object.keys(src).slice(0, nrW8Caps.spokenKeys)
+              .forEach(function (k) {
+                var d = Math.floor(nrW8Num(src[k], 0));
+                if (k.length <= 80 && !nrW8Denied(k) && d >= 1 &&
+                    today - d <= 3) pair[1][k] = d;
+              });
+          });
+        if (Array.isArray(p.seenFeed)) {
+          seenFeed = p.seenFeed.filter(function (id) {
+            return typeof id === 'string' && id.length <= 80;
+          }).slice(-nrW8Caps.seenFeed);
+        }
+        feedDay = Math.floor(nrW8Num(p.feedDay, 0));
+        feedCount = Math.max(0, Math.min(nrW8Caps.feedPerDay,
+          Math.floor(nrW8Num(p.feedCount, 0))));
+      } catch (e) {}
+    }
+
+    /* Display truth: the axes object is Wave 3's own derivation from
+       its latents, returned verbatim — never recomputed here, never
+       blended with R76. Absent social = null, never invented. */
+    function displayAxes(personId) {
+      var s = social();
+      if (!s || typeof s.axes !== 'function' || nrW8Denied(personId)) {
+        return null;
+      }
+      try {
+        var axes = s.axes(personId);
+        if (!axes) return null;
+        return { personId: personId, axes: axes,
+          descriptor: typeof s.descriptor === 'function'
+            ? s.descriptor(personId) : null,
+          source: 'wave3-social-latents' };
+      } catch (e) { return null; }
+    }
+    function auditDisplay() {
+      var out = { checked: 0, diverged: [], source: 'wave3-social-latents' };
+      var r76 = null;
+      try { r76 = host.r76 ? host.r76() : null; } catch (e) {}
+      if (!r76 || typeof r76.known !== 'function') return out;
+      var rows = [];
+      try { rows = r76.known() || []; } catch (e) { rows = []; }
+      rows.slice(0, 24).forEach(function (row) {
+        if (!row || !row.view) return;
+        var sid = nrW8SocialId(row.npcId, host.auntyIdOf);
+        var truth = sid ? displayAxes(sid) : null;
+        if (!truth) return;
+        out.checked++;
+        if (truth.axes.trust !== row.view.trust ||
+            truth.axes.familiarity !== row.view.familiarity) {
+          out.diverged.push({ npcId: row.npcId, personId: sid,
+            displayed: { trust: row.view.trust,
+              familiarity: row.view.familiarity },
+            truth: { trust: truth.axes.trust,
+              familiarity: truth.axes.familiarity } });
+        }
+      });
+      return out;
+    }
+
+    function nameOf(personId) {
+      var s = social();
+      if (s && typeof s.people === 'function') {
+        try {
+          var rows = s.people() || [];
+          for (var i = 0; i < rows.length; i++) {
+            if (rows[i] && rows[i].id === personId) return rows[i].name;
+          }
+        } catch (e) {}
+      }
+      return null;
+    }
+    function bestMemory(personId) {
+      var g = gossip();
+      if (!g || typeof g.memoryFor !== 'function') return null;
+      try {
+        var mine = g.memoryFor(personId) || [];
+        for (var i = 0; i < mine.length; i++) {
+          if (mine[i] && mine[i].truth !== false) return mine[i];
+        }
+      } catch (e) {}
+      return null;
+    }
+    function lineForPerson(personId) {
+      var mem = bestMemory(personId);
+      if (!mem) return null;
+      var truth = displayAxes(personId);
+      var viaName = (mem.via && mem.via !== personId)
+        ? nameOf(mem.via) : null;
+      var line = nrW8Compose(mem, truth ? truth.axes : null,
+        viaName, day());
+      return line ? { line: line, rumourId: mem.rumourId,
+        strength: mem.strength, register: nrW8Register(
+          truth ? truth.axes : null) } : null;
+    }
+    function canSpeakPerson(personId, today) {
+      if (speakCount >= nrW8Caps.speakPerDay) return false;
+      if (spoken[personId] === today &&
+          nrW8Caps.perPersonPerDay <= 1) return false;
+      return true;
+    }
+    function markSpoken(personId, rumourId, today) {
+      spoken[personId] = today;
+      if (rumourId) spokenRumour[personId + '|' + rumourId] = today;
+      prune(spoken, nrW8Caps.spokenKeys, today);
+      prune(spokenRumour, nrW8Caps.spokenKeys, today);
+      speakCount++;
+      lastSpeakAt = now();
+      persist();
+    }
+
+    /* Greeting on the player's own talk tap. Bounded exactly like
+       ambient speech; returns the line or null. Never opens UI. */
+    function greetOnTalk(personId) {
+      if (!enabled || nrW8Denied(personId)) return null;
+      var today = rollCounters();
+      if (!canSpeakPerson(personId, today)) { stats.capped++; return null; }
+      var got = lineForPerson(personId);
+      if (!got) return null;
+      if (spokenRumour[personId + '|' + got.rumourId] === today) {
+        return null;
+      }
+      markSpoken(personId, got.rumourId, today);
+      stats.greetings++;
+      return got;
+    }
+
+    /* Parley brief: gossip-aware greeting + the offer's own terms,
+       annotated. Reads parleyOffer only — attempting stays with the
+       shipped tap path. promptOnly is always true. */
+    function parleyBrief(personId) {
+      if (!enabled || nrW8Denied(personId)) return null;
+      var s = social();
+      if (!s || typeof s.parleyOffer !== 'function') return null;
+      var offer = null;
+      try { offer = s.parleyOffer(personId); } catch (e) { return null; }
+      if (!offer || !offer.personId) return null;
+      var truth = displayAxes(personId);
+      var axes = truth ? truth.axes : offer.axes;
+      var got = lineForPerson(personId);
+      var greeting;
+      if (offer.reason === 'truce-active') {
+        greeting = 'We already talked, our kid. Truce stands, proper.';
+      } else if (offer.reason === 'cooldown') {
+        greeting = 'Words are done today. Do not mither me.';
+      } else if (got) {
+        greeting = got.line;
+      } else if (nrW8Register(axes) === 'warm') {
+        greeting = 'Sound, our kid. Say your piece.';
+      } else if (nrW8Register(axes) === 'cold') {
+        greeting = 'Talk quick. Nowt long.';
+      } else {
+        greeting = 'Go on then. I am listening.';
+      }
+      stats.parleyBriefs++;
+      return { personId: personId, promptOnly: true, greeting: greeting,
+        gossip: got ? { rumourId: got.rumourId,
+          strength: got.strength } : null,
+        axes: axes, descriptor: truth ? truth.descriptor : null,
+        ok: !!offer.ok, reason: offer.reason || null,
+        baseOdds: offer.baseOdds,
+        terms: (offer.terms || []).slice(0, 4).map(function (t) {
+          return { id: t.id, label: t.label, days: t.days,
+            tension: t.tension, cost: t.cost || 0,
+            available: !!t.available, odds: t.odds };
+        }) };
+    }
+
+    /* Incident consequence surfacing: one bounded feed line, only
+       for witnessed, true, serious incidents. Unwitnessed and lying
+       incidents are refused and counted — they never surface. */
+    function onIncident(env) {
+      if (!enabled || !env || typeof env !== 'object') return null;
+      if (env.truth === false) { stats.refusedLie++; return null; }
+      var witnesses = Array.isArray(env.witnesses) ? env.witnesses : [];
+      var hasSource = witnesses.some(function (w) {
+        return !nrW8Denied(w);
+      }) || !nrW8Denied(env.target);
+      if (!hasSource) { stats.refusedUnwitnessed++; return null; }
+      var sev = nrW8Num(env.severity, 0);
+      if (sev < nrW8Caps.feedMinSev) return null;
+      var id = nrW8Str(env.id, 80);
+      if (!id || seenFeed.indexOf(id) >= 0) return null;
+      var today = rollCounters();
+      if (feedCount >= nrW8Caps.feedPerDay) { stats.capped++; return null; }
+      seenFeed.push(id);
+      while (seenFeed.length > nrW8Caps.seenFeed) seenFeed.shift();
+      feedCount++;
+      var s = social();
+      var cons = null;
+      if (s && typeof s.consequences === 'function' && env.area) {
+        try { cons = s.consequences(env.area); } catch (e) {}
+      }
+      var where = env.area ? ' round ' + env.area : '';
+      var tail = '';
+      if (cons && cons.dialogueRegister === 'hostile') {
+        tail = ' Folk there are proper cold with you now.';
+      } else if (cons && cons.dialogueRegister === 'cautious') {
+        tail = ' Folk there are watching you, wary like.';
+      } else if (cons && cons.dialogueRegister === 'friendly') {
+        tail = ' Folk there still reckon you are sound.';
+      }
+      var line = 'Word travels' + where + ' — ' +
+        ((nrW8Topic[{ 'assault': 'violence',
+          'leader-put-down': 'violence', 'steal': 'crime',
+          'truce-broken': 'truce', 'crash': 'street' }[env.type]] ||
+          nrW8Topic.other)[0]) + '.' + tail;
+      stats.feedLines++;
+      persist();
+      if (host.feed) { try { host.feed(line); } catch (e) {} }
+      return { line: line, incidentId: id };
+    }
+
+    /* Ambient caller tick (host interval, never per-frame). One
+       action per tick at most: a meet between two nearby named
+       people, else one spoken gossip line + overhear propagation. */
+    function tick() {
+      if (!enabled) return null;
+      stats.ticks++;
+      var today = rollCounters();
+      var g = gossip();
+      if (!g) return null;
+      if (host.canSpeak && !host.canSpeak()) return null;
+      var near = [];
+      try { near = (host.nearby ? host.nearby() : []) || []; }
+      catch (e) { near = []; }
+      near = near.filter(function (r) {
+        return r && !nrW8Denied(r.id) &&
+          nrW8Num(r.dist, 1e9) <= nrW8Caps.meetRadius;
+      }).slice(0, nrW8Caps.nearbyScan);
+      if (!near.length) return null;
+      var t = now();
+      /* Meet door: two named people near the player swap word. */
+      if (near.length >= 2 && meetCount < nrW8Caps.meetPerDay &&
+          t - lastMeetAt >= nrW8Caps.meetGapSec &&
+          typeof g.meet === 'function') {
+        var a = near[rotate % near.length];
+        var b = near[(rotate + 1) % near.length];
+        rotate++;
+        if (a.id !== b.id) {
+          var moved = [];
+          try { moved = g.meet(a.id, b.id) || []; } catch (e) {}
+          lastMeetAt = t;
+          if (moved.length) {
+            meetCount++;
+            stats.meets++;
+            return { action: 'meet', a: a.id, b: b.id,
+              moved: moved.length };
+          }
+        }
+      }
+      /* Speak door: nearest holder with fresh word says it. */
+      if (t - lastSpeakAt < nrW8Caps.globalSpeakGapSec) return null;
+      for (var i = 0; i < near.length; i++) {
+        var row = near[i];
+        if (nrW8Num(row.dist, 1e9) > nrW8Caps.speakRadius) continue;
+        if (!canSpeakPerson(row.id, today)) continue;
+        var got = lineForPerson(row.id);
+        if (!got) continue;
+        if (spokenRumour[row.id + '|' + got.rumourId] === today) continue;
+        markSpoken(row.id, got.rumourId, today);
+        stats.spoken++;
+        if (host.speak) {
+          try { host.speak(row.id, got.line); } catch (e) {}
+        }
+        var heard = [];
+        if (typeof g.overhear === 'function' &&
+            isFinite(Number(row.x)) && isFinite(Number(row.z))) {
+          try {
+            heard = g.overhear(row.id, Number(row.x), Number(row.z),
+              nrW8Caps.meetRadius) || [];
+          } catch (e) {}
+          if (heard.length) stats.overhears++;
+        }
+        return { action: 'speak', personId: row.id, line: got.line,
+          rumourId: got.rumourId, overheard: heard.length };
+      }
+      return null;
+    }
+
+    function state() {
+      return { version: nrW8Version, enabled: enabled, day: day(),
+        caps: nrW8Caps, stats: stats,
+        spokenToday: speakCount, meetsToday: meetCount,
+        feedToday: feedCount, lyingRumours: false,
+        displaySource: 'wave3-social-latents' };
+    }
+    function selfTest() {
+      var checks = [];
+      function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+      var clock = { day: 5, t: 1000 };
+      var mem = { 'leader:chico': [{ rumourId: 'r1', type: 'assault',
+        topic: 'violence', area: 'deeplish', day: 5, truth: true,
+        via: 'aunty:tweedale-770', strength: 0.8 }],
+        'mate:daz': [] };
+      var axes = { familiarity: 40, trust: 70, fear: 10,
+        hostility: 20, respect: 60, friendship: 50, rivalry: 10 };
+      var feeds = [], said = [], meets = [], overhears = [];
+      var stub = nrW8Create({ enabled: true,
+        day: function () { return clock.day; },
+        now: function () { return clock.t; },
+        social: function () { return {
+          axes: function () { return axes; },
+          descriptor: function () { return 'Sound associate'; },
+          people: function () { return [
+            { id: 'aunty:tweedale-770', name: 'Aunty' },
+            { id: 'leader:chico', name: 'CHIKO' }]; },
+          parleyOffer: function (id) { return { ok: true, reason: null,
+            personId: id, axes: axes, baseOdds: 0.5, promptOnly: true,
+            terms: [{ id: 'ceasefire', label: 'Ceasefire', days: 3,
+              tension: -18, cost: 0, available: true, odds: 0.6 }] }; },
+          consequences: function () {
+            return { dialogueRegister: 'cautious' }; } }; },
+        gossip: function () { return {
+          memoryFor: function (id) { return mem[id] || []; },
+          meet: function (a, b) { if (meets.length) return []; meets.push([a, b]);
+            mem['mate:daz'] = [{ rumourId: 'r1', type: 'assault',
+              topic: 'violence', area: 'deeplish', day: 5, truth: true,
+              via: a, strength: 0.57 }];
+            return [{ to: b }]; },
+          overhear: function (from) { overhears.push(from);
+            return [{ to: 'mate:daz' }]; } }; },
+        r76: function () { return { known: function () { return [
+          { npcId: 'leader_chico', view: { trust: 12,
+            familiarity: 8 } }]; } }; },
+        feed: function (text) { feeds.push(text); },
+        speak: function (id, line) { said.push([id, line]); },
+        canSpeak: function () { return true; },
+        nearby: function () { return [
+          { id: 'leader:chico', x: 0, z: 0, dist: 20 },
+          { id: 'mate:daz', x: 5, z: 0, dist: 24 }]; } });
+      var truth = stub.displayAxes('leader:chico');
+      check('display axes verbatim from latents',
+        truth && truth.axes === axes && truth.axes.trust === 70);
+      var audit = stub.auditDisplay();
+      check('audit flags R76 divergence',
+        audit.checked === 1 && audit.diverged.length === 1 &&
+        audit.diverged[0].truth.trust === 70);
+      var brief = stub.parleyBrief('leader:chico');
+      check('parley brief prompt-only + gossip greeting',
+        brief && brief.promptOnly === true && brief.gossip &&
+        brief.terms.length === 1 && /put down/.test(brief.greeting));
+      check('lying incident refused',
+        stub.onIncident({ id: 'lie1', type: 'assault', severity: 5,
+          truth: false, witnesses: ['mate:daz'] }) === null &&
+        feeds.length === 0);
+      check('unwitnessed incident refused',
+        stub.onIncident({ id: 'u1', type: 'assault', severity: 5,
+          witnesses: [], target: null }) === null && feeds.length === 0);
+      var fed = stub.onIncident({ id: 'i1', type: 'assault',
+        severity: 4, area: 'deeplish', witnesses: ['mate:daz'] });
+      check('witnessed serious incident surfaces once',
+        !!fed && feeds.length === 1 &&
+        stub.onIncident({ id: 'i1', type: 'assault', severity: 4,
+          area: 'deeplish', witnesses: ['mate:daz'] }) === null);
+      var act = stub.tick();
+      check('tick meets nearby named pair first',
+        act && act.action === 'meet' && meets.length === 1);
+      clock.t += 100;
+      act = stub.tick();
+      check('tick speaks backed line + overhear door',
+        act && act.action === 'speak' && said.length === 1 &&
+        overhears.length === 1 && /Aunty was saying/.test(act.line));
+      clock.t += 100;
+      check('per-person daily cap holds',
+        stub.greetOnTalk('leader:chico') === null);
+      var banned = /\b(innit|bruv|fam)\b/i;
+      check('no banned slang in spoken/feed lines',
+        !banned.test(said[0][1]) && !banned.test(feeds[0]) &&
+        !banned.test(brief.greeting));
+      check('denied identity never speaks',
+        stub.greetOnTalk('person:panda') === null &&
+        stub.displayAxes('person:panda') === null);
+      var okAll = checks.every(function (c) { return c.ok; });
+      return { ok: okAll, checks: checks };
+    }
+
+    load();
+    rollCounters();
+    return { version: nrW8Version, caps: nrW8Caps,
+      enabled: function () { return enabled; },
+      setEnabled: function (on) { enabled = !!on; return enabled; },
+      tick: tick, greetOnTalk: greetOnTalk, parleyBrief: parleyBrief,
+      onIncident: onIncident, displayAxes: displayAxes,
+      auditDisplay: auditDisplay, lineForPerson: lineForPerson,
+      persistNow: persist, state: state, selfTest: selfTest,
+      _stats: stats };
+  }
+
+  var nrW8Core = { caps: nrW8Caps, create: nrW8Create,
+    compose: nrW8Compose, register: nrW8Register,
+    socialId: nrW8SocialId, killKey: nrW8KillKey,
+    storeKey: nrW8StoreKey };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { core: nrW8Core };
+  }
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+  if (window.__NRWave8Gossip) return;
+  var nrW8Killed = false;
+  try { nrW8Killed = localStorage.getItem(nrW8KillKey) === '0'; }
+  catch (e) {}
+  if (nrW8Killed) {
+    window.__NRWave8Gossip = { version: nrW8Version,
+      enabled: function () { return false; },
+      state: function () {
+        return { version: nrW8Version, killed: true, enabled: false };
+      },
+      selfTest: function () {
+        return nrW8Create({ enabled: true }).selfTest();
+      } };
+    return;
+  }
+
+  function nrW8AuntyIdOf(i) {
+    try {
+      if (typeof aunties !== 'undefined' && aunties[i]) {
+        return 'aunty:' + nrW8Slug(aunties[i].street) + '-' +
+          Math.round(aunties[i].x || 0);
+      }
+    } catch (e) {}
+    return null;
+  }
+  function nrW8TargetId(n) {
+    if (!n) return null;
+    try {
+      if (n.type === 'leader' && n.leaderRef && n.leaderRef.def) {
+        return 'leader:' + n.leaderRef.def.id;
+      }
+      if (n.type === 'mate' && n.crewRef && n.crewRef.def) {
+        return 'mate:' + n.crewRef.def.id;
+      }
+      if (n.type === 'aunty' && n.ref &&
+          typeof aunties !== 'undefined') {
+        var ix = aunties.indexOf(n.ref);
+        if (ix >= 0) return nrW8AuntyIdOf(ix);
+      }
+      if (n.type === 'rival' && typeof areaOf === 'function') {
+        var a = areaOf(player.x, player.z);
+        return a ? 'crew:' + a.id : null;
+      }
+    } catch (e) {}
+    return null;
+  }
+  function nrW8MeshOf(personId) {
+    try {
+      if (personId.indexOf('leader:') === 0 &&
+          typeof leaders !== 'undefined') {
+        for (var i = 0; i < leaders.length; i++) {
+          if ('leader:' + leaders[i].def.id === personId) {
+            return leaders[i].mesh || leaders[i].fig || null;
+          }
+        }
+      }
+      if (personId.indexOf('mate:') === 0 &&
+          typeof crew !== 'undefined') {
+        for (var j = 0; j < crew.length; j++) {
+          if ('mate:' + crew[j].def.id === personId) {
+            return crew[j].fig || null;
+          }
+        }
+      }
+      if (personId.indexOf('aunty:') === 0 &&
+          typeof aunties !== 'undefined') {
+        for (var k = 0; k < aunties.length; k++) {
+          if (nrW8AuntyIdOf(k) === personId) return aunties[k].fig || null;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  var nrW8Api = nrW8Create({ enabled: true,
+    day: function () {
+      return (typeof S !== 'undefined' && S) ? (S.day || 1) : 1;
+    },
+    now: function () {
+      return (typeof gameT === 'number') ? gameT : 0;
+    },
+    storage: {
+      getItem: function (k) {
+        try { return localStorage.getItem(k); } catch (e) { return null; }
+      },
+      setItem: function (k, v) { localStorage.setItem(k, v); } },
+    social: function () { return window.__NRSocial || null; },
+    gossip: function () { return window.__NRGossip || null; },
+    r76: function () { return window.__R76 || null; },
+    auntyIdOf: nrW8AuntyIdOf,
+    feed: function (text) {
+      if (typeof feedPush === 'function') feedPush(text, '', 3400);
+    },
+    speak: function (personId, line) {
+      var mesh = nrW8MeshOf(personId);
+      if (mesh && typeof bubble === 'function') bubble(mesh, line);
+      else if (typeof feedPush === 'function') {
+        feedPush(line, 'say', 3400);
+      }
+    },
+    canSpeak: function () {
+      try {
+        if (typeof S === 'undefined' || !S || !S.playing || S.paused) {
+          return false;
+        }
+        if (typeof phoneOpen !== 'undefined' && phoneOpen) return false;
+        if (typeof custody !== 'undefined' && custody) return false;
+        if (typeof arrestSeq !== 'undefined' && arrestSeq) return false;
+        if (typeof fighters !== 'undefined' && fighters &&
+            fighters.length) return false;
+        if (typeof police !== 'undefined' && police &&
+            police.mode === 'chase') return false;
+        return true;
+      } catch (e) { return false; }
+    },
+    nearby: function () {
+      var out = [];
+      try {
+        var px = player.x, pz = player.z;
+        function push(id, x, z) {
+          var dx = x - px, dz = z - pz;
+          out.push({ id: id, x: x, z: z,
+            dist: Math.sqrt(dx * dx + dz * dz) });
+        }
+        if (typeof leaders !== 'undefined') {
+          leaders.forEach(function (row) {
+            if (row && row.def && row.state === 'active') {
+              push('leader:' + row.def.id, row.x, row.z);
+            }
+          });
+        }
+        if (typeof crew !== 'undefined') {
+          crew.forEach(function (row) {
+            if (row && row.def && row.withYou && row.fig) {
+              push('mate:' + row.def.id, row.fig.position.x,
+                row.fig.position.z);
+            }
+          });
+        }
+        if (typeof aunties !== 'undefined') {
+          aunties.forEach(function (row, i) {
+            if (row) push(nrW8AuntyIdOf(i), row.x, row.z);
+          });
+        }
+      } catch (e) {}
+      out.sort(function (a, b) { return a.dist - b.dist; });
+      return out.slice(0, nrW8Caps.nearbyScan);
+    } });
+
+  var nrW8Orig = {}, nrW8Wrapped = {}, nrW8Timer = null;
+  var nrW8Observer = null, nrW8Muted = false, nrW8PatchSig = '';
+
+  /* Phone display truth: rewrite R76's rendered Trust/Fam (and
+     descriptor) from the Wave 3 axes, row order = __R76.known()
+     order. Bails unless row counts match exactly. */
+  function nrW8PatchDisplay() {
+    try {
+      if (nrW8Muted || !window.__R76 ||
+          typeof window.__R76.known !== 'function') return false;
+      var box = document.getElementById('r76Rel');
+      if (!box) return false;
+      var rows = window.__R76.known() || [];
+      var spans = box.querySelectorAll('span');
+      /* R76 renders: title span, then 2 spans per row, footer span. */
+      if (spans.length !== rows.length * 2 + 2) return false;
+      var sig = rows.map(function (r) { return r.npcId; }).join(',');
+      var changed = false;
+      rows.forEach(function (row, i) {
+        var sid = nrW8SocialId(row.npcId, nrW8AuntyIdOf);
+        var truth = sid ? nrW8Api.displayAxes(sid) : null;
+        if (!truth) return;
+        sig += '|' + truth.axes.trust + ',' + truth.axes.familiarity;
+        var head = spans[1 + i * 2], sub = spans[2 + i * 2];
+        var wantHead = row.name + ' — ' +
+          (truth.descriptor || row.view.descriptor);
+        if (head.textContent !== wantHead) {
+          head.textContent = wantHead; changed = true;
+        }
+        var wantSub = sub.textContent
+          .replace(/Trust -?\d+/, 'Trust ' + truth.axes.trust)
+          .replace(/Fam -?\d+/, 'Fam ' + truth.axes.familiarity);
+        if (sub.textContent !== wantSub) {
+          sub.textContent = wantSub; changed = true;
+        }
+      });
+      if (changed) nrW8Api._stats.displayPatched++;
+      nrW8PatchSig = sig;
+      return changed;
+    } catch (e) { return false; }
+  }
+
+  try {
+    if (window.__NRSocial &&
+        typeof window.__NRSocial.onIncident === 'function') {
+      window.__NRSocial.onIncident(function (env) {
+        if (!nrW8Muted) nrW8Api.onIncident(env);
+      });
+    }
+  } catch (e) {}
+
+  try {
+    if (typeof doInteract === 'function' && !doInteract.__nrW8Wrapped) {
+      nrW8Orig.doInteract = doInteract;
+      nrW8Wrapped.doInteract = function (kind) {
+        var n = (typeof interactNPC !== 'undefined')
+          ? interactNPC : null;
+        var personId = nrW8TargetId(n);
+        var brief = null;
+        try {
+          if (!nrW8Muted && kind === 'ctx' && personId &&
+              (personId.indexOf('leader:') === 0 ||
+               personId.indexOf('crew:') === 0)) {
+            brief = nrW8Api.parleyBrief(personId);
+            if (brief && brief.gossip &&
+                typeof feedPush === 'function') {
+              feedPush(brief.greeting, 'say', 3400);
+            }
+          }
+        } catch (e) {}
+        var ret = nrW8Orig.doInteract(kind);
+        try {
+          if (!nrW8Muted && kind === 'chat' && personId) {
+            var got = nrW8Api.greetOnTalk(personId);
+            if (got && n && n.fig && typeof bubble === 'function') {
+              bubble(n.fig, got.line);
+            }
+          }
+        } catch (e) {}
+        return ret;
+      };
+      nrW8Wrapped.doInteract.__nrW8Wrapped = true;
+      doInteract = nrW8Wrapped.doInteract;
+    }
+  } catch (e) {}
+
+  try {
+    if (window.__R76 && typeof window.__R76.view === 'function' &&
+        !window.__R76.view.__nrW8Wrapped) {
+      nrW8Orig.r76View = window.__R76.view;
+      nrW8Wrapped.r76View = function (npcId) {
+        var view = nrW8Orig.r76View(npcId);
+        try {
+          if (!nrW8Muted && view) {
+            var sid = nrW8SocialId(npcId, nrW8AuntyIdOf);
+            var truth = sid ? nrW8Api.displayAxes(sid) : null;
+            if (truth) {
+              view = Object.assign({}, view, {
+                trust: truth.axes.trust,
+                familiarity: truth.axes.familiarity,
+                descriptor: truth.descriptor || view.descriptor,
+                axesSource: 'wave3-social-latents' });
+            }
+          }
+        } catch (e) {}
+        return view;
+      };
+      nrW8Wrapped.r76View.__nrW8Wrapped = true;
+      window.__R76.view = nrW8Wrapped.r76View;
+    }
+  } catch (e) {}
+
+  try {
+    var nrW8BigMain = document.getElementById('bigMain');
+    if (nrW8BigMain && typeof MutationObserver !== 'undefined') {
+      nrW8Observer = new MutationObserver(function () {
+        nrW8PatchDisplay();
+      });
+      nrW8Observer.observe(nrW8BigMain, { childList: true });
+    }
+  } catch (e) {}
+
+  nrW8Timer = setInterval(function () {
+    if (nrW8Muted) return;
+    try { nrW8Api.tick(); } catch (e) {}
+    try { nrW8PatchDisplay(); } catch (e) {}
+  }, nrW8Caps.tickMs);
+
+  nrW8Api.patchDisplay = nrW8PatchDisplay;
+  nrW8Api.off = function () {
+    nrW8Muted = true;
+    nrW8Api.setEnabled(false);
+    try {
+      if (nrW8Timer) clearInterval(nrW8Timer);
+      nrW8Timer = null;
+    } catch (e) {}
+    try {
+      if (nrW8Observer) nrW8Observer.disconnect();
+      nrW8Observer = null;
+    } catch (e) {}
+    try {
+      if (nrW8Wrapped.doInteract &&
+          typeof doInteract === 'function' &&
+          doInteract === nrW8Wrapped.doInteract) {
+        doInteract = nrW8Orig.doInteract;
+      }
+    } catch (e) {}
+    try {
+      if (nrW8Wrapped.r76View && window.__R76 &&
+          window.__R76.view === nrW8Wrapped.r76View) {
+        window.__R76.view = nrW8Orig.r76View;
+      }
+    } catch (e) {}
+    return true;
+  };
+  window.__NRWave8Gossip = nrW8Api;
+})();
+
+/* Northern Reign TEST-BUILD Wave 8 Lane C — NPC AI depth (__NRNpcAi).
+   Splice: raw JS inside the main closure, immediately BEFORE the last
+   gameReady anchor line, after pednav (Wave 3) + schedules (Wave 5):
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+   Kill switch: dale.wave8NpcAiEnabled.v1 === '0' before boot = exact-off
+   (inert surface, no timer, no writes). Default ON.
+
+   What this adds over shipped pednav/schedules/LS (audit 06 gaps):
+   1. Destination variety: parked ambient peds near the player are
+      occasionally offered a purposeful trip to a wider place set
+      (bench / bus stop / shop / market / takeaway / pub / barber /
+      garage / public / gather / home / street) weighted by hour,
+      anti-repeat per ped, occupancy-capped, distance-banded.
+   2. Affordance dwell: arrival claims the slot and dwells for a
+      kind-appropriate time (bench sit-length, bus wait, shop browse,
+      takeaway queue...) using the shipped walker idiom tx/tz+waitT.
+   3. Stuck recovery: no-progress watchdog (4s window) with a ladder
+      step-aside -> pednav reroute (+side flip) -> abandon+block,
+      anti-loop cooldowns, and census counters for every stage.
+   4. Recognition / player response: nearby peds with line-of-sight
+      react proportionately to sprinting past, a fast vehicle outside
+      the shipped dive band, a visible non-fists weapon, and high
+      Heat / police chase nearby. No omniscience (range+LOS+cooldown
+      gates), never flee/report/heat writes (s2Witness stays sole
+      reporting authority; shipped dive/flee own the close band).
+   5. Sim-tier CPU budget: T0 <350u full, T1 350-900u destination+
+      stuck only, T2 900-2500u sparse census/stuck sample, T3 skip.
+      Round-robin cursor, per-tick ped cap that sheds on measured
+      tick cost, counters for processed/skipped/shed.
+
+   Politeness contract (schedules precedent): NEVER writes a ped
+   position, never teleports, never touches named cast (leaders/
+   mates/aunties are separate pools; this lane only ever reads the
+   ambient peds[] pool), never opens parley/UI (no DOM at all),
+   never writes saves/storage (kill-switch read only). The only
+   writes are the walker target tx/tz + waitT on a non-owned,
+   non-busy ambient ped, plus nr44Side flip on reroute. If another
+   controller re-pins the target, that is counted as overridden and
+   left alone (backoff), never fought. Panda: no cast is created
+   here and denied ids are refused defensively.
+   Memory-neutral: fixed record pool (cap 64, scalar fields, created
+   once per pool index), places cache capped and scalar-copied,
+   claims bounded with expiry, counters are scalars/fixed-key maps.
+   No per-tick allocation in the hot loop beyond the small stimulus
+   read; state()/census() allocate only when called. */
+(function () {
+  'use strict';
+  var VERSION = '8.0';
+  var KILL_KEY = 'dale.wave8NpcAiEnabled.v1';
+  var TICK_MS = 200;
+  var MAX_RECORDS = 64;
+  var MAX_PLACES = 260;
+  var MAX_CLAIMS = 64;
+  var MAX_ACTIVE_TRIPS = 6;      /* concurrent wave8-issued trips */
+  var MAX_ISSUE_PER_TICK = 2;
+  var MAX_REACT_PER_TICK = 3;
+  var PLACES_TTL = 30;           /* seconds between places rebuilds */
+  var DEST_MIN_U = 70, DEST_MAX_U = 700;
+  var ARRIVE_U = 26;             /* schedules ARRIVE_U precedent */
+  var STUCK_WINDOW = 4;          /* seconds of no progress */
+  var STUCK_MIN_MOVE = 3;        /* units moved in window */
+  var STUCK_MIN_GAIN = 2;        /* units closer to target in window */
+
+  /* Dwell seconds + slot cap per affordance kind. Bench/bus are the
+     new kinds Wave 5 lacked; the rest mirror schedules AFFORD caps. */
+  var AFFORD = {
+    bench:    { slots: 2, dwell: [18, 42] },
+    bus:      { slots: 3, dwell: [14, 38] },
+    shop:     { slots: 3, dwell: [12, 28] },
+    market:   { slots: 4, dwell: [14, 32] },
+    takeaway: { slots: 3, dwell: [10, 24] },
+    pub:      { slots: 5, dwell: [20, 45] },
+    barber:   { slots: 2, dwell: [16, 34] },
+    garage:   { slots: 2, dwell: [12, 26] },
+    public:   { slots: 3, dwell: [12, 30] },
+    gather:   { slots: 6, dwell: [16, 40] },
+    street:   { slots: 6, dwell: [10, 26] },
+    home:     { slots: 6, dwell: [20, 45] },
+    work:     { slots: 6, dwell: [18, 40] }
+  };
+  /* Hour-weighted destination taste. World hours 7..24 (300s day).
+     Weights are relative; closed venues are already filtered by the
+     schedules registry hours, this only shapes variety over time. */
+  var TASTE = [
+    /* [fromHour, {kind: weight}] */
+    [7,  { bus: 5, shop: 3, market: 3, work: 3, bench: 1, street: 2 }],
+    [10, { shop: 4, market: 4, bench: 3, public: 2, barber: 2, bus: 2, gather: 2 }],
+    [12, { takeaway: 5, bench: 3, shop: 3, market: 2, gather: 2, bus: 1 }],
+    [14, { shop: 4, bench: 3, garage: 2, barber: 2, public: 2, gather: 3, bus: 2 }],
+    [17, { shop: 3, takeaway: 4, pub: 3, bus: 4, home: 3, bench: 2 }],
+    [19, { pub: 5, takeaway: 3, gather: 3, bench: 2, home: 2, street: 2 }],
+    [22, { home: 6, street: 2, gather: 1, bus: 1 }]
+  ];
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function hash(s) {
+    var h = 2166136261, i;
+    s = String(s || '');
+    for (i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 16777619) >>> 0; }
+    return h >>> 0;
+  }
+  function denied(id) { return /panda/i.test(String(id || '')); }
+  function tasteFor(hour) {
+    var row = TASTE[0][1], i;
+    for (i = 0; i < TASTE.length; i++) if (hour >= TASTE[i][0]) row = TASTE[i][1];
+    return row;
+  }
+  function tierForDist(d) { return d < 350 ? 0 : (d < 900 ? 1 : (d < 2500 ? 2 : 3)); }
+
+  function blankRecord() {
+    return {
+      mode: '',            /* '' | dest | dwell | aside | react */
+      placeId: '', placeKind: '', destX: 0, destZ: 0, issuedAt: 0,
+      resumeX: 0, resumeZ: 0, hasResume: false, modeUntil: 0,
+      lastPlaceId: '', lastKind: '', destNextAt: 0, reactNextAt: 0,
+      anchorX: 0, anchorZ: 0, anchorAt: 0, anchorDist: 0, anchorTx: 0, anchorTz: 0,
+      stuckStage: 0, stuckAt: 0, lastStuckCountAt: -1e9, recoverNextAt: 0, recoveries: 0, recoverWindowAt: 0,
+      side: 1, blockedId: '', blockedUntil: 0, seen: false
+    };
+  }
+  function blankCounters() {
+    return {
+      ticks: 0, processed: 0, skippedTier: 0, skippedBudget: 0, skippedBusy: 0,
+      tickMsEma: 0, tickMsMax: 0, shedLevel: 0, shedEvents: 0,
+      tierCounts: [0, 0, 0, 0],
+      destIssued: 0, destArrived: 0, destOverridden: 0, destExpired: 0,
+      destByKind: {}, dwellStarted: 0, dwellByKind: {},
+      stuckDetected: 0, recoverAside: 0, recoverReroute: 0, recoverAbandon: 0,
+      stuckByTier: [0, 0, 0, 0],
+      reactSprint: 0, reactVehicle: 0, reactWeapon: 0, reactHeat: 0,
+      placesRebuilds: 0, errors: 0
+    };
+  }
+
+  function create(env) {
+    env = env || {};
+    var enabled = env.enabled !== false;
+    var records = [];            /* parallel to peds pool index, cap 64 */
+    var places = [];             /* scalar copies only, cap MAX_PLACES */
+    var placesAt = -1e9;
+    var claims = {};             /* placeId -> {n, until} bounded */
+    var claimCount = 0;
+    var cursor = 0;
+    var perTickCap = 8;
+    var counters = blankCounters();
+    var timer = null;
+    var lastNow = 0;
+
+    function now() {
+      var t = (typeof env.now === 'function') ? env.now() : lastNow;
+      return fin(t) ? t : lastNow;
+    }
+    function pedList() {
+      var list = (typeof env.peds === 'function') ? env.peds() : env.peds;
+      return Array.isArray(list) ? list : [];
+    }
+    function playerState() {
+      var ps = (typeof env.playerState === 'function') ? env.playerState() : env.playerState;
+      return (ps && fin(ps.x) && fin(ps.z)) ? ps : null;
+    }
+    function clock() {
+      var c = (typeof env.clock === 'function') ? env.clock() : env.clock;
+      return { hour: (c && fin(c.hour)) ? c.hour : 12, day: (c && fin(c.day)) ? c.day : 1 };
+    }
+    function blocked(x, z) {
+      try { return (typeof env.blocked === 'function') ? !!env.blocked(x, z) : false; }
+      catch (e) { return false; }
+    }
+    function los(x1, z1, x2, z2) {
+      try { return (typeof env.los === 'function') ? !!env.los(x1, z1, x2, z2) : true; }
+      catch (e) { return false; }
+    }
+    function pedNav() {
+      var api = (typeof env.pedNav === 'function') ? env.pedNav() : env.pedNav;
+      return (api && api.enabled !== false) ? api : null;
+    }
+    function recordFor(ix) {
+      if (ix >= MAX_RECORDS) return null;
+      if (!records[ix]) records[ix] = blankRecord();
+      return records[ix];
+    }
+    function busy(ped) {
+      if (!ped || !fin(ped.x) || !fin(ped.z)) return true;
+      if (ped.down || ped.s2DownT > 0 || ped.s2FleeT > 0 || ped.diveT > 0) return true;
+      if (ped.nr46Home || ped.kat59 || ped.leaderCar) return true;
+      if (ped.__en37 || (ped.__cv36 && ped.__cv36.convo)) return true;
+      if (ped.mesh && ped.mesh.visible === false) return true;
+      try { if (typeof env.owned === 'function' && env.owned(ped)) return true; } catch (e) {}
+      return false;
+    }
+
+    /* ---- places: schedules registry + derived bench/bus points ---- */
+    function rebuildPlaces(t) {
+      places.length = 0;
+      var rows = [];
+      try { rows = (typeof env.places === 'function') ? (env.places() || []) : []; } catch (e) { rows = []; }
+      var i, r;
+      for (i = 0; i < rows.length && places.length < MAX_PLACES; i++) {
+        r = rows[i];
+        if (!r || !fin(r.x) || !fin(r.z) || denied(r.id)) continue;
+        if (!AFFORD[r.kind]) continue;
+        places.push({ id: String(r.id || (r.kind + ':' + i)), kind: r.kind, x: r.x, z: r.z });
+      }
+      /* Benches: derived beside shipped street anchors (SPOTS), the
+         same offset family schedules uses for gather/home/work. */
+      var spots = [];
+      try { spots = (typeof env.spots === 'function') ? (env.spots() || []) : []; } catch (e) { spots = []; }
+      for (i = 0; i < spots.length && places.length < MAX_PLACES; i++) {
+        r = spots[i];
+        if (!r || !fin(r.x) || !fin(r.z)) continue;
+        places.push({ id: 'bench:' + i, kind: 'bench', x: r.x + 18, z: r.z + 4 });
+      }
+      /* Bus stops: shipped flag/shelter/cage locations, resolved by
+         the host through roadPt so no coordinate is invented here. */
+      var bus = [];
+      try { bus = (typeof env.busPoints === 'function') ? (env.busPoints() || []) : []; } catch (e) { bus = []; }
+      for (i = 0; i < bus.length && places.length < MAX_PLACES; i++) {
+        r = bus[i];
+        if (!r || !fin(r.x) || !fin(r.z)) continue;
+        places.push({ id: 'bus:' + i, kind: 'bus', x: r.x, z: r.z });
+      }
+      placesAt = t;
+      counters.placesRebuilds++;
+    }
+    function claim(placeId, kind, t) {
+      var c = claims[placeId];
+      if (!c) {
+        if (claimCount >= MAX_CLAIMS) return false;
+        c = claims[placeId] = { n: 0, until: 0 };
+        claimCount++;
+      }
+      if (c.until <= t) c.n = 0;
+      if (c.n >= (AFFORD[kind] ? AFFORD[kind].slots : 2)) return false;
+      c.n++; c.until = t + 240;
+      return true;
+    }
+    function release(placeId) {
+      var c = placeId && claims[placeId];
+      if (c && c.n > 0) c.n--;
+    }
+    function activeTrips() {
+      var n = 0, i;
+      for (i = 0; i < records.length; i++) {
+        if (records[i] && (records[i].mode === 'dest' || records[i].mode === 'dwell')) n++;
+      }
+      return n;
+    }
+
+    function clearMode(rec) {
+      if (rec.placeId) release(rec.placeId);
+      rec.mode = ''; rec.placeId = ''; rec.placeKind = ''; rec.hasResume = false;
+    }
+    /* The ONLY walker writes in this module: target + wait, the
+       shipped idiom. Position is never written. */
+    function setTarget(ped, x, z, wait) {
+      ped.tx = x; ped.tz = z;
+      if (fin(wait)) ped.waitT = Math.max(ped.waitT || 0, wait);
+    }
+    function resumeDest(ped, rec, t) {
+      if (rec.hasResume) {
+        setTarget(ped, rec.resumeX, rec.resumeZ, 6);
+        rec.hasResume = false;
+        if (rec.placeId) { rec.mode = 'dest'; rec.issuedAt = t; return; }
+      }
+      clearMode(rec);
+    }
+
+    /* ---- destination variety + affordance dwell ---- */
+    function offerDestination(ped, rec, ix, t, clk) {
+      if (t < rec.destNextAt || activeTrips() >= MAX_ACTIVE_TRIPS) return false;
+      if (t - placesAt > PLACES_TTL) rebuildPlaces(t);
+      if (!places.length) return false;
+      var taste = tasteFor(clk.hour);
+      var best = null, bestScore = -Infinity, i, pl, w, d, score;
+      for (i = 0; i < places.length; i++) {
+        pl = places[i];
+        w = taste[pl.kind];
+        if (!w) continue;
+        if (pl.id === rec.lastPlaceId || pl.id === rec.blockedId && t < rec.blockedUntil) continue;
+        d = Math.hypot(pl.x - ped.x, pl.z - ped.z);
+        if (d < DEST_MIN_U || d > DEST_MAX_U) continue;
+        var c = claims[pl.id];
+        if (c && c.until > t && c.n >= AFFORD[pl.kind].slots) continue;
+        score = w * 10 - d * 0.03
+          + (pl.kind === rec.lastKind ? -14 : 0)          /* anti-repeat kind */
+          + (hash(ix + '|' + pl.id + '|' + clk.day + '|' + Math.floor(clk.hour / 2)) % 100) / 10;
+        if (score > bestScore) { bestScore = score; best = pl; }
+      }
+      if (!best || !claim(best.id, best.kind, t)) return false;
+      rec.mode = 'dest'; rec.placeId = best.id; rec.placeKind = best.kind;
+      rec.destX = best.x; rec.destZ = best.z; rec.issuedAt = t;
+      rec.lastPlaceId = best.id; rec.lastKind = best.kind;
+      var dist = Math.hypot(best.x - ped.x, best.z - ped.z);
+      setTarget(ped, best.x, best.z, clamp(dist / 18, 4, 40));
+      var nav = pedNav();
+      if (nav && typeof nav.travel === 'function') {
+        try { nav.travel(ped, { x: best.x, z: best.z }); } catch (e) {}
+      }
+      counters.destIssued++;
+      counters.destByKind[best.kind] = (counters.destByKind[best.kind] || 0) + 1;
+      return true;
+    }
+    function startDwell(ped, rec, ix, t, clk) {
+      var aff = AFFORD[rec.placeKind] || AFFORD.street;
+      var span = aff.dwell[1] - aff.dwell[0];
+      var dwell = aff.dwell[0] + (hash(ix + '|' + rec.placeId + '|' + clk.day) % 100) / 100 * span;
+      rec.mode = 'dwell'; rec.modeUntil = t + dwell;
+      setTarget(ped, ped.x, ped.z, dwell);
+      counters.destArrived++; counters.dwellStarted++;
+      counters.dwellByKind[rec.placeKind] = (counters.dwellByKind[rec.placeKind] || 0) + 1;
+      rec.destNextAt = t + dwell + 20 + (hash(ix + '|cd|' + clk.day) % 40);
+    }
+
+    /* ---- stuck detection + recovery ladder ---- */
+    function stepAside(ped, rec, t, awayX, awayZ, dist) {
+      var dx = ped.tx - ped.x, dz = ped.tz - ped.z, d = Math.hypot(dx, dz);
+      var ux, uz;
+      if (fin(awayX) && (awayX || awayZ)) { ux = awayX; uz = awayZ; }
+      else if (d > 0.1) { ux = -dz / d; uz = dx / d; }
+      else { ux = 1; uz = 0; }
+      var tries = [rec.side, -rec.side, 0], i, s, nx, nz;
+      for (i = 0; i < tries.length; i++) {
+        s = tries[i];
+        if (s === 0) { nx = ped.x - (d > 0.1 ? dx / d : 0) * dist; nz = ped.z - (d > 0.1 ? dz / d : 0) * dist; }
+        else { nx = ped.x + ux * s * dist; nz = ped.z + uz * s * dist; }
+        if (!blocked(nx, nz)) {
+          rec.side = s || rec.side;
+          if (!rec.hasResume && fin(ped.tx) && fin(ped.tz)) {
+            rec.resumeX = ped.tx; rec.resumeZ = ped.tz; rec.hasResume = true;
+          }
+          setTarget(ped, nx, nz, 3);
+          return true;
+        }
+      }
+      return false;
+    }
+    function stuckCheck(ped, rec, t, tier) {
+      var tx = ped.tx, tz = ped.tz;
+      if (!fin(tx) || !fin(tz)) return;
+      var dist = Math.hypot(tx - ped.x, tz - ped.z);
+      var intended = dist > 14 && rec.mode !== 'dwell' && rec.mode !== 'react';
+      if (!intended) { rec.anchorAt = 0; return; }
+      if (!rec.anchorAt || Math.hypot(tx - rec.anchorTx, tz - rec.anchorTz) > 30) {
+        rec.anchorX = ped.x; rec.anchorZ = ped.z; rec.anchorAt = t;
+        rec.anchorDist = dist; rec.anchorTx = tx; rec.anchorTz = tz;
+        return;
+      }
+      if (t - rec.anchorAt < STUCK_WINDOW) return;
+      var moved = Math.hypot(ped.x - rec.anchorX, ped.z - rec.anchorZ);
+      var gain = rec.anchorDist - dist;
+      rec.anchorX = ped.x; rec.anchorZ = ped.z; rec.anchorAt = t; rec.anchorDist = dist;
+      if (moved >= STUCK_MIN_MOVE || gain >= STUCK_MIN_GAIN) return;
+      /* No progress in a full window: a stuck episode. */
+      if (t - rec.lastStuckCountAt > 18) { /* one count per episode, not per window */
+        rec.lastStuckCountAt = t;
+        counters.stuckDetected++;
+        counters.stuckByTier[tier]++;
+      }
+      if (t < rec.recoverNextAt) return;      /* anti-loop: census only */
+      if (t - rec.recoverWindowAt > 300) { rec.recoverWindowAt = t; rec.recoveries = 0; }
+      if (rec.recoveries >= 3) {              /* long backoff, give up politely */
+        rec.recoverNextAt = t + 120; rec.stuckStage = 0;
+        counters.recoverAbandon++;
+        if (rec.placeId) { rec.blockedId = rec.placeId; rec.blockedUntil = t + 90; }
+        clearMode(rec);
+        setTarget(ped, ped.x, ped.z, 3);
+        return;
+      }
+      rec.recoveries++;
+      rec.recoverNextAt = t + 18;
+      if (t - rec.stuckAt > 60) rec.stuckStage = 0;
+      rec.stuckAt = t;
+      rec.stuckStage++;
+      if (rec.stuckStage === 1) {
+        rec.mode = rec.mode === 'dest' ? 'dest' : 'aside';
+        rec.modeUntil = t + 5;
+        if (stepAside(ped, rec, t, 0, 0, 16)) { counters.recoverAside++; return; }
+        rec.stuckStage = 2; /* boxed on both sides: fall through to reroute */
+      }
+      if (rec.stuckStage === 2) {
+        ped.nr44Side = -(ped.nr44Side || 1);
+        var nav = pedNav(), ok = false;
+        if (nav && typeof nav.travel === 'function') {
+          try { ok = !!nav.travel(ped, { x: rec.hasResume ? rec.resumeX : tx, z: rec.hasResume ? rec.resumeZ : tz }); } catch (e) {}
+        }
+        if (rec.hasResume) { setTarget(ped, rec.resumeX, rec.resumeZ, 8); rec.hasResume = false; }
+        counters.recoverReroute++;
+        if (!ok) rec.stuckStage = 3;
+        return;
+      }
+      /* Stage 3+: abandon this destination, block it, rest briefly.
+         Shipped LS failed-anchor precedent (25s) lengthened to 90s
+         here because we have already tried two recoveries. */
+      counters.recoverAbandon++;
+      if (rec.placeId) { rec.blockedId = rec.placeId; rec.blockedUntil = t + 90; }
+      rec.stuckStage = 0;
+      clearMode(rec);
+      rec.destNextAt = t + 45;
+      setTarget(ped, ped.x, ped.z, 3);
+    }
+
+    /* ---- recognition / player response (proportionate, gated) ---- */
+    function reactCheck(ped, rec, t, tier, ps) {
+      if (tier > 1 || !ps || ps.playing === false || t < rec.reactNextAt) return 0;
+      if (rec.mode === 'react' || rec.mode === 'aside') return 0;
+      var dx = ped.x - ps.x, dz = ped.z - ps.z;
+      var d = Math.hypot(dx, dz);
+      if (d < 0.1) return 0;
+      var nerve = (hash('nerve|' + Math.round(ped.x) + '|' + Math.round(ped.z)) % 100) / 100;
+      var kind = '', radius = 0, wait = 0, aside = 0;
+      if (!ps.foot && ps.speed > 55 && d >= 66 && d < 150) {
+        /* Fast vehicle outside the shipped dive band (<66u): step
+           clear of the line, do not dive/flee (shipped systems own
+           the close band and any actual threat response). */
+        kind = 'vehicle'; radius = 150; wait = 2.5; aside = 14;
+      } else if (tier === 0 && ps.foot && ps.speed >= 100 && d < 90) {
+        kind = 'sprint'; radius = 90; wait = 1.6; aside = 10;
+      } else if (tier === 0 && ps.foot && ps.weapon && ps.weapon !== 'fists' && d < 70 + nerve * 50) {
+        kind = 'weapon'; radius = 120; wait = 2.2; aside = 8;
+      } else if (tier === 0 && (ps.chase || (fin(ps.heat) && ps.heat >= 55)) && d < 160) {
+        kind = 'heat'; radius = 160; wait = 2.4; aside = 0; /* watch, in place */
+      }
+      if (!kind || d >= radius) return 0;
+      if (!los(ped.x, ped.z, ps.x, ps.z)) return 0;   /* no omniscience */
+      rec.reactNextAt = t + 12 + nerve * 8;
+      rec.modeUntil = t + wait;
+      var prevMode = rec.mode;
+      rec.mode = 'react';
+      if (aside > 0) {
+        var ux = dx / d, uz = dz / d;
+        /* Step away-and-sideways, never into a blocked point. */
+        var nx = ped.x + (ux * 0.6 - uz * rec.side * 0.8) * aside;
+        var nz = ped.z + (uz * 0.6 + ux * rec.side * 0.8) * aside;
+        if (blocked(nx, nz)) { nx = ped.x + ux * aside; nz = ped.z + uz * aside; }
+        if (!blocked(nx, nz)) {
+          if (!rec.hasResume && fin(ped.tx)) { rec.resumeX = ped.tx; rec.resumeZ = ped.tz; rec.hasResume = true; }
+          setTarget(ped, nx, nz, wait);
+        } else setTarget(ped, ped.x, ped.z, wait);
+      } else {
+        if (!rec.hasResume && fin(ped.tx)) { rec.resumeX = ped.tx; rec.resumeZ = ped.tz; rec.hasResume = true; }
+        setTarget(ped, ped.x, ped.z, wait);
+      }
+      if (prevMode === 'dwell') rec.hasResume = false; /* dwell simply ends early */
+      if (kind === 'sprint') counters.reactSprint++;
+      else if (kind === 'vehicle') counters.reactVehicle++;
+      else if (kind === 'weapon') counters.reactWeapon++;
+      else counters.reactHeat++;
+      return 1;
+    }
+
+    function processPed(ped, ix, t, clk, ps, budget) {
+      var rec = recordFor(ix);
+      if (!rec) return;
+      rec.seen = true;
+      var dPlayer = ps ? Math.hypot(ped.x - ps.x, ped.z - ps.z) : 9999;
+      var tier = tierForDist(dPlayer);
+      counters.tierCounts[tier]++;
+      if (tier === 3) { counters.skippedTier++; return; }
+      if (tier === 2 && (counters.ticks % 10) !== (ix % 10)) { counters.skippedTier++; return; }
+      if (busy(ped)) { counters.skippedBusy++; return; }
+      counters.processed++;
+
+      /* Mode expiry / arrival / override bookkeeping first. */
+      if (rec.mode === 'dest') {
+        if (rec.hasResume) {
+          /* Mid step-aside recovery: restore the trip when the aside
+             point is reached or its window expires. */
+          var asideDist = fin(ped.tx) ? Math.hypot(ped.tx - ped.x, ped.tz - ped.z) : 0;
+          if (t >= rec.modeUntil || asideDist < 6) {
+            setTarget(ped, rec.resumeX, rec.resumeZ, 8);
+            rec.hasResume = false; rec.issuedAt = t; rec.anchorAt = 0;
+          }
+          return;
+        }
+        var dd = Math.hypot(rec.destX - ped.x, rec.destZ - ped.z);
+        var targetDrift = fin(ped.tx) ? Math.hypot(ped.tx - rec.destX, ped.tz - rec.destZ) : 999;
+        if (dd < ARRIVE_U) { startDwell(ped, rec, ix, t, clk); return; }
+        if (t - rec.issuedAt > 180) {
+          counters.destExpired++; clearMode(rec); rec.destNextAt = t + 30; return;
+        }
+        if (targetDrift > 30 && !rec.hasResume) {
+          /* Another controller re-pinned: count it, never fight it. */
+          counters.destOverridden++; clearMode(rec); rec.destNextAt = t + 45; return;
+        }
+      } else if (rec.mode === 'dwell') {
+        if (t >= rec.modeUntil) clearMode(rec);
+        else if (budget.reacts > 0 && reactCheck(ped, rec, t, tier, ps)) { budget.reacts--; return; }
+        else return; /* dwelling: nothing else to decide */
+      } else if (rec.mode === 'aside' || rec.mode === 'react') {
+        if (t >= rec.modeUntil) resumeDest(ped, rec, t);
+        else return;
+      }
+
+      if (budget.reacts > 0 && reactCheck(ped, rec, t, tier, ps)) { budget.reacts--; return; }
+      stuckCheck(ped, rec, t, tier);
+      if (rec.mode) return;
+      /* Offer a destination only to a parked ped (target reached /
+         waiting): travelling peds belong to LS/schedules already. */
+      var targetDist = (fin(ped.tx) && fin(ped.tz)) ? Math.hypot(ped.tx - ped.x, ped.tz - ped.z) : 0;
+      /* waitT alone is NOT parked: travelling LS/schedule peds carry
+         a large waitT too. Only a reached target counts. */
+      var parked = targetDist < 8;
+      if (tier <= 1 && parked && budget.issues > 0) {
+        if (offerDestination(ped, rec, ix, t, clk)) budget.issues--;
+      }
+    }
+
+    function tick(atSec) {
+      if (!enabled) return null;
+      var t = fin(atSec) ? atSec : now();
+      lastNow = t;
+      var t0 = (typeof env.perfNow === 'function') ? env.perfNow() : 0;
+      counters.ticks++;
+      counters.tierCounts = [0, 0, 0, 0];
+      var list = pedList(), clk = clock(), ps = playerState();
+      var budget = { issues: MAX_ISSUE_PER_TICK, reacts: MAX_REACT_PER_TICK };
+      var n = Math.min(list.length, MAX_RECORDS), done = 0, scanned = 0;
+      while (scanned < n && done < perTickCap) {
+        var ix = (cursor + scanned) % Math.max(1, n);
+        scanned++;
+        var ped = list[ix];
+        if (!ped || !fin(ped.x) || !fin(ped.z)) continue;
+        try { processPed(ped, ix, t, clk, ps, budget); }
+        catch (e) { counters.errors++; }
+        done++;
+      }
+      if (n > 0) cursor = (cursor + Math.max(1, scanned)) % n;
+      if (n > perTickCap) counters.skippedBudget += (n - done);
+      if (t0) {
+        var ms = Math.max(0, env.perfNow() - t0);
+        counters.tickMsEma = counters.tickMsEma ? counters.tickMsEma * 0.8 + ms * 0.2 : ms;
+        if (ms > counters.tickMsMax) counters.tickMsMax = ms;
+        /* Shed decision work, never reactions already issued: cap
+           drops 8 -> 4 -> 2 as measured cost grows, recovers slowly. */
+        var want = counters.tickMsEma > 1.2 ? 2 : (counters.tickMsEma > 0.6 ? 4 : 8);
+        if (want < perTickCap) { perTickCap = want; counters.shedEvents++; }
+        else if (want > perTickCap && counters.ticks % 50 === 0) perTickCap++;
+        counters.shedLevel = perTickCap === 8 ? 0 : (perTickCap === 4 ? 1 : 2);
+      }
+      return null; /* no per-tick allocation; census() on demand */
+    }
+
+    function census() {
+      var c = counters;
+      return {
+        ticks: c.ticks, processed: c.processed,
+        skippedTier: c.skippedTier, skippedBudget: c.skippedBudget, skippedBusy: c.skippedBusy,
+        tierCounts: c.tierCounts.slice(),
+        destIssued: c.destIssued, destArrived: c.destArrived,
+        destOverridden: c.destOverridden, destExpired: c.destExpired,
+        arrivalRate: c.destIssued ? +(c.destArrived / c.destIssued).toFixed(3) : null,
+        overrideRate: c.destIssued ? +(c.destOverridden / c.destIssued).toFixed(3) : null,
+        destByKind: Object.assign({}, c.destByKind),
+        dwellStarted: c.dwellStarted, dwellByKind: Object.assign({}, c.dwellByKind),
+        stuckDetected: c.stuckDetected, stuckByTier: c.stuckByTier.slice(),
+        recoverAside: c.recoverAside, recoverReroute: c.recoverReroute,
+        recoverAbandon: c.recoverAbandon,
+        stuckPer1000Processed: c.processed ? +(1000 * c.stuckDetected / c.processed).toFixed(2) : null,
+        reactSprint: c.reactSprint, reactVehicle: c.reactVehicle,
+        reactWeapon: c.reactWeapon, reactHeat: c.reactHeat,
+        tickMsEma: +c.tickMsEma.toFixed(3), tickMsMax: +c.tickMsMax.toFixed(3),
+        perTickCap: perTickCap, shedLevel: c.shedLevel, shedEvents: c.shedEvents,
+        placesCached: places.length, placesRebuilds: c.placesRebuilds,
+        claimsActive: claimCount, activeTrips: activeTrips(), errors: c.errors
+      };
+    }
+    function state() {
+      return {
+        version: VERSION, enabled: enabled, killKey: KILL_KEY,
+        records: records.filter(Boolean).length, census: census()
+      };
+    }
+    var api = {
+      version: VERSION, enabled: enabled, killKey: KILL_KEY,
+      tick: tick, state: state, census: census,
+      selfTest: function () { var c=census(); return { ok: !!c && c.errors===0, checks:[{name:'census',ok:!!c},{name:'no-errors',ok:!!c&&c.errors===0}] }; },
+      resetCensus: function () { counters = blankCounters(); return census(); },
+      placesSummary: function () {
+        var byKind = {}, i;
+        for (i = 0; i < places.length; i++) byKind[places[i].kind] = (byKind[places[i].kind] || 0) + 1;
+        return { total: places.length, byKind: byKind };
+      },
+      off: function () {
+        enabled = false;
+        if (timer) { clearInterval(timer); timer = null; }
+        var i;
+        for (i = 0; i < records.length; i++) if (records[i]) clearMode(records[i]);
+        return { ok: true, enabled: false };
+      },
+      _start: function () {
+        if (!enabled || timer || typeof setInterval === 'undefined') return false;
+        timer = setInterval(function () {
+          try { tick(); } catch (e) { counters.errors++; }
+        }, TICK_MS);
+        if (timer && timer.unref) timer.unref();
+        return true;
+      },
+      _internals: { tasteFor: tasteFor, tierForDist: tierForDist, denied: denied, AFFORD: AFFORD }
+    };
+    if (!enabled) {
+      /* Exact-off: same surface, zero behaviour, no timer, no writes. */
+      api.tick = function () { return null; };
+      api._start = function () { return false; };
+    }
+    return api;
+  }
+
+  /* ---- host wiring (inside main closure) ---- */
+  var killOff = false;
+  try {
+    killOff = typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killOff = false; }
+  var root = (typeof window !== 'undefined') ? window : null;
+  if (root) {
+    try {
+      var api = create({
+        enabled: !killOff,
+        now: function () { return (typeof gameT !== 'undefined' && fin(gameT)) ? gameT : 0; },
+        peds: function () { return (typeof peds !== 'undefined' && Array.isArray(peds)) ? peds : []; },
+        playerState: function () {
+          if (typeof player === 'undefined' || !player || !fin(player.x)) return null;
+          var foot = (typeof footMode !== 'undefined' && footMode) ? footMode : null;
+          var speed = foot ? Math.hypot(foot.vx || 0, foot.vz || 0)
+            : (typeof speedNow === 'function' ? speedNow() : 0);
+          return {
+            x: foot ? foot.x : player.x, z: foot ? foot.z : player.z,
+            foot: !!foot, speed: speed,
+            weapon: (typeof S !== 'undefined' && S) ? S.weapon : 'fists',
+            heat: (typeof S !== 'undefined' && S) ? S.heat : 0,
+            chase: (typeof police !== 'undefined' && police) ? police.mode === 'chase' : false,
+            playing: (typeof S !== 'undefined' && S) ? !!S.playing && !S.paused : false
+          };
+        },
+        clock: function () {
+          var hour = 12, day = 1;
+          if (typeof S !== 'undefined' && S) {
+            if (fin(S.day)) day = S.day;
+            if (typeof nr15WorldHour === 'function') hour = nr15WorldHour(S.clock);
+          }
+          return { hour: hour, day: day };
+        },
+        places: function () {
+          var s = root.__NRSchedules;
+          return (s && typeof s.places === 'function') ? s.places() : [];
+        },
+        spots: function () { return (typeof SPOTS !== 'undefined' && Array.isArray(SPOTS)) ? SPOTS : []; },
+        busPoints: function () {
+          /* Shipped bus flag/shelter/cage configs (world build):
+             resolved through roadPt, offset to the pavement side. */
+          if (typeof roadPt !== 'function') return [];
+          var cfgs = [
+            ['A58 · St Mary’s Gate', 0.6, 1], ['Spotland Road', 0.5, -1],
+            ['B6223 · Milkstone Road', 0.45, 1], ['Manchester Road', 0.55, -1],
+            ['Tweedale Street', 0.82, 1]
+          ], out = [], i, p, q;
+          for (i = 0; i < cfgs.length; i++) {
+            p = roadPt(cfgs[i][0], cfgs[i][1], cfgs[i][2], 0);
+            if (!p) continue;
+            q = roadPt(cfgs[i][0], cfgs[i][1], cfgs[i][2], p.half + 7);
+            if (q && fin(q.x) && fin(q.z)) out.push({ x: q.x, z: q.z });
+          }
+          return out;
+        },
+        blocked: function (x, z) {
+          return (typeof footBlocked === 'function') ? !!footBlocked(x, z) : false;
+        },
+        los: function (x1, z1, x2, z2) {
+          return (typeof combatLOS === 'function') ? !!combatLOS(x1, z1, x2, z2) : true;
+        },
+        owned: function (ped) {
+          return (typeof nr70Owned === 'function') ? !!nr70Owned(ped) : false;
+        },
+        pedNav: function () { return root.__NRPedNav || null; },
+        perfNow: function () {
+          return (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
+        }
+      });
+      root.__NRNpcAi = api;
+      api._start();
+    } catch (err) {
+      try {
+        root.__NRNpcAi = {
+          version: VERSION, enabled: false, killKey: KILL_KEY,
+          state: function () { return { enabled: false, error: String((err && err.message) || err) }; },
+          census: function () { return null; },
+          tick: function () { return null; },
+          off: function () { return { ok: true, enabled: false }; }
+        };
+      } catch (x) {}
+    }
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { create: create, version: VERSION, killKey: KILL_KEY };
+  }
+})();
+
+/* Northern Reign TEST-BUILD Wave 8 Lane D — character generation +
+   animation/interaction polish. Splice raw inside the main closure,
+   immediately before the gameReady line, AFTER wave3 descriptor +
+   posebus (and after crashfix). Test-build only.
+   Kill switch: dale.wave8CharAnimEnabled.v1, default ON, '0' = inert
+   at boot; runtime off() reverts every overlaid descriptor to its
+   exact wave3 descriptor and unwraps both seams.
+   Descriptor half: deterministic overlay on __NRDescriptor.describe
+   output. 8 new British-urban outfit families + expanded accessories/
+   hair/gear, but colours ONLY from the existing 48-palette catalogue
+   (cmGeoms geometry is baked per palette; a new palette = new cloned
+   geometry sets). No new geometry, textures, materials, meshes or
+   save keys. Named cast untouched: only nr102Civilian figures already
+   dressed by wave3 are overlaid; player/leaders/police/hero archs and
+   hm/glb bodies are refused.
+   Animation half: no new animateFigure wrap (audit 18: no ninth wrap).
+   One camPlace wrap outermost (after posebus, so cast deltas land
+   first; loop order is updateGame/animate -> camPlace -> render).
+   Additive, slew-capped pose deltas on procedural pivots, re-synced
+   to the modelled body via cmSyncPose/tsSyncPose, weighted ONLY by
+   the pose-bus arbitrated channel weights
+   (idle<locomotion<talk<foot<climb<combat; combat suppresses all
+   polish, climb/talk/loco/idle suppression already in the weights).
+   Gameplay position/yaw/timers are never written. */
+(function () {
+  'use strict';
+  var VERSION = 'wave8-charanim-1';
+  var KILL_KEY = 'dale.wave8CharAnimEnabled.v1';
+
+  function clamp(v, a, b) {
+    v = Number(v);
+    return isFinite(v) ? Math.max(a, Math.min(b, v)) : a;
+  }
+  function fin(v, d) { return (typeof v === 'number' && isFinite(v)) ? v : d; }
+  function hashSeed(str) {
+    var h = 2166136261 >>> 0, s = String(str), i;
+    for (i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    h ^= h >>> 15; h = Math.imul(h, 2246822519);
+    h ^= h >>> 13; h = Math.imul(h, 3266489917);
+    h ^= h >>> 16;
+    return h >>> 0;
+  }
+  function rngFor(seed) {
+    var a = hashSeed(seed);
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function pick(rng, arr) { return arr[Math.floor(rng() * arr.length) % arr.length]; }
+  function pickWeighted(rng, pairs) {
+    var total = 0, i, r;
+    for (i = 0; i < pairs.length; i++) total += pairs[i][1];
+    r = rng() * total;
+    for (i = 0; i < pairs.length; i++) {
+      r -= pairs[i][1];
+      if (r < 0) return pairs[i][0];
+    }
+    return pairs[pairs.length - 1][0];
+  }
+
+  /* New outfit families. donors = existing wave3 families whose
+     catalogue palettes supply the colours (palette catalogue stays
+     48). Shells/gear/accessories are descriptor data; visual read
+     today = palette + arch (unchanged) + build scale + hat + details,
+     same honest limit as wave3 (silhouette shells are a later stage).
+     Adult British urban only; no balaclava (crew identity), no
+     caricature props. */
+  var NEW_FAMILIES = [
+    { id: 'parka', weight: 12, topShell: 'parka',
+      donors: ['coat', 'puffer'], bottomShells: ['jeans', 'cargos'],
+      shoeShells: ['boots', 'trainers'],
+      hats: [['none', 45], ['beanie', 40], ['cap', 15]],
+      gear: [['none', 70], ['backpack', 15], ['bag', 15]],
+      bulkBias: 0.03 },
+    { id: 'denim-jacket', weight: 12, topShell: 'denim-jacket',
+      donors: ['jeans', 'coat'], bottomShells: ['jeans', 'cargos'],
+      shoeShells: ['trainers', 'boots'],
+      hats: [['none', 65], ['cap', 25], ['beanie', 10]],
+      gear: [['none', 80], ['crossbody', 20]], bulkBias: 0 },
+    { id: 'fleece', weight: 12, topShell: 'fleece',
+      donors: ['hoodie-joggers', 'workwear'],
+      bottomShells: ['joggers', 'cargos'], shoeShells: ['trainers', 'boots'],
+      hats: [['none', 55], ['beanie', 30], ['cap', 15]],
+      gear: [['none', 75], ['backpack', 25]], bulkBias: 0.02 },
+    { id: 'knitwear', weight: 11, topShell: 'knit-jumper',
+      donors: ['coat', 'smart'], bottomShells: ['jeans', 'trousers'],
+      shoeShells: ['shoes', 'boots'],
+      hats: [['none', 75], ['beanie', 25]],
+      gear: [['none', 65], ['bag', 35]], bulkBias: 0.01 },
+    { id: 'overshirt', weight: 11, topShell: 'overshirt',
+      donors: ['jeans', 'smart', 'workwear'],
+      bottomShells: ['jeans', 'cargos', 'trousers'],
+      shoeShells: ['trainers', 'shoes'],
+      hats: [['none', 70], ['cap', 30]],
+      gear: [['none', 85], ['crossbody', 15]], bulkBias: 0 },
+    { id: 'rain-jacket', weight: 10, topShell: 'rain-jacket',
+      donors: ['sport', 'coat', 'school-run'],
+      bottomShells: ['jeans', 'joggers'], shoeShells: ['trainers', 'boots'],
+      hats: [['none', 60], ['cap', 25], ['beanie', 15]],
+      gear: [['none', 60], ['backpack', 20], ['shopping-bag', 20]],
+      bulkBias: 0.01 },
+    { id: 'gilet-hoodie', weight: 11, topShell: 'gilet-over-hoodie',
+      donors: ['tracksuit', 'puffer', 'hoodie-joggers'],
+      bottomShells: ['joggers', 'cargos'], shoeShells: ['trainers'],
+      hats: [['none', 50], ['cap', 35], ['beanie', 15]],
+      gear: [['none', 75], ['crossbody', 25]], bulkBias: 0.02 },
+    { id: 'quarter-zip', weight: 11, topShell: 'quarter-zip',
+      donors: ['sport', 'smart', 'tracksuit'],
+      bottomShells: ['joggers', 'jeans', 'trousers'],
+      shoeShells: ['trainers', 'shoes'],
+      hats: [['none', 70], ['cap', 30]],
+      gear: [['none', 70], ['gym-bag', 15], ['backpack', 15]],
+      bulkBias: 0 }
+  ];
+  var NEW_BY_ID = {};
+  NEW_FAMILIES.forEach(function (f) { NEW_BY_ID[f.id] = f; });
+  /* Role gates: hi-vis/staff keep their readable uniform families
+     (enrichment only); crew stays in roadman-adjacent families;
+     aunty arch only takes coat-like families. */
+  var ROLE_NEW = {
+    crowd: null, resident: null, creator: null,
+    crew: ['parka', 'gilet-hoodie', 'quarter-zip', 'denim-jacket'],
+    aunty: ['knitwear', 'parka', 'rain-jacket'],
+    staff: [], hivis: [],
+    school: ['rain-jacket', 'parka', 'knitwear'],
+    'school-run': ['rain-jacket', 'parka', 'knitwear']
+  };
+  var HAIR_EXPAND = {
+    crop: ['crop', 'buzz', 'fade'], fade: ['fade', 'buzz'],
+    swept: ['swept', 'quiff'], curly: ['curly', 'crop'],
+    long: ['long', 'ponytail', 'braids'], bun: ['bun', 'ponytail'],
+    bald: ['bald'], scarf: ['scarf'], original: ['original']
+  };
+  function detailStyle(hairStyle) {
+    if (hairStyle === 'crop' || hairStyle === 'fade' ||
+        hairStyle === 'buzz' || hairStyle === 'curly') return 'crop';
+    if (hairStyle === 'swept' || hairStyle === 'quiff' ||
+        hairStyle === 'bun') return 'swept';
+    if (hairStyle === 'long' || hairStyle === 'ponytail' ||
+        hairStyle === 'braids') return 'long';
+    return 'original';
+  }
+
+  /* Deterministic overlay. base = wave3 descriptor, palettes = the
+     existing catalogue array (objects with id/family/skin/hair/top/
+     bottom/shoes/accent). Returns a NEW descriptor object; base is
+     never mutated (exact-off re-applies base). Arch never changes:
+     no cmRebuild churn, no body swap. */
+  function describe2(base, palettes) {
+    if (!base || !base.family || !palettes || !palettes.length) return null;
+    var role = String(base.role || 'crowd').toLowerCase();
+    var rng = rngFor('nr-wave8-charanim-v1|' + role + '|' + base.seed +
+                     '|' + base.key);
+    var allowed = Object.prototype.hasOwnProperty.call(ROLE_NEW, role)
+      ? ROLE_NEW[role] : null;
+    var switchP = (allowed && allowed.length === 0) ? 0 : 0.45;
+    var fam = null;
+    if (rng() < switchP) {
+      var pool = allowed
+        ? NEW_FAMILIES.filter(function (f) { return allowed.indexOf(f.id) >= 0; })
+        : NEW_FAMILIES;
+      if (base.arch === 'aunty') {
+        pool = pool.filter(function (f) {
+          return ['knitwear', 'parka', 'rain-jacket'].indexOf(f.id) >= 0;
+        });
+      }
+      if (pool.length) {
+        fam = pickWeighted(rng, pool.map(function (f) { return [f, f.weight]; }));
+      }
+    }
+    var pal = null, i;
+    for (i = 0; i < palettes.length; i++) {
+      if (palettes[i].id === base.paletteId) { pal = palettes[i]; break; }
+    }
+    if (!pal) return null;
+    /* Palette rotation within the donor pool (or own family when not
+       switching): breaks the wave3 family->4-colourways lock while
+       staying inside the 48-palette catalogue. 50% keep, 50% rotate
+       to another catalogue palette from the pool. */
+    if (rng() < 0.5) {
+      var donorIds = fam ? fam.donors : [base.family];
+      var cands = palettes.filter(function (p) {
+        return donorIds.indexOf(p.family) >= 0;
+      });
+      if (cands.length) pal = pick(rng, cands);
+    }
+    var greyHair = (pal.hair === 0x8a8d90 || pal.hair === 0xd8d8de);
+    var ageBand = greyHair ? 'adult-older' : base.ageBand;
+    var hairStyle = pick(rng, HAIR_EXPAND[base.hairStyle] || [base.hairStyle]);
+    /* Accessories: glasses keep the nr211Details geometry; sunglasses
+       reuse it (descriptor distinguishes); scarf/watch are descriptor
+       data for the shell stage. Probability rises on coat-like
+       families for scarves. No new meshes either way. */
+    var accessory = 'none';
+    var accRoll = rng();
+    if (base.glasses) accessory = accRoll < 0.3 ? 'sunglasses' : 'glasses';
+    else if (accRoll < 0.05) accessory = 'sunglasses';
+    else if (accRoll < 0.05 + ((fam && (fam.id === 'parka' ||
+             fam.id === 'knitwear' || fam.id === 'rain-jacket')) ||
+             base.family === 'coat' || base.family === 'aunty' ? 0.14 : 0.04)) {
+      accessory = 'scarf';
+    } else if (accRoll < 0.24) accessory = 'watch';
+    var glasses = base.glasses || accessory === 'sunglasses';
+    var hatKind = base.hat.kind, hatColour = base.hat.colour;
+    var gear = base.gear.slice();
+    var topShell = base.top.shell, bottomShell = base.bottom.shell,
+        shoeShell = base.shoes.shell;
+    var bulk = base.build.bulk, height = base.build.height;
+    if (fam) {
+      topShell = fam.topShell;
+      bottomShell = pick(rng, fam.bottomShells);
+      shoeShell = pick(rng, fam.shoeShells);
+      hatKind = pickWeighted(rng, fam.hats);
+      hatColour = pick(rng, [pal.top, pal.accent, 0x17181c, 0x2c2f33]);
+      var g = pickWeighted(rng, fam.gear);
+      gear = g === 'none' ? [] : [g];
+      bulk = clamp(bulk + fam.bulkBias, 0.92, 1.12);
+    } else if (rng() < 0.35) {
+      /* Enrichment on a kept family: gear variety beyond wave3. */
+      var extra = pick(rng, ['none', 'crossbody', 'backpack', 'bag',
+                             'tote', 'gym-bag', 'shopping-bag']);
+      if (base.family !== 'hi-vis' && base.family !== 'workwear') {
+        gear = extra === 'none' ? [] : [extra];
+      }
+    }
+    /* Finer build steps (0.005) inside the adult bounds: scale only. */
+    height = clamp(Math.round((height + (Math.floor(rng() * 5) - 2) * 0.005) * 200) / 200,
+                   0.94, 1.06);
+    bulk = clamp(Math.round((bulk + (Math.floor(rng() * 5) - 2) * 0.005) * 200) / 200,
+                 0.92, 1.12);
+    if (base.arch === 'aunty') height = clamp(height, 0.94, 1.00);
+    var desc = {
+      v: 2, seed: base.seed, role: base.role,
+      family: fam ? fam.id : base.family,
+      baseFamily: base.family,
+      arch: base.arch, ageBand: ageBand,
+      build: { height: height, bulk: bulk },
+      skin: pal.skin, hair: pal.hair, hairStyle: hairStyle,
+      beard: base.beard, face: base.face, glasses: glasses,
+      accessory: accessory,
+      top: { shell: topShell, colour: pal.top, accent: pal.accent },
+      bottom: { shell: bottomShell, colour: pal.bottom },
+      shoes: { shell: shoeShell, colour: pal.shoes },
+      hat: { kind: hatKind, colour: hatColour },
+      gear: gear, paletteId: pal.id
+    };
+    desc.key = descriptorKey2(desc);
+    return desc;
+  }
+  function descriptorKey2(desc) {
+    return [desc.family, desc.paletteId, desc.arch, desc.ageBand,
+      desc.build.height, desc.build.bulk, desc.hairStyle, desc.beard,
+      desc.face, desc.glasses ? 1 : 0, desc.accessory, desc.top.shell,
+      desc.bottom.shell, desc.shoes.shell, desc.hat.kind,
+      desc.hat.colour, desc.gear.join('+')].join('|');
+  }
+
+  /* ---- Animation polish: pure delta core ----
+     Input snap = pose-bus snapshot shape {weights, phase, clock, seed,
+     speed, run, turnGuard, talk:{speaking,beat,nod},
+     foot:{plantL,plantR,pitchL,pitchR}, climb:{active,air,land}}.
+     prev = previous delta record (mutated/returned, no allocation in
+     the hot path when supplied). dt seconds. Every component is
+     slew-capped so no channel transition can snap: max step
+     0.06 rad/frame at 60fps, far under the audit 0.35 threshold. */
+  var DELTA_FIELDS = ['bodyX', 'bodyY', 'bodyZ', 'armL', 'armR',
+    'foreL', 'foreR', 'legL', 'legR', 'shinL', 'shinR',
+    'headX', 'headY', 'lift'];
+  function freshDelta() {
+    var d = {}, i;
+    for (i = 0; i < DELTA_FIELDS.length; i++) d[DELTA_FIELDS[i]] = 0;
+    d._speed = 0;
+    return d;
+  }
+  function polishDelta(snap, prev, dt) {
+    var out = prev || freshDelta();
+    var w = (snap && snap.weights) || {};
+    var combatW = clamp(w.combat, 0, 1);
+    var suppress = 1 - combatW; /* combat owns the pose entirely */
+    var locoW = clamp(w.locomotion, 0, 1) * suppress;
+    var idleW = clamp(w.idle, 0, 1) * suppress;
+    var talkW = clamp(w.talk, 0, 1) * suppress;
+    var footW = clamp(w.foot, 0, 1) * suppress;
+    var climbW = clamp(w.climb, 0, 1) * suppress;
+    var phase = fin(snap && snap.phase, 0);
+    var clock = fin(snap && snap.clock, 0);
+    var seed = fin(snap && snap.seed, 0);
+    var speed = Math.max(0, fin(snap && snap.speed, 0));
+    var step = clamp(dt, 0, 0.05);
+    var accel = step > 0.001 ? clamp((speed - fin(out._speed, speed)) / step,
+                                      -450, 450) : 0;
+    out._speed = speed;
+    var talk = (snap && snap.talk) || {};
+    var foot = (snap && snap.foot) || {};
+    var plantL = clamp(foot.plantL, 0, 1), plantR = clamp(foot.plantR, 0, 1);
+    var doubleSupport = Math.min(plantL, plantR);
+    var asym = 0.6 + 0.4 * Math.sin(seed * 12.9898);
+    var t = freshDelta();
+    /* Locomotion: shoulder counter-roll damped in double support,
+       per-person arm-swing asymmetry, accel lean (nr46 already adds
+       follow-through; this is half its gain, additive-safe), extra
+       turn counter-yaw at a third of nr94's gain, head stabilisation
+       against bob. Legs untouched: phase/stride is exact by
+       construction (nr103Drive), touching legs would CREATE sliding. */
+    t.bodyZ += Math.sin(phase) * 0.020 * locoW * (1 - 0.5 * doubleSupport);
+    t.bodyY += clamp(-fin(snap && snap.turnGuard, 0) * 0.008, -0.05, 0.05) * locoW;
+    t.bodyX += clamp(-accel * 0.00006, -0.04, 0.04) * locoW;
+    t.armL += Math.sin(phase) * 0.030 * asym * locoW;
+    t.armR -= Math.sin(phase) * 0.030 * (1.4 - asym) * locoW;
+    t.foreL += Math.max(0, Math.sin(phase)) * 0.020 * locoW;
+    t.foreR += Math.max(0, -Math.sin(phase)) * 0.020 * locoW;
+    t.headX += Math.cos(phase * 2) * 0.012 * locoW;
+    /* Foot channel as gate only: planted-foot pitch is already
+       applied by the foot-placement layer; re-applying would double
+       it. Toe-off shin ease on the leaving foot, plant-weighted so a
+       swinging foot is never pitched into the ground. */
+    t.shinL += clamp(foot.pitchL, -0.5, 0.5) * (1 - plantL) * 0.10 * footW * locoW;
+    t.shinR += clamp(foot.pitchR, -0.5, 0.5) * (1 - plantR) * 0.10 * footW * locoW;
+    /* Idle: breathing + slow weight shift + occasional glance.
+       nr94 owns the bigger idle gestures; this is the under-layer. */
+    t.bodyX += Math.sin(clock * 1.9 + seed) * 0.008 * idleW;
+    t.bodyZ += Math.sin(clock * 0.5 + seed * 2.7) * 0.015 * idleW;
+    t.lift += Math.sin(clock * 1.9 + seed) * 0.06 * idleW;
+    var glance = Math.max(0, Math.sin(clock * 0.37 + seed * 3.9));
+    t.headY += Math.sin(clock * 0.52 + seed) * 0.05 * glance * glance * idleW;
+    t.armL += Math.sin(clock * 0.5 + seed * 2.7) * 0.012 * idleW;
+    t.armR -= Math.sin(clock * 0.5 + seed * 2.7) * 0.012 * idleW;
+    /* Talk: head nod (listener stronger), speaking forearm beat.
+       nr94/posebus-cast own the main gesture. */
+    var nod = clamp(talk.nod, -1, 1), beat = clamp(talk.beat, 0, 1);
+    t.headX += nod * (talk.speaking ? 0.018 : 0.032) * talkW;
+    if (talk.speaking) {
+      t.foreR += beat * 0.05 * talkW;
+      t.bodyY += Math.sin(clock * 3 + seed) * 0.02 * talkW;
+    }
+    /* Climb: alternating reach + wall sway + head up. Root/height
+       stays climb-owned; combat already suppressed via weights. */
+    var reach = Math.sin(phase + clock * 2.2);
+    t.armL -= (0.5 + 0.5 * reach) * 0.09 * climbW;
+    t.armR -= (0.5 - 0.5 * reach) * 0.09 * climbW;
+    t.bodyZ += reach * 0.025 * climbW;
+    t.headX -= 0.05 * climbW;
+    t.shinL += 0.04 * climbW;
+    t.shinR += 0.04 * climbW;
+    /* Slew-cap every component toward its target. */
+    var maxStep = Math.max(0.004, 3.6 * step); /* 0.06 @60fps */
+    var capped = 0, i, f, d;
+    for (i = 0; i < DELTA_FIELDS.length; i++) {
+      f = DELTA_FIELDS[i];
+      d = t[f] - out[f];
+      if (d > maxStep) { out[f] += maxStep; capped++; }
+      else if (d < -maxStep) { out[f] -= maxStep; capped++; }
+      else out[f] = t[f];
+    }
+    out._capped = capped;
+    return out;
+  }
+  /* Vehicle entry/exit arc. q = 0..1 progress through the shipped
+     nr32VehiclePose; kind 'in'|'out'. Duck + door-side head turn +
+     reach, all returning to zero at both ends (no snap on handoff
+     to nrVehicleReset, which zeroes the pose). */
+  function entryDelta(kind, q) {
+    q = clamp(q, 0, 1);
+    var arc = (q <= 0 || q >= 1) ? 0 : Math.sin(Math.PI * q);
+    var d = freshDelta();
+    d.bodyX = arc * 0.10;
+    d.headY = arc * (kind === 'out' ? -0.18 : 0.18);
+    d.headX = arc * 0.06;
+    d.armL = -arc * 0.10;
+    d.armR = -arc * 0.10;
+    d.lift = -arc * 0.5;
+    return d;
+  }
+
+  /* Calibration evidence, pure: stride/phase truth from nr103Drive
+     (phase += dt*speed*2pi/stride, stride = 38+26*run+min(14,
+     speed*0.08) — the same formula posebus slideRisk checks, so
+     drift is zero by construction except turn-in-place), cast
+     implied stride from its private phase rate, and transition
+     snapping with/without the slew cap. */
+  function calibration() {
+    function stride(speed, run) {
+      return 38 + 26 * run + Math.min(14, speed * 0.08);
+    }
+    var rows = [], speeds = [24, 48, 95, 140, 195], i, s;
+    for (i = 0; i < speeds.length; i++) {
+      s = speeds[i];
+      var run = s > 95 ? 1 : 0;
+      var phaseRate = s * Math.PI * 2 / stride(s, run);
+      var implied = s * Math.PI * 2 / phaseRate;
+      var castRate = 2.2 + s * 0.055;
+      var castImplied = s * Math.PI * 2 / castRate;
+      rows.push({
+        speed: s, run: run, stride: Math.round(stride(s, run) * 10) / 10,
+        phaseDriftPct: Math.round(Math.abs(implied - stride(s, run)) /
+                                   stride(s, run) * 1000) / 10,
+        castImpliedStride: Math.round(castImplied * 10) / 10,
+        castStrideRatio: Math.round(castImplied / stride(s, run) * 100) / 100
+      });
+    }
+    /* Snapping: worst-case target jump (idle -> climb+talk at full
+       weight in one frame) through polishDelta vs raw target. */
+    var prev = freshDelta(), maxStepSeen = 0, frames = 0;
+    var snapHot = {
+      weights: { idle: 0, locomotion: 0, talk: 1, foot: 1, climb: 1, combat: 0 },
+      phase: 1.2, clock: 3, seed: 0.7, speed: 0, turnGuard: 6,
+      talk: { speaking: 1, beat: 1, nod: 1 },
+      foot: { plantL: 0, plantR: 1, pitchL: 0.5, pitchR: -0.5 }
+    };
+    var before = {};
+    DELTA_FIELDS.forEach(function (f) { before[f] = prev[f]; });
+    polishDelta(snapHot, prev, 1 / 60);
+    DELTA_FIELDS.forEach(function (f) {
+      maxStepSeen = Math.max(maxStepSeen, Math.abs(prev[f] - before[f]));
+    });
+    var guard = 0;
+    while (prev._capped > 0 && guard++ < 120) {
+      polishDelta(snapHot, prev, 1 / 60);
+      frames++;
+    }
+    /* Arbitration suppression: combat at full weight must zero all
+       polish targets (converged), climb must not be zeroed by talk. */
+    var prevC = freshDelta();
+    var snapCombat = {
+      weights: { idle: 0, locomotion: 0, talk: 0, foot: 0, climb: 0.15, combat: 1 },
+      phase: 0.5, clock: 1, seed: 0.3, speed: 60, turnGuard: 3,
+      talk: { speaking: 1, beat: 1, nod: 1 },
+      foot: { plantL: 1, plantR: 0, pitchL: 0.4, pitchR: 0 }
+    };
+    for (i = 0; i < 90; i++) polishDelta(snapCombat, prevC, 1 / 60);
+    var combatMax = 0;
+    DELTA_FIELDS.forEach(function (f) {
+      combatMax = Math.max(combatMax, Math.abs(prevC[f]));
+    });
+    return {
+      strideRows: rows,
+      turnInPlace: 'pace floor min(15,|yawRate|*2) advances phase ' +
+        'without translation by design (turn step shuffle)',
+      snap: {
+        worstFrameStepRad: Math.round(maxStepSeen * 1000) / 1000,
+        auditThresholdRad: 0.35,
+        settleFrames: frames + 1
+      },
+      combatSuppressionMaxRad: Math.round(combatMax * 1000) / 1000
+    };
+  }
+
+  function censusWith(descApi, n) {
+    n = fin(n, 0) > 0 ? Math.floor(n) : 2000;
+    var before = descApi.census(n);
+    var palettes = descApi.palettes();
+    var seen = {}, famSeen = {}, palSeen = {}, accSeen = {},
+        hairSeen = {}, gearSeen = {};
+    var unique = 0, switched = 0, i, base, d2;
+    for (i = 0; i < n; i++) {
+      base = descApi.describe('census:' + i, { role: 'crowd' });
+      d2 = describe2(base, palettes);
+      if (!d2) continue;
+      if (!seen[d2.key]) { seen[d2.key] = 1; unique++; }
+      famSeen[d2.family] = (famSeen[d2.family] || 0) + 1;
+      palSeen[d2.paletteId] = 1;
+      accSeen[d2.accessory] = (accSeen[d2.accessory] || 0) + 1;
+      hairSeen[d2.hairStyle] = 1;
+      gearSeen[d2.gear[0] || 'none'] = (gearSeen[d2.gear[0] || 'none'] || 0) + 1;
+      if (d2.family !== d2.baseFamily) switched++;
+    }
+    return {
+      n: n,
+      before: before,
+      after: {
+        unique: unique,
+        uniquePct: Math.round(unique / n * 1000) / 10,
+        familiesUsed: Object.keys(famSeen).length,
+        byFamily: famSeen,
+        palettesUsed: Object.keys(palSeen).length,
+        paletteCatalogue: palettes.length,
+        accessories: accSeen,
+        hairStylesUsed: Object.keys(hairSeen).length,
+        gear: gearSeen,
+        familySwitchedPct: Math.round(switched / n * 1000) / 10
+      }
+    };
+  }
+
+  var core = {
+    version: VERSION, killKey: KILL_KEY,
+    NEW_FAMILIES: NEW_FAMILIES, ROLE_NEW: ROLE_NEW,
+    describe2: describe2, descriptorKey2: descriptorKey2,
+    detailStyle: detailStyle, polishDelta: polishDelta,
+    entryDelta: entryDelta, freshDelta: freshDelta,
+    calibration: calibration,
+    selfTest: function () { var st=this.state(); return { ok: st.errors===0 && st.paletteCatalogue===48, checks:[{name:'no-errors',ok:st.errors===0},{name:'palette-48',ok:st.paletteCatalogue===48}] }; }, censusWith: censusWith,
+    DELTA_FIELDS: DELTA_FIELDS.slice()
+  };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = core;
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave8CharAnim) return;
+
+  var ST = {
+    enabled: false, killed: false, wrappedMake: false, wrappedCam: false,
+    dressed: [], dressedN: 0, reverted: 0, refused: 0, refusals: {},
+    paletteChanges: 0, hatChanges: 0, detailChanges: 0,
+    polishedFrames: 0, polishedFigs: 0, polishSkipped: 0,
+    entryFrames: 0, errors: 0, lastError: null
+  };
+  function err(e) { ST.errors++; ST.lastError = String((e && e.message) || e); }
+  try {
+    ST.killed = (typeof localStorage !== 'undefined' &&
+                 localStorage.getItem(KILL_KEY) === '0');
+  } catch (e) { ST.killed = false; }
+  ST.enabled = !ST.killed;
+
+  var CROWD_ARCHS = { male: 1, maleB: 1, female: 1, bulky: 1, aunty: 1 };
+  function refuse(reason) {
+    ST.refused++;
+    ST.refusals[reason] = (ST.refusals[reason] || 0) + 1;
+    return false;
+  }
+  function setMatHex(mat, hex) {
+    try {
+      if (mat && mat.color && typeof mat.color.setHex === 'function' &&
+          isFinite(hex)) mat.color.setHex(hex);
+    } catch (e) { err(e); }
+  }
+  function detailSig(desc) {
+    var style = desc.arch === 'aunty' ? 'original' : detailStyle(desc.hairStyle);
+    return [style, desc.beard, desc.face, desc.glasses ? 1 : 0,
+            desc.hair].join('|');
+  }
+  function applyVisual(fig, desc, priorDesc) {
+    var u = fig.userData;
+    var descApi = window.__NRDescriptor;
+    var pal = descApi && descApi.paletteFor ? descApi.paletteFor(desc) : null;
+    if (pal) {
+      setMatHex(u.jm, pal.top); setMatHex(u.lm, pal.bottom);
+      setMatHex(u.sm, pal.skin); setMatHex(u.shoeM, pal.shoes);
+      if (u.cmb && (!priorDesc || priorDesc.paletteId !== desc.paletteId) &&
+          typeof cmSetPalette === 'function') {
+        try { cmSetPalette(fig, pal); ST.paletteChanges++; }
+        catch (e) { err(e); }
+      }
+    }
+    if (u.cmb && u.cmb.outer && u.cmb.outer.scale &&
+        typeof u.cmb.outer.scale.set === 'function' &&
+        typeof TS_SCALE !== 'undefined' && isFinite(TS_SCALE) && TS_SCALE > 0) {
+      u.cmb.outer.scale.set(TS_SCALE * desc.build.bulk,
+                            TS_SCALE * desc.build.height,
+                            TS_SCALE * desc.build.bulk);
+    }
+    if ((!priorDesc || priorDesc.hat.kind !== desc.hat.kind ||
+         priorDesc.hat.colour !== desc.hat.colour) &&
+        typeof setHat === 'function') {
+      try { setHat(fig, desc.hat.kind, desc.hat.colour); ST.hatChanges++; }
+      catch (e) { err(e); }
+    }
+    if (u.cmb && u.cmb.pivots && typeof nr211Details === 'function' &&
+        (!priorDesc || detailSig(priorDesc) !== detailSig(desc))) {
+      try {
+        nr211Details(u.cmb.pivots, {
+          hairStyle: desc.arch === 'aunty' ? 'original'
+                                           : detailStyle(desc.hairStyle),
+          beard: desc.beard, face: desc.face,
+          glasses: desc.glasses ? 1 : 0,
+          hair: desc.hair, skin: desc.skin
+        });
+        ST.detailChanges++;
+      } catch (e) { err(e); }
+    }
+  }
+  function overlay(fig) {
+    if (!ST.enabled) return refuse('kill-switch');
+    var u = fig && fig.userData;
+    if (!u) return refuse('no-figure');
+    if (u.nrWave8) return refuse('already-overlaid');
+    if (!u.nr102Civilian) return refuse('not-crowd');
+    if (u.hmOn || u.glbOn) return refuse('hero-body-worn');
+    try {
+      if (typeof player !== 'undefined' && player && fig === player.fig) {
+        return refuse('player-figure');
+      }
+    } catch (e) { /* player not in scope yet */ }
+    var curArch = u.cmb && u.cmb.arch;
+    if (curArch && !CROWD_ARCHS[curArch]) return refuse('named-arch');
+    var prior = u.nrDescriptor;
+    if (!prior || prior.v !== 1) return refuse('no-wave3-descriptor');
+    var descApi = window.__NRDescriptor;
+    if (!descApi || !descApi.palettes) return refuse('no-descriptor-api');
+    var desc2 = describe2(prior, descApi.palettes());
+    if (!desc2) return refuse('describe2-null');
+    applyVisual(fig, desc2, prior);
+    u.nrDescriptor = desc2;
+    u.nrDescriptorKey = desc2.key;
+    u.nrWave8 = desc2;
+    ST.dressed.push({ fig: fig, prior: prior, desc2: desc2 });
+    if (ST.dressed.length > 512) {
+      ST.dressed.splice(0, ST.dressed.length - 512);
+    }
+    ST.dressedN++;
+    return true;
+  }
+  function revertOne(rec) {
+    var fig = rec.fig, u = fig && fig.userData;
+    if (!u || u.nrWave8 !== rec.desc2) return false;
+    applyVisual(fig, rec.prior, rec.desc2);
+    u.nrDescriptor = rec.prior;
+    u.nrDescriptorKey = rec.prior.key;
+    delete u.nrWave8;
+    return true;
+  }
+  function dressExisting() {
+    var n = 0;
+    try {
+      if (typeof CM === 'undefined' || !CM || !CM.figs) return 0;
+      CM.figs.slice().forEach(function (fig) {
+        var u = fig && fig.userData;
+        if (u && u.nr102Civilian && u.nrDescriptor && !u.nrWave8) {
+          if (overlay(fig)) n++;
+        }
+      });
+    } catch (e) { err(e); }
+    return n;
+  }
+
+  /* ---- pose polish tick (camPlace outermost) ---- */
+  var polishRecs = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+  var lastTickMs = 0, tickFrame = 0;
+  function applyDelta(fig, d) {
+    var u = fig.userData;
+    if (!u || !u.body) return;
+    u.body.rotation.x += d.bodyX;
+    u.body.rotation.y += d.bodyY;
+    u.body.rotation.z += d.bodyZ;
+    u.body.position.y += d.lift;
+    if (u.armL && u.armL.sh) u.armL.sh.rotation.x += d.armL;
+    if (u.armR && u.armR.sh) u.armR.sh.rotation.x += d.armR;
+    if (u.armL && u.armL.fore) u.armL.fore.rotation.x += d.foreL;
+    if (u.armR && u.armR.fore) u.armR.fore.rotation.x += d.foreR;
+    if (u.legL && u.legL.hip) u.legL.hip.rotation.x += d.legL;
+    if (u.legR && u.legR.hip) u.legR.hip.rotation.x += d.legR;
+    if (u.legL && u.legL.shin) u.legL.shin.rotation.x += d.shinL;
+    if (u.legR && u.legR.shin) u.legR.shin.rotation.x += d.shinR;
+    var head = u.cmb && u.cmb.pivots && u.cmb.pivots.Head;
+    if (head && head.userData && head.userData.nr80Neutral) {
+      var neu = head.userData.nr80Neutral;
+      head.rotation.x = neu[0] + d.headX;
+      /* nr80HeadLook already wrote rotation.y this frame; add only
+         the delta on top of its value, never accumulate. */
+      head.rotation.y += d.headY;
+    }
+    try {
+      if (u.cmbOn && typeof cmSyncPose === 'function') {
+        cmSyncPose(fig, u.nr93Step);
+      } else if (u.glbOn && typeof tsSyncPose === 'function') {
+        tsSyncPose(fig, u.nr93Step);
+      }
+    } catch (e) { err(e); }
+  }
+  function polishTick() {
+    if (!ST.enabled) return;
+    var now = (typeof performance !== 'undefined' && performance.now)
+      ? performance.now() : Date.now();
+    var dt = lastTickMs ? clamp((now - lastTickMs) / 1000, 0, 0.05) : 1 / 60;
+    lastTickMs = now;
+    tickFrame++;
+    ST.polishedFrames++;
+    var bus = window.__NRPoseBus;
+    var polished = 0;
+    try {
+      var figs = (typeof CM !== 'undefined' && CM && CM.figs) ? CM.figs : [];
+      for (var i = 0; i < figs.length && polished < 40; i++) {
+        var fig = figs[i], u = fig && fig.userData;
+        if (!u || fig.visible === false || u.hmOn) continue;
+        var arch = u.cmb && u.cmb.arch;
+        var isPlayer = false;
+        try {
+          isPlayer = (typeof player !== 'undefined' && player &&
+                      fig === player.fig);
+        } catch (e) { isPlayer = false; }
+        if (!isPlayer && arch && !CROWD_ARCHS[arch]) continue;
+        if (!bus || !bus.snapshot) { ST.polishSkipped++; continue; }
+        var snap = bus.snapshot(fig);
+        if (!snap || now - snap.t > 120) { ST.polishSkipped++; continue; }
+        var rec = polishRecs ? polishRecs.get(fig) : null;
+        if (!rec) {
+          rec = { delta: freshDelta(), frame: 0 };
+          if (polishRecs) polishRecs.set(fig, rec);
+        }
+        if (rec.frame === tickFrame) continue;
+        rec.frame = tickFrame;
+        polishDelta(snap, rec.delta, dt);
+        applyDelta(fig, rec.delta);
+        polished++;
+      }
+      /* Vehicle entry/exit: player pose is owned by nrVehicleTick,
+         snapshot may be stale; polish from the shipped state seam. */
+      if (typeof window.__NRVehicleState === 'function') {
+        var vs = window.__NRVehicleState();
+        if (vs && typeof player !== 'undefined' && player && player.fig) {
+          var dur = vs.kind === 'out' ? 0.82 : 0.78;
+          var q = clamp(fin(vs.t, 0) / dur, 0, 1);
+          if (q > 0 && q < 1) {
+            applyDelta(player.fig, entryDelta(vs.kind, q));
+            ST.entryFrames++;
+          }
+        }
+      }
+    } catch (e) { err(e); }
+    ST.polishedFigs += polished;
+  }
+
+  var origMake = null, wrappedMake = null, origCam = null, wrappedCam = null;
+  function install() {
+    if (!ST.enabled) return;
+    try {
+      if (typeof makeFigure === 'function' && !makeFigure.__nrWave8Wrapped) {
+        origMake = makeFigure;
+        wrappedMake = function (jacketColor, legColor, skinColor, opts) {
+          var fig = origMake.apply(this, arguments);
+          try {
+            if (ST.enabled && fig && opts && opts.nr102Civilian) overlay(fig);
+          } catch (e) { err(e); }
+          return fig;
+        };
+        wrappedMake.__nrWave8Wrapped = true;
+        makeFigure = wrappedMake;
+        ST.wrappedMake = true;
+      }
+    } catch (e) { err(e); }
+    try {
+      if (typeof camPlace === 'function' && !camPlace.__nrWave8Wrapped) {
+        origCam = camPlace;
+        wrappedCam = function () {
+          var ret = origCam.apply(this, arguments);
+          try { polishTick(); } catch (e) { err(e); }
+          return ret;
+        };
+        wrappedCam.__nrWave8Wrapped = true;
+        camPlace = wrappedCam;
+        ST.wrappedCam = true;
+      }
+    } catch (e) { err(e); }
+  }
+  function uninstall() {
+    try {
+      if (ST.wrappedMake && typeof makeFigure !== 'undefined' &&
+          makeFigure === wrappedMake && origMake) makeFigure = origMake;
+    } catch (e) { err(e); }
+    try {
+      if (ST.wrappedCam && typeof camPlace !== 'undefined' &&
+          camPlace === wrappedCam && origCam) camPlace = origCam;
+    } catch (e) { err(e); }
+    ST.wrappedMake = false;
+    ST.wrappedCam = false;
+  }
+
+  if (ST.enabled) {
+    install();
+    dressExisting();
+  }
+  window.__NRWave8CharAnim = {
+    version: VERSION, killKey: KILL_KEY, core: core,
+    describe2: function (base) {
+      var descApi = window.__NRDescriptor;
+      return descApi ? describe2(base, descApi.palettes()) : null;
+    },
+    census: function (n) {
+      var descApi = window.__NRDescriptor;
+      return descApi ? censusWith(descApi, n) : null;
+    },
+    calibration: calibration,
+    overlay: overlay,
+    state: function () {
+      var descApi = window.__NRDescriptor;
+      return {
+        version: VERSION, enabled: ST.enabled, killed: ST.killed,
+        wrappedMake: ST.wrappedMake, wrappedCam: ST.wrappedCam,
+        dressed: ST.dressed.length, dressedTotal: ST.dressedN,
+        reverted: ST.reverted, refused: ST.refused,
+        refusals: ST.refusals,
+        paletteChanges: ST.paletteChanges, hatChanges: ST.hatChanges,
+        detailChanges: ST.detailChanges,
+        polishedFrames: ST.polishedFrames, polishedFigs: ST.polishedFigs,
+        polishSkipped: ST.polishSkipped, entryFrames: ST.entryFrames,
+        newFamilies: NEW_FAMILIES.length,
+        paletteCatalogue: descApi && descApi.palettes
+          ? descApi.palettes().length : null,
+        errors: ST.errors, lastError: ST.lastError
+      };
+    },
+    off: function () {
+      ST.enabled = false;
+      uninstall();
+      var restored = 0;
+      for (var i = ST.dressed.length - 1; i >= 0; i--) {
+        try { if (revertOne(ST.dressed[i])) restored++; }
+        catch (e) { err(e); }
+      }
+      ST.dressed = [];
+      ST.reverted += restored;
+      return 'wave8 charanim off (' + restored +
+             ' descriptors reverted to wave3, wraps removed)';
+    },
+    on: function () {
+      ST.enabled = true;
+      install();
+      var n = dressExisting();
+      return 'wave8 charanim on (' + n + ' existing crowd overlaid)';
+    }
+  };
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -77653,7 +80852,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'crashfix-contracts-4';
+  var VERSION = 'wave8-contracts-5';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -77760,7 +80959,12 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.u0.off': 'flag-off',
     'dale.wave3Social.v1': 'mirror',
     'dale.econTxLedger.v1': 'mirror',
-    'dale.gossip.v1': 'mirror'
+    'dale.gossip.v1': 'mirror',
+    'dale.wave8NamedEnabled.v1': 'flag-on',
+    'dale.wave8GossipEnabled.v1': 'flag-on',
+    'dale.wave8NpcAiEnabled.v1': 'flag-on',
+    'dale.wave8CharAnimEnabled.v1': 'flag-on',
+    'dale.wave8Gossip.v1': 'mirror'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -77843,15 +81047,15 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   var WRAP_ORDER = freezeMap({
     animateFigure: ['base L5385', 'heroModel L33347', 'nr49-chico-head L37415',
       'cast-motion L38708', 'combat-feel L39391', 'foot-placement L39778',
-      'nr-motion L41013', 'nr-npcs L42349', 'fix-art L45606', 'wave3-pose-bus-setter'],
+      'nr-motion L41013', 'nr-npcs L42349', 'fix-art L45606', 'wave3-pose-bus-setter', 'wave8-named-dwell', 'wave8-named-restore'],
     camPlace: ['base L2659', 'd50-driving L22728', 'cc-camera L24002',
       'pitch-v30.88 L25644', 'v2-camfix L38500', 'nr-motion L40901',
-      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter'],
+      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore'],
     findInteract: ['base L10105', 's3-steal L15343', 'leader-car L15602',
       'parley-gate L21908', 'tl85-target-lock L34154', 'wave6-bughunt-reconcile'],
     doInteract: ['base L10120', 'cv36 L18162', 'en37 L18824',
       'nm39 L19797', 'r74-standing L31131', 'r76-relationships L32282',
-      'wave0-economy', 'wave3-social-wrap', 'wave3-social-restore'],
+      'wave0-economy', 'wave3-social-wrap', 'wave3-social-restore', 'wave8-gossip', 'wave8-gossip-restore'],
     updatePolice: ['base L11384', 'p51-timing L23105', 'fix-police L41939', 'wave0-arrest-routing', 'wave3-police-knowledge'],
     completeJob: ['base L8892', 'r74 L31043', 't75 L31684', 'economy-completion L43975'],
     makeCall: ['base L8859', 'mi94 L35949', 'v2 L38508', 'economy-completion L43910', 'wave0-jobs-trust', 'wave0-economy'],
@@ -78038,7 +81242,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 82,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 87,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
