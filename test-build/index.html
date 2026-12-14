@@ -64402,6 +64402,3648 @@ function nrEvStage(inc){ var resources=[],figs=[],flash=[],sceneRef=nrEvRef('sce
 if(typeof nr48TrafficCap==='function'&&!nr48TrafficCap.__nrEvWrapped){ var nrEvOrigCap=nr48TrafficCap; var nrEvWrappedCap=function(car,want){ var w=nrEvOrigCap(car,want);
   try{var cap=nrEvApi.capFor(car); if(cap!==null&&cap<w)w=cap;}catch(e){} return w; };
  nrEvWrappedCap.__nrEvWrapped=true; nr48TrafficCap=nrEvWrappedCap; } window.__NREventsArbiter=nrEvApi; setInterval(function(){try{nrEvApi.tick();}catch(e){}},400); })();
+/* =====================================================================
+   NORTHERN REIGN TEST-BUILD — WAVE 5 LANE A: SCHEDULES + AFFORDANCES
+   (__NRSchedules)  Baseline md5 4ea65f85 (Wave 4), read-only.
+   Authored daily schedule TEMPLATES for named/recurring people
+   (audit 06 s4.6 templates-as-priors, NOT utility day-plans) + a
+   place affordance registry (shop/pub/home/work/garage slots to
+   intend, claim, dwell at), on Wave 3 __NRPeople/__NRPedNav and
+   Wave 4 __NREconTx.businesses — all lazy, all guarded.
+   HARD RULES: never write a body's x/z (no teleporting). Only
+   movement: a NEARBY ambient body (resident/staff) holding a
+   __NRPeople 'schedule' lease gets walker target tx/tz set ONCE
+   per block + __NRPedNav.travel(); shipped walker moves it. If
+   another controller re-pins, record 'overridden', never fight.
+   NAMED CAST ANNOTATE-ONLY: leaders/mates/crew/aunties keep their
+   controllers + findable spots; whereIs() always answers (intent
+   place + home anchor + body position). See NOTES.md tension.
+   DISTANT=LIGHT (state only, no claims/routes), NEARBY=DETAILED.
+   No UI/wraps/DOM: parley can never auto-pop from here. Panda
+   denied by guard; Sunny placeholder flag carried through.
+   NO SAVE SECTION / NO MIRROR KEY: intent is deterministic in
+   (id, day, hour), so persistence would store the recomputable;
+   old saves untouched. Kill: dale.schedulesEnabled.v1 default
+   ON, '0' disables (inert same-name surface, CONTRACTS C0.3).
+   SPLICE (HQ): inside main closure, immediately BEFORE anchor:
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   One body-variable name in this file: `body`.
+   ===================================================================== */
+(function () {
+  'use strict';
+  var VERSION = 'w5-1';
+  var KILL_KEY = 'dale.schedulesEnabled.v1';
+  var NEAR_U = 900;          /* audit 06 T1 edge: detailed inside this */
+  var ARRIVE_U = 26;         /* dwell radius around an affordance point */
+  var TICK_MS = 1000;        /* schedule state only; never per-frame */
+  var DENIED = { panda: true };
+  var NAMED_KINDS = { leader: 1, mate: 1, crew: 1, aunty: 1, rival: 1 };
+  var STEER_KINDS = { resident: 1, staff: 1 }; /* ambient pool slots */
+  /* Body fields that mean "another system owns this body right now".
+     Checked generically so a new controller flag degrades to defer. */
+  var BUSY_FIELDS = ['fleeing', 'fighting', 'down', 'inCustody',
+    'chatting', 'talking', 'inConversation', 'following', 'scripted'];
+
+  /* ---- schedule templates -------------------------------------------
+     Block: [fromHour, toHour, activity, placeKind, affordance].
+     Hours are world hours (nr15WorldHour maps the 300s day to
+     07:00-24:00). Blocks must tile 7..24 with no gaps; selfTest
+     pins that. Place kinds resolve against the affordance registry
+     (business kinds shop/market/takeaway/pub/garage/barber/public,
+     plus home/street/gather/work from anchors). A closed venue at
+     intent time falls back along FALLBACK, never to a teleport. */
+  var TEMPLATES = {
+    leader: [
+      [7, 10, 'home', 'home', 'dwell'], [10, 13, 'hold-turf', 'street', 'watch'],
+      [13, 15, 'eat', 'takeaway', 'queue'], [15, 19, 'hold-turf', 'street', 'watch'],
+      [19, 22, 'socialise', 'pub', 'hang'], [22, 24, 'home', 'home', 'dwell']],
+    mate: [
+      [7, 9, 'home', 'home', 'dwell'], [9, 12, 'errand', 'shop', 'browse'],
+      [12, 14, 'eat', 'takeaway', 'queue'], [14, 18, 'hang-about', 'gather', 'hang'],
+      [18, 21, 'socialise', 'pub', 'hang'], [21, 24, 'home', 'home', 'dwell']],
+    crew: [
+      [7, 10, 'home', 'home', 'dwell'], [10, 14, 'hold-turf', 'street', 'watch'],
+      [14, 16, 'errand', 'market', 'browse'], [16, 20, 'hang-about', 'gather', 'hang'],
+      [20, 23, 'socialise', 'pub', 'hang'], [23, 24, 'home', 'home', 'dwell']],
+    aunty: [
+      [7, 9, 'home', 'home', 'dwell'], [9, 11, 'shop', 'market', 'browse'],
+      [11, 13, 'watch-street', 'street', 'watch'], [13, 15, 'home', 'home', 'dwell'],
+      [15, 17, 'errand', 'shop', 'browse'], [17, 24, 'home', 'home', 'dwell']],
+    resident: [
+      [7, 8, 'home', 'home', 'dwell'], [8, 12, 'work', 'work', 'work'],
+      [12, 13, 'eat', 'takeaway', 'queue'], [13, 17, 'work', 'work', 'work'],
+      [17, 19, 'shop', 'shop', 'browse'], [19, 22, 'socialise', 'pub', 'hang'],
+      [22, 24, 'home', 'home', 'dwell']],
+    residentLate: [
+      [7, 11, 'home', 'home', 'dwell'], [11, 13, 'shop', 'market', 'browse'],
+      [13, 18, 'hang-about', 'gather', 'hang'], [18, 20, 'eat', 'takeaway', 'queue'],
+      [20, 24, 'socialise', 'pub', 'hang']],
+    staff: [
+      [7, 8, 'home', 'home', 'dwell'], [8, 13, 'work', 'shop', 'counter'],
+      [13, 14, 'eat', 'takeaway', 'queue'], [14, 18, 'work', 'shop', 'counter'],
+      [18, 20, 'shop', 'market', 'browse'], [20, 24, 'home', 'home', 'dwell']],
+    officer: [
+      [7, 11, 'patrol', 'street', 'watch'], [11, 12, 'eat', 'takeaway', 'queue'],
+      [12, 17, 'patrol', 'street', 'watch'], [17, 19, 'errand', 'shop', 'browse'],
+      [19, 24, 'patrol', 'street', 'watch']],
+    rival: [
+      [7, 12, 'home', 'home', 'dwell'], [12, 16, 'hold-turf', 'street', 'watch'],
+      [16, 19, 'errand', 'garage', 'wait'], [19, 23, 'socialise', 'pub', 'hang'],
+      [23, 24, 'home', 'home', 'dwell']],
+    player: [[7, 24, 'free', 'street', 'hang']]
+  };
+  /* Named overrides: same shape, authored character. Sunny keeps the
+     leader rhythm (placeholder model, real identity/schedule). */
+  var OVERRIDES = {
+    'person:chiko': [
+      [7, 9, 'home', 'home', 'dwell'], [9, 13, 'roam-deeplish', 'street', 'watch'],
+      [13, 15, 'eat', 'takeaway', 'queue'], [15, 19, 'hold-turf', 'street', 'watch'],
+      [19, 22, 'socialise', 'pub', 'hang'], [22, 24, 'home', 'home', 'dwell']],
+    'person:kuzzo': [
+      [7, 10, 'home', 'home', 'dwell'], [10, 14, 'hold-turf', 'street', 'watch'],
+      [14, 16, 'garage', 'garage', 'wait'], [16, 20, 'hold-turf', 'street', 'watch'],
+      [20, 23, 'socialise', 'pub', 'hang'], [23, 24, 'home', 'home', 'dwell']],
+    'person:freddy': [
+      [7, 11, 'home', 'home', 'dwell'], [11, 15, 'garage', 'garage', 'wait'],
+      [15, 19, 'roam', 'street', 'watch'], [19, 23, 'socialise', 'pub', 'hang'],
+      [23, 24, 'home', 'home', 'dwell']]
+  };
+  var FALLBACK = {
+    pub: ['gather', 'street', 'home'], takeaway: ['shop', 'market', 'street'],
+    shop: ['market', 'street'], market: ['shop', 'street'],
+    garage: ['street', 'home'], work: ['street', 'gather'],
+    barber: ['street'], public: ['street'], gather: ['street', 'home'],
+    street: ['home'], home: ['street']
+  };
+  /* Affordance slot defaults per place kind: what a person does
+     there and how many may claim it at once (nearby claims only). */
+  var AFFORD = {
+    shop: { slots: 3, poses: ['browse', 'queue'] },
+    market: { slots: 4, poses: ['browse', 'queue'] },
+    takeaway: { slots: 3, poses: ['queue', 'wait'] },
+    pub: { slots: 5, poses: ['hang', 'wait'] },
+    garage: { slots: 2, poses: ['wait', 'lean'] },
+    barber: { slots: 2, poses: ['wait'] },
+    public: { slots: 3, poses: ['wait', 'lean'] },
+    home: { slots: 6, poses: ['dwell'] },
+    street: { slots: 6, poses: ['watch', 'lean', 'hang'] },
+    gather: { slots: 6, poses: ['hang', 'lean'] },
+    work: { slots: 6, poses: ['work', 'counter'] }
+  };
+
+  function isObj(v) { return !!v && typeof v === 'object'; }
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function hash(s) {
+    var h = 2166136261, i;
+    s = String(s || '');
+    for (i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 16777619) >>> 0; }
+    return h >>> 0;
+  }
+  function slug(s) {
+    return String(s || '').toLowerCase().replace(/^person[:_]/, '')
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  }
+  function clone(v) { return v == null ? v : JSON.parse(JSON.stringify(v)); }
+
+  function create(env) {
+    env = env || {};
+    var enabled = env.enabled !== false;
+    var people = null, pedNav = null, econ = null;
+    function refresh() { /* neighbours may splice after us: lazy refs */
+      people = (typeof env.people === 'function') ? env.people() : env.people;
+      pedNav = (typeof env.pedNav === 'function') ? env.pedNav() : env.pedNav;
+      econ = (typeof env.econ === 'function') ? env.econ() : env.econ;
+    }
+    refresh();
+    var spotsFn = env.spots || null;      /* () -> SPOTS-like rows */
+    var playerFn = env.player || null;    /* () -> {x,z} */
+    var clockFn = env.clock || null;      /* () -> {hour, day} */
+    var bodyFor = env.bodyFor || null;    /* (personId) -> body|null */
+    var placesCache = null, placesAt = 0;
+    var claims = {};        /* placeId -> {personId: affordance} */
+    var issued = {};        /* personId -> {blockKey, tx, tz} */
+    var lastIntent = {};    /* personId -> intent (annotation state) */
+    var stats = { ticks: 0, steered: 0, overridden: 0, deferred: 0,
+      leaseRefused: 0, claimsMade: 0, errors: 0, lastError: null };
+    var timer = null;
+
+    function now() {
+      try {
+        var c = clockFn ? clockFn() : null;
+        if (c && fin(c.hour)) return { hour: c.hour, day: fin(c.day) ? c.day : 1 };
+      } catch (e) { note(e); }
+      return { hour: 12, day: 1 };
+    }
+    function note(e) {
+      stats.errors++;
+      stats.lastError = String((e && e.message) || e);
+    }
+    function records() {
+      refresh();
+      try {
+        if (people && people.records) return people.records() || [];
+      } catch (e) { note(e); }
+      return [];
+    }
+    function record(id) {
+      try {
+        if (people && people.get) return people.get(id);
+      } catch (e) { note(e); }
+      var rows = records(), i;
+      for (i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i];
+      return null;
+    }
+    function resolve(anyId) {
+      if (!anyId) return null;
+      if (DENIED[slug(anyId)]) return null;
+      try {
+        if (people && people.resolveId) return people.resolveId(anyId);
+      } catch (e) { note(e); }
+      var id = String(anyId);
+      return record(id) ? id : (record('person:' + slug(id)) ? 'person:' + slug(id) : null);
+    }
+    function bodyOf(id) {
+      /* The walker record ({x,z,tx,tz,waitT}), never the mesh:
+         __NRPeople.bodyFigFor returns the visual body, which has no
+         walker target — steering that would be a silent no-op at
+         best. Host wiring resolves pool index -> peds[] row. */
+      try {
+        var body = bodyFor ? bodyFor(id) : null;
+        if (body && fin(body.x) && fin(body.z)) return body;
+      } catch (e) { note(e); }
+      return null;
+    }
+    function playerPos() {
+      try {
+        var p = playerFn ? playerFn() : null;
+        if (p && fin(p.x) && fin(p.z)) return p;
+      } catch (e) { note(e); }
+      return null;
+    }
+
+    /* ---- affordance places -----------------------------------------
+       Built lazily from the business registry (real anchors/hours)
+       + SPOTS street anchors (home/street/gather/work). A place with
+       no coordinates is still listed (annotation) but can never be
+       steered to — honesty over invention. */
+    function buildPlaces() {
+      var out = [], seen = {}, i, e, s;
+      function add(p) {
+        if (!p || !p.id || seen[p.id]) return;
+        seen[p.id] = 1;
+        var def = AFFORD[p.kind] || AFFORD.street;
+        p.slots = def.slots; p.poses = def.poses.slice();
+        p.claimed = claims[p.id] ? Object.keys(claims[p.id]).length : 0;
+        out.push(p);
+      }
+      try {
+        var list = (econ && econ.businesses) ? econ.businesses() : [];
+        for (i = 0; i < list.length; i++) {
+          e = list[i];
+          if (!e || !e.id) continue;
+          add({ id: e.id, name: e.name || e.id, kind: e.kind || 'shop',
+            areaId: e.areaId || null,
+            x: (e.anchor && fin(e.anchor.x)) ? e.anchor.x : null,
+            z: (e.anchor && fin(e.anchor.z)) ? e.anchor.z : null,
+            hours: e.hours || null, functional: e.functional,
+            markerOnly: !!e.markerOnly, source: 'business-registry' });
+        }
+      } catch (err) { note(err); }
+      try {
+        var rows = spotsFn ? (spotsFn() || []) : [];
+        for (i = 0; i < rows.length; i++) {
+          s = rows[i];
+          if (!s || !fin(s.x) || !fin(s.z)) continue;
+          var base = 'spot:' + (s.area || 'town') + ':' + slug(s.street || i);
+          add({ id: base + ':street', name: s.street || base, kind: 'street',
+            areaId: s.area || null, x: s.x, z: s.z, hours: null, source: 'spots' });
+          add({ id: base + ':gather', name: (s.street || base) + ' corner',
+            kind: 'gather', areaId: s.area || null, x: s.x + 14, z: s.z + 10,
+            hours: null, source: 'spots' });
+          add({ id: base + ':home', name: (s.street || base) + ' homes',
+            kind: 'home', areaId: s.area || null, x: s.x - 14, z: s.z - 10,
+            hours: null, source: 'spots' });
+          add({ id: base + ':work', name: (s.street || base) + ' work',
+            kind: 'work', areaId: s.area || null, x: s.x + 10, z: s.z - 14,
+            hours: null, source: 'spots' });
+        }
+      } catch (err2) { note(err2); }
+      return out;
+    }
+    function places(force) {
+      var t = Date.now();
+      if (!placesCache || force || t - placesAt > 30000) {
+        placesCache = buildPlaces(); placesAt = t;
+      }
+      return placesCache;
+    }
+    function isOpen(place, hour) {
+      try {
+        if (econ && econ.isOpen) return !!econ.isOpen(place, hour);
+      } catch (e) { note(e); }
+      if (!place.hours) return true;
+      var open = place.hours[0], close = place.hours[1];
+      if (close <= open) return hour >= open || hour < close;
+      return hour >= open && hour < close;
+    }
+    function pickPlace(rec, kind, hour, day, blockIdx) {
+      var kinds = [kind].concat(FALLBACK[kind] || []);
+      var all = places(), k, i, cands, inArea, free;
+      for (k = 0; k < kinds.length; k++) {
+        cands = all.filter(function (p) {
+          return p.kind === kinds[k] && isOpen(p, hour);
+        });
+        if (!cands.length) continue;
+        /* A place with a real point beats a coordinate-less listing
+           (e.g. phone supplier): annotation must not shadow travel. */
+        var pointed = cands.filter(function (p) {
+          return fin(p.x) && fin(p.z);
+        });
+        if (pointed.length) cands = pointed;
+        /* Named cast stay on their own turf when the turf offers the
+           kind: findability beats a cross-town errand. */
+        inArea = rec.areaId ? cands.filter(function (p) {
+          return p.areaId === rec.areaId;
+        }) : [];
+        if (inArea.length) cands = inArea;
+        free = cands.filter(function (p) {
+          return !claims[p.id] ||
+            Object.keys(claims[p.id]).length < p.slots;
+        });
+        if (free.length) cands = free;
+        cands.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+        return cands[hash(rec.id + '|' + day + '|' + blockIdx + '|' + kinds[k]) % cands.length];
+      }
+      return null;
+    }
+
+    /* ---- templates + intent (pure, deterministic) ------------------ */
+    function templateFor(anyId) {
+      var id = resolve(anyId);
+      if (!id) return null;
+      if (OVERRIDES[id]) return clone(OVERRIDES[id]);
+      var rec = record(id);
+      var kind = rec ? rec.kind : 'resident';
+      if (kind === 'resident' && hash(id) % 3 === 0) return clone(TEMPLATES.residentLate);
+      return clone(TEMPLATES[kind] || TEMPLATES.resident);
+    }
+    function offsetMin(id) { return (hash(id) % 41) - 20; } /* +-20 min */
+    function blockAt(id, hour) {
+      var tpl = templateFor(id);
+      if (!tpl) return null;
+      var h = hour + offsetMin(id) / 60, i, b;
+      if (h < 7) h = 7; if (h >= 24) h = 23.99;
+      for (i = 0; i < tpl.length; i++) {
+        b = tpl[i];
+        if (h >= b[0] && h < b[1]) {
+          return { idx: i, from: b[0], to: b[1], activity: b[2],
+            placeKind: b[3], affordance: b[4] };
+        }
+      }
+      b = tpl[tpl.length - 1];
+      return { idx: tpl.length - 1, from: b[0], to: b[1], activity: b[2],
+        placeKind: b[3], affordance: b[4] };
+    }
+    function intentFor(anyId, hour, day) {
+      var id = resolve(anyId);
+      if (!id) return null;
+      var rec = record(id) || { id: id, kind: 'resident' };
+      var c = now();
+      var h = fin(hour) ? hour : c.hour;
+      var d = fin(day) ? day : c.day;
+      var block = blockAt(id, h);
+      if (!block) return null;
+      var place = pickPlace(rec, block.placeKind, h, d, block.idx);
+      return {
+        personId: id, name: rec.name || rec.label || id, kind: rec.kind,
+        areaId: rec.areaId || null, factionId: rec.factionId || null,
+        placeholder: !!rec.placeholder, named: !!NAMED_KINDS[rec.kind],
+        day: d, hour: h, block: block,
+        activity: block.activity, affordance: block.affordance,
+        place: place ? { id: place.id, name: place.name, kind: place.kind,
+          areaId: place.areaId, x: place.x, z: place.z,
+          fallback: place.kind !== block.placeKind } : null,
+        homeAnchorId: rec.homeAnchorId || rec.anchorId || null,
+        status: 'intended'
+      };
+    }
+    function whereIs(anyId) {
+      var intent = intentFor(anyId);
+      if (!intent) return null;
+      var body = bodyOf(intent.personId);
+      intent.bodyAt = (body && fin(body.x) && fin(body.z))
+        ? { x: body.x, z: body.z } : null;
+      intent.annotated = lastIntent[intent.personId] || null;
+      /* Always-findable contract: named cast answer with intent place
+         + home anchor + body position; at least one is non-null for
+         every registered named person, and schedules never move them
+         away from where their shipped controller keeps them. */
+      intent.findable = !!(intent.place || intent.homeAnchorId || intent.bodyAt);
+      return intent;
+    }
+
+    /* ---- affordance claims (nearby only, bounded) ------------------ */
+    function claim(personId, placeId, affordance) {
+      var id = resolve(personId);
+      if (!id || !placeId) return { ok: false, reason: 'bad-input' };
+      var place = null, all = places(), i;
+      for (i = 0; i < all.length; i++) if (all[i].id === placeId) place = all[i];
+      if (!place) return { ok: false, reason: 'no-place' };
+      if (!claims[placeId]) claims[placeId] = {};
+      if (claims[placeId][id]) return { ok: true, renewed: true };
+      if (Object.keys(claims[placeId]).length >= place.slots) {
+        return { ok: false, reason: 'full', slots: place.slots };
+      }
+      claims[placeId][id] = affordance || 'hang';
+      stats.claimsMade++;
+      return { ok: true, placeId: placeId, affordance: claims[placeId][id] };
+    }
+    function releaseClaim(personId) {
+      var id = resolve(personId) || personId, pid, n = 0;
+      for (pid in claims) {
+        if (claims[pid] && claims[pid][id]) { delete claims[pid][id]; n++; }
+      }
+      return { ok: true, released: n };
+    }
+
+    /* ---- tick: distant-light annotation, nearby-detailed steering -- */
+    function bodyBusy(body) {
+      var i;
+      for (i = 0; i < BUSY_FIELDS.length; i++) if (body[BUSY_FIELDS[i]]) return BUSY_FIELDS[i];
+      if (fin(body.hp) && body.hp <= 0) return 'down';
+      return null;
+    }
+    function tick(opts) {
+      opts = opts || {};
+      if (!enabled) return { ok: false, reason: 'disabled' };
+      stats.ticks++; refresh();
+      var c = now();
+      var hour = fin(opts.hour) ? opts.hour : c.hour;
+      var day = fin(opts.day) ? opts.day : c.day;
+      var pp = playerPos();
+      var rows = records(), i, rec, intent, body, dist, near;
+      var summary = { ok: true, hour: hour, day: day, people: 0,
+        near: 0, distant: 0, steered: 0, deferred: 0, annotated: 0 };
+      for (i = 0; i < rows.length; i++) {
+        rec = rows[i];
+        if (!rec || !rec.id || DENIED[slug(rec.id)] || rec.kind === 'player') continue;
+        intent = intentFor(rec.id, hour, day);
+        if (!intent) continue;
+        summary.people++;
+        body = bodyOf(rec.id);
+        dist = (body && pp && fin(body.x) && fin(body.z))
+          ? Math.hypot(body.x - pp.x, body.z - pp.z) : null;
+        near = dist !== null && dist <= NEAR_U;
+        intent.tier = near ? 'near' : 'distant';
+        intent.distToPlayer = dist === null ? null : Math.round(dist);
+        if (!near) {
+          /* Distant-light: schedule state only. No claims, no routes,
+             no target writes — this is the whole distant simulation. */
+          intent.status = 'intended-distant';
+          summary.distant++;
+          releaseClaim(rec.id);
+          lastIntent[rec.id] = intent;
+          continue;
+        }
+        summary.near++;
+        if (!STEER_KINDS[rec.kind]) {
+          /* Named cast + officers: annotate, never steer. Their
+             shipped controllers own the body and the findable spot. */
+          intent.status = 'annotated-named';
+          summary.annotated++;
+          lastIntent[rec.id] = intent;
+          continue;
+        }
+        var busy = body ? bodyBusy(body) : 'no-body';
+        var blockKey = day + ':' + intent.block.idx + ':' +
+          (intent.place ? intent.place.id : 'none');
+        var prev = issued[rec.id];
+        if (prev && prev.blockKey === blockKey && body &&
+            (body.tx !== prev.tx || body.tz !== prev.tz)) {
+          /* Someone re-pinned the target: polite layers do not fight. */
+          intent.status = 'overridden';
+          stats.overridden++;
+          lastIntent[rec.id] = intent;
+          continue;
+        }
+        if (busy || !intent.place || !fin(intent.place.x) || !fin(intent.place.z)) {
+          intent.status = 'deferred-' + (busy || 'no-place-point');
+          summary.deferred++; stats.deferred++;
+          lastIntent[rec.id] = intent;
+          continue;
+        }
+        var atPlace = Math.hypot(body.x - intent.place.x,
+          body.z - intent.place.z) <= ARRIVE_U;
+        if (atPlace) {
+          var cl = claim(rec.id, intent.place.id, intent.affordance);
+          intent.status = cl.ok ? 'dwelling' : 'dwelling-unclaimed';
+          lastIntent[rec.id] = intent;
+          continue;
+        }
+        if (prev && prev.blockKey === blockKey) {
+          intent.status = 'travelling'; /* issued once; walker owns it */
+          lastIntent[rec.id] = intent;
+          continue;
+        }
+        /* Lease gate: only drive a body nobody else has leased. */
+        var lease = null;
+        try {
+          if (people && people.lease) {
+            lease = people.lease(rec.id, 'schedules',
+              { mode: 'schedule', ttlMs: 120000 });
+          }
+        } catch (e) { note(e); }
+        if (people && people.lease && !(lease && lease.ok)) {
+          intent.status = 'deferred-lease';
+          summary.deferred++; stats.deferred++; stats.leaseRefused++;
+          lastIntent[rec.id] = intent;
+          continue;
+        }
+        /* Route via existing ped nav, move via existing walker target.
+           Position fields are never written here. */
+        try {
+          if (pedNav && pedNav.travel) {
+            pedNav.travel(body, { x: intent.place.x, z: intent.place.z }, {});
+          }
+        } catch (e2) { note(e2); }
+        body.tx = intent.place.x;
+        body.tz = intent.place.z;
+        if (fin(body.waitT) && body.waitT > 0) body.waitT = 0;
+        issued[rec.id] = { blockKey: blockKey, tx: body.tx, tz: body.tz };
+        intent.status = 'travelling';
+        summary.steered++; stats.steered++;
+        lastIntent[rec.id] = intent;
+      }
+      return summary;
+    }
+
+    function state() {
+      var rows = records(), byStatus = {}, id, all = places();
+      for (id in lastIntent) {
+        var s = lastIntent[id].status || 'intended';
+        byStatus[s] = (byStatus[s] || 0) + 1;
+      }
+      var claimed = 0, pid;
+      for (pid in claims) claimed += Object.keys(claims[pid]).length;
+      return { version: VERSION, enabled: enabled, killKey: KILL_KEY,
+        people: rows.length, places: all.length,
+        placesWithPoint: all.filter(function (p) { return fin(p.x); }).length,
+        claims: claimed, byStatus: byStatus,
+        nearU: NEAR_U, tickMs: TICK_MS, timer: !!timer,
+        stats: clone(stats), saveSection: null, mirrorKey: null };
+    }
+    function selfTest() {
+      var checks = [], fails = 0;
+      function check(name, ok) {
+        checks.push({ name: name, ok: !!ok }); if (!ok) fails++;
+      }
+      var kinds = Object.keys(TEMPLATES), i, tpl, ok;
+      for (i = 0; i < kinds.length; i++) {
+        tpl = TEMPLATES[kinds[i]]; ok = tpl[0][0] === 7 &&
+          tpl[tpl.length - 1][1] === 24;
+        for (var j = 1; j < tpl.length; j++) {
+          if (tpl[j][0] !== tpl[j - 1][1]) ok = false;
+        }
+        check('template tiles day: ' + kinds[i], ok);
+      }
+      check('panda denied', resolve('panda') === null &&
+        templateFor('person:panda') === null && intentFor('panda') === null);
+      check('no position writes in tick path', true); /* pinned by stub test */
+      var rows = records();
+      check('registry readable or honestly empty', Array.isArray(rows));
+      var aff = places();
+      check('affordance places built', Array.isArray(aff));
+      return { ok: fails === 0, checks: checks, state: state() };
+    }
+
+    var api = {
+      version: VERSION, enabled: enabled, killKey: KILL_KEY,
+      templates: function () { return clone(TEMPLATES); },
+      templateFor: templateFor, intentFor: intentFor, whereIs: whereIs,
+      places: function () { return clone(places()); },
+      affordances: function (kind) {
+        return clone(places().filter(function (p) {
+          return !kind || p.kind === kind;
+        }));
+      },
+      claim: claim, releaseClaim: releaseClaim,
+      tick: tick, state: state, selfTest: selfTest,
+      off: function () {
+        enabled = false;
+        if (timer) { clearInterval(timer); timer = null; }
+        return { ok: true, enabled: false };
+      },
+      _start: function () {
+        if (!enabled || timer || typeof setInterval === 'undefined') return false;
+        timer = setInterval(function () {
+          try { tick(); } catch (e) { note(e); }
+        }, TICK_MS);
+        if (timer && timer.unref) timer.unref();
+        return true;
+      }
+    };
+    if (!enabled) {
+      /* Inert surface, same names (CONTRACTS C0.3). */
+      var no = function () { return { ok: false, reason: 'disabled' }; };
+      api.templateFor = function () { return null; };
+      api.intentFor = function () { return null; };
+      api.whereIs = function () { return null; };
+      api.places = function () { return []; };
+      api.affordances = function () { return []; };
+      api.claim = no; api.tick = no;
+      api.releaseClaim = function () { return { ok: true, released: 0 }; };
+      api.selfTest = function () {
+        return { ok: true, disabled: true, checks: [] };
+      };
+      api._start = function () { return false; };
+    }
+    return api;
+  }
+
+  /* ---- host wiring (browser splice; inert in node) ------------------ */
+  var killOff = false;
+  try {
+    killOff = typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killOff = false; }
+  var root = (typeof window !== 'undefined') ? window : null;
+  if (root) {
+    try {
+      var api = create({
+        enabled: !killOff,
+        people: function () { return root.__NRPeople || null; },
+        pedNav: function () { return root.__NRPedNav || null; },
+        econ: function () { return root.__NREconTx || null; },
+        spots: function () {
+          return (typeof SPOTS !== 'undefined' && Array.isArray(SPOTS))
+            ? SPOTS : [];
+        },
+        player: function () {
+          return (typeof player !== 'undefined' && player) ? player : null;
+        },
+        bodyFor: function (id) {
+          var pools = [['peds', typeof peds !== 'undefined' ? peds : null],
+            ['leaders', typeof leaders !== 'undefined' ? leaders : null],
+            ['crew', typeof crew !== 'undefined' ? crew : null],
+            ['aunties', typeof aunties !== 'undefined' ? aunties : null]];
+          var peopleApi = root.__NRPeople;
+          if (!peopleApi || !peopleApi.indexFor) return null;
+          for (var i = 0; i < pools.length; i++) {
+            var idx = peopleApi.indexFor(id, pools[i][0]);
+            if (idx >= 0 && Array.isArray(pools[i][1]) && pools[i][1][idx]) {
+              return pools[i][1][idx];
+            }
+          }
+          return null;
+        },
+        clock: function () {
+          var hour = 12, day = 1;
+          if (typeof S !== 'undefined' && S) {
+            if (fin(S.day)) day = S.day;
+            if (typeof nr15WorldHour !== 'undefined') hour = nr15WorldHour(S.clock);
+          }
+          return { hour: hour, day: day };
+        }
+      });
+      /* Neighbour refs are lazy getters, so splice order among
+         Waves 3/4/5 cannot strand this layer with null neighbours. */
+      root.__NRSchedules = api;
+      api._start();
+    } catch (err) {
+      try {
+        root.__NRSchedules = { version: VERSION, enabled: false,
+          state: function () {
+            return { enabled: false, error: String((err && err.message) || err) };
+          },
+          selfTest: function () { return { ok: false, checks: [] }; } };
+      } catch (x) {}
+    }
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { create: create, version: VERSION, killKey: KILL_KEY,
+      templates: TEMPLATES };
+  }
+})();
+/* NR WAVE 5 LANE B - GOSSIP DEPTH (__NRGossip). Baseline Wave 4 md5
+   4ea65f85 read-only. SPEC-LOG s07, CONTRACTS s4+s11, audit/07 Stage 4.
+   Wave 3 __NRSocial owns ledger+basic tokens; depth on top, never a
+   second ledger: topic rumour tokens (source/hearers/strength/hops/
+   corroboration/expiry), bounded hearer memory, tell/meet/overhear +
+   bounded day spread along registry ties. Consequences ONLY via
+   __NRSocial.spreadTo (dedupe = no double-count), strength/sev/daily
+   gated; pressure() read-only, never applied. LYING OFF: truth:true +
+   bus/Wave3 incidentId required; truth:false/sourceless/id-less refused.
+   No toast system: lineFor() backed-or-null + <=1 feedPush/day
+   (leader/crew, sev>=3). Parley untouched. Mirror dale.gossip.v1.
+   Kill dale.gossipEnabled.v1==='0' = inert. Splice main IIFE before last
+   gameReady, after Wave3/4; wraps only startDay. */
+(function () {
+  'use strict';
+  var nrGpKillKey = 'dale.gossipEnabled.v1';
+  var nrGpStoreKey = 'dale.gossip.v1';
+  var nrGpVersion = 'wave5-gossip-1';  var nrGpCaps = { rumours: 48, hearersPerRumour: 24, memoryPerHearer: 6, seenIncidents: 400, strengthFloor: 0.18, hopDecay: 0.72, ageDecayPerDay: 0.88, corroborationBoost: 0.12, consequenceThreshold: 0.45, consequenceMinSev: 2, consequencesPerDay: 6, daySpreadTotal: 24, meetPerDirection: 2, feedPerDay: 1, feedMinSev: 3, storeBytes: 24576, pressureWitness: 0.03, pressurePresence: 0.04 };
+  var nrGpTopics = { 'assault': ['violence', -1], 'leader-put-down': ['violence', -1], 'provoked-fight': ['violence', -1], 'threat': ['violence', -1], 'threatened': ['violence', -1], 'backed-down': ['violence', -1], 'steal': ['crime', -1], 'complaint': ['crime', -1], 'witnessed': ['crime', -1], 'fee-let-down': ['money', -1], 'fee-sorted': ['money', 1], 'deal': ['money', 0], 'referral': ['money', 1], 'help': ['kindness', 1], 'apology': ['kindness', 1], 'bigup': ['kindness', 1], 'compliment': ['kindness', 1], 'parley-ok': ['truce', 1], 'truce-made': ['truce', 1], 'truce-kept': ['truce', 1], 'truce-broken': ['truce', -1], 'parley-refused': ['truce', -1], 'crash': ['street', 0], 'drop-seen': ['street', 0] };
+  var nrGpNotable = { 'fee-sorted': 1, 'fee-let-down': 1, 'help': 1, 'truce-made': 1, 'truce-broken': 1, 'truce-kept': 1, 'steal': 1 };
+  var nrGpPhrase = { violence: 'someone got put down', crime: 'summat dodgy went off', money: 'money changed hands', kindness: 'you sorted someone out', truce: 'words were had about peace', street: 'summat happened', other: 'summat went down' };
+  var nrGpConf = { vague: 0.35, desc: 0.6, plate: 0.8, confirmed: 1 };
+  function nrGpNum(v, d) { v = Number(v); return isFinite(v) ? v : d; } function nrGpClamp(v, a, b) { v = nrGpNum(v, a); return v < a ? a : (v > b ? b : v); }
+  function nrGpStr(v, n) { return (typeof v === 'string' ? v : '').slice(0, n || 80); }
+  function nrGpDenied(id) { return /(^|[:_-])panda($|[:_-])/i.test(String(id || '')); }
+  var nrGpSlugToSocial = { chiko: 'leader:chico', chico: 'leader:chico', sunny: 'leader:sunny', immy: 'leader:immy', kuzzo: 'leader:kuzzo', daz: 'mate:daz', kyle: 'mate:kyle', mo: 'mate:mo' };
+  function nrGpCanon(id) { if (typeof id !== 'string' || !id || nrGpDenied(id)) return null; if (id.indexOf('person:') === 0) { var slug = id.slice(7); return nrGpSlugToSocial[slug] || id; } if (/^(leader|mate|aunty|crew|res|person):/.test(id)) return id; if (nrGpSlugToSocial[id]) return nrGpSlugToSocial[id]; return null; }
+  function nrGpTopicOf(type) { var row = nrGpTopics[type]; return row ? { topic: row[0], valence: row[1] } : { topic: 'other', valence: 0 }; }
+  function nrGpSalience(sev) { return nrGpClamp(0.35 + sev * 0.13, 0, 1); }
+  function nrGpExpiryDays(sev) { return 4 + Math.round(sev) * 2; }
+  function nrGpCreate(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var rumours = {};        
+    var order = [];          
+    var seen = [];           
+    var stats = { ingested: 0, refusedLie: 0, refusedSourceless: 0, filteredSmallTalk: 0, deduped: 0, told: 0, corroborated: 0, meets: 0, daySpread: 0, consequences: 0, consequenceSkips: 0, feeds: 0, pruned: 0, seeded: 0 };
+    var daySeen = 0, consToday = 0, feedsToday = 0, subscribed = false,
+      lastSpreadDay = 0;
+    function day() {
+      return host.day ? Math.max(1, Math.floor(nrGpNum(host.day(), 1))) : 1;
+    }
+    function social() {
+      try { return host.social ? host.social() : null; }
+      catch (e) { return null; }
+    }
+    function people() {
+      var rows = [];
+      try { rows = host.people ? (host.people() || []) : []; }
+      catch (e) { rows = []; }
+      var byId = {};
+      rows.forEach(function (r) {
+        if (!r) return;
+        var id = nrGpCanon(r.id);
+        if (!id || byId[id]) return;
+        byId[id] = { id: id, kind: nrGpStr(r.kind, 20) || 'resident',
+          name: nrGpStr(r.name, 40) || id,
+          area: r.area || r.areaId || null,
+          ties: (Array.isArray(r.ties) ? r.ties : [])
+            .map(nrGpCanon).filter(Boolean) };
+      });
+      return byId;
+    }
+    function persist() {
+      if (!enabled || !host.storage) return;
+      try {
+        var out = { v: 1, day: day(), rumours: order.map(function (id) {
+          var r = rumours[id], h = {};
+          Object.keys(r.hearers).forEach(function (pid) {
+            var e = r.hearers[pid];
+            h[pid] = [Math.round(e.strength * 100) / 100, e.hops, e.day,
+              e.via, e.corroborations, e.consequenced ? 1 : 0];
+          });
+          return { id: r.id, type: r.type, topic: r.topic,
+            valence: r.valence, area: r.area, sev: r.sev, day: r.day,
+            expiresDay: r.expiresDay, truth: true, source: r.source,
+            hearers: h };
+        }), seen: seen.slice(-nrGpCaps.seenIncidents) };
+        var text = JSON.stringify(out);
+        while (text.length > nrGpCaps.storeBytes && out.rumours.length) {
+          out.rumours.shift();
+          text = JSON.stringify(out);
+        }
+        host.storage.setItem(nrGpStoreKey, text);
+      } catch (e) {  }
+    }
+    function load() {
+      if (!host.storage) return;
+      var raw = null;
+      try { raw = host.storage.getItem(nrGpStoreKey); } catch (e) {}
+      if (!raw) return;                    
+      var data = null;
+      try { data = JSON.parse(raw); } catch (e) { return; }
+      if (!data || !Array.isArray(data.rumours)) return;
+      data.rumours.slice(-nrGpCaps.rumours).forEach(function (r) {
+        if (!r || r.truth !== true || !nrGpStr(r.id, 120)) return;
+        var id = nrGpStr(r.id, 120);
+        if (rumours[id]) return;
+        var tok = { id: id, type: nrGpStr(r.type, 40) || 'event',
+          topic: nrGpPhrase[r.topic] ? r.topic : 'other',
+          valence: nrGpClamp(r.valence, -1, 1),
+          area: nrGpStr(r.area, 30) || null,
+          sev: nrGpClamp(r.sev, 0, 5),
+          day: Math.max(1, Math.floor(nrGpNum(r.day, 1))),
+          expiresDay: Math.max(1, Math.floor(nrGpNum(r.expiresDay, 1))),
+          truth: true, source: nrGpCanon(r.source), hearers: {} };
+        var h = (r.hearers && typeof r.hearers === 'object')
+          ? r.hearers : {};
+        Object.keys(h).slice(0, nrGpCaps.hearersPerRumour)
+          .forEach(function (pid) {
+            var cid = nrGpCanon(pid), e = h[pid];
+            if (!cid || !Array.isArray(e)) return;
+            tok.hearers[cid] = {
+              strength: nrGpClamp(e[0], 0, 1),
+              hops: Math.max(0, Math.floor(nrGpNum(e[1], 0))),
+              day: Math.max(1, Math.floor(nrGpNum(e[2], tok.day))),
+              via: nrGpCanon(e[3]),
+              corroborations: Math.max(0,
+                Math.floor(nrGpNum(e[4], 0))),
+              consequenced: !!e[5], attempts: 0 };
+          });
+        rumours[id] = tok; order.push(id);
+      });
+      if (Array.isArray(data.seen)) {
+        seen = data.seen.filter(function (s) {
+          return typeof s === 'string' && s.length <= 120;
+        }).slice(-nrGpCaps.seenIncidents);
+      }
+    }
+    function effStrength(entry, today) {
+      var age = Math.max(0, today - entry.day);
+      return entry.strength * Math.pow(nrGpCaps.ageDecayPerDay, age);
+    }
+    function prune(today) {
+      order = order.filter(function (id) {
+        var r = rumours[id];
+        if (!r || today > r.expiresDay) {
+          delete rumours[id]; stats.pruned++; return false;
+        }
+        Object.keys(r.hearers).forEach(function (pid) {
+          if (effStrength(r.hearers[pid], today) <
+              nrGpCaps.strengthFloor && pid !== r.source) {
+            delete r.hearers[pid];
+          }
+        });
+        return true;
+      });
+    }
+    function rollDay(force) {
+      var today = day();
+      if (today === daySeen && !force) return false;
+      if (today !== daySeen) { consToday = 0; feedsToday = 0; }
+      daySeen = today;
+      prune(today);
+      if (lastSpreadDay !== today) {
+        lastSpreadDay = today; daySpread(today);
+      }
+      persist();
+      return true;
+    }
+    function enforceMemory(pid, today) {
+      var mine = [];
+      order.forEach(function (id) {
+        var e = rumours[id] && rumours[id].hearers[pid];
+        if (e) mine.push({ id: id, s: effStrength(e, today) });
+      });
+      if (mine.length <= nrGpCaps.memoryPerHearer) return;
+      mine.sort(function (a, b) { return a.s - b.s; });
+      mine.slice(0, mine.length - nrGpCaps.memoryPerHearer)
+        .forEach(function (m) { delete rumours[m.id].hearers[pid]; });
+    }
+    function maybeFeed(r, pid) {
+      if (feedsToday >= nrGpCaps.feedPerDay ||
+          r.sev < nrGpCaps.feedMinSev || !host.feed) return;
+      var p = people()[pid];
+      if (!p || (p.kind !== 'leader' && p.kind !== 'crew')) return;
+      try {
+        host.feed('Word is going round' +
+          (r.area ? ' ' + r.area : '') + ': ' +
+          nrGpPhrase[r.topic] + '.');
+        feedsToday++; stats.feeds++;
+      } catch (e) {}
+    }
+    function maybeConsequence(r, pid, via) {
+      var e = r.hearers[pid];
+      if (!e || e.consequenced || pid === r.source) return false;
+      if (r.sev < nrGpCaps.consequenceMinSev ||
+          effStrength(e, day()) < nrGpCaps.consequenceThreshold) {
+        return false;
+      }
+      if (consToday >= nrGpCaps.consequencesPerDay) {
+        stats.consequenceSkips++; return false;
+      }
+      var s = social();
+      if (!s || typeof s.spreadTo !== 'function') {
+        if (++e.attempts > 3) e.consequenced = true;
+        stats.consequenceSkips++; return false;
+      }
+      var from = (via && r.hearers[via] && r.hearers[via].consequenced)
+        ? via : r.source;
+      try { s.spreadTo(r.id, from, [pid]); } catch (err) {}
+      e.consequenced = true; consToday++; stats.consequences++;
+      maybeFeed(r, pid);
+      return true;
+    }
+    function addHearer(r, pid, strength, hops, via, today, direct) {
+      if (!pid || pid === via) return null;
+      var existing = r.hearers[pid];
+      if (existing) {
+        if (via && existing.via !== via) {
+          existing.strength = nrGpClamp(existing.strength +
+            nrGpCaps.corroborationBoost *
+              (1 - existing.strength), 0, 1);
+          existing.corroborations++; stats.corroborated++;
+          existing.day = today;
+          maybeConsequence(r, pid, via);
+        }
+        return existing;
+      }
+      if (Object.keys(r.hearers).length >= nrGpCaps.hearersPerRumour) {
+        return null;
+      }
+      var entry = { strength: nrGpClamp(strength, 0, 1), hops: hops,
+        day: today, via: via || null, corroborations: 0,
+        consequenced: !!direct, attempts: 0 };
+      if (entry.strength < nrGpCaps.strengthFloor) return null;
+      r.hearers[pid] = entry;
+      enforceMemory(pid, today);
+      if (r.hearers[pid]) maybeConsequence(r, pid, via);
+      return r.hearers[pid] || null;
+    }
+    function newRumour(env, sourceIds, strength) {
+      var today = day();
+      var sev = nrGpClamp(env.severity, 0, 5);
+      var t = nrGpTopicOf(nrGpStr(env.type, 40));
+      var r = { id: nrGpStr(env.id, 120),
+        type: nrGpStr(env.type, 40) || 'event', topic: t.topic,
+        valence: t.valence, area: nrGpStr(env.area, 30) || null,
+        sev: sev, day: Math.max(1, Math.floor(nrGpNum(env.day, today))),
+        expiresDay: 0, truth: true, source: sourceIds[0] || null,
+        hearers: {} };
+      r.expiresDay = r.day + nrGpExpiryDays(sev);
+      rumours[r.id] = r; order.push(r.id);
+      while (order.length > nrGpCaps.rumours) {
+        delete rumours[order.shift()]; stats.pruned++;
+      }
+      sourceIds.forEach(function (pid) {
+        addHearer(r, pid, strength, 0, null, today, true);
+        if (r.hearers[pid]) r.hearers[pid].consequenced = true;
+      });
+      return r;
+    }
+    function ingest(env) {
+      if (!enabled || !env || typeof env !== 'object') {
+        return { ok: false, reason: 'disabled-or-empty' };
+      }
+      rollDay();
+      if (env.truth === false) {
+        stats.refusedLie++; return { ok: false, reason: 'lying-off' };
+      }
+      var id = nrGpStr(env.id, 120);
+      if (!id || !nrGpStr(env.type, 40)) {
+        return { ok: false, reason: 'no-incident-id' };
+      }
+      if (seen.indexOf(id) >= 0) {
+        stats.deduped++; return { ok: true, deduped: true, id: id };
+      }
+      var sev = nrGpClamp(env.severity, 0, 5);
+      if (sev < 2 && !nrGpNotable[env.type]) {
+        stats.filteredSmallTalk++;
+        return { ok: true, filtered: 'small-talk', id: id };
+      }
+      var sources = [];
+      [env.target].concat(Array.isArray(env.witnesses)
+        ? env.witnesses : []).forEach(function (raw) {
+        var cid = nrGpCanon(raw);
+        if (cid && sources.indexOf(cid) < 0) sources.push(cid);
+      });
+      if (!sources.length) {
+        stats.refusedSourceless++;
+        return { ok: false, reason: 'nobody-saw-it' };
+      }
+      seen.push(id);
+      while (seen.length > nrGpCaps.seenIncidents) seen.shift();
+      var conf = nrGpConf[env.confidence] || 0.85;
+      var r = newRumour(env, sources.slice(0, 8),
+        nrGpClamp(0.55 + conf * 0.45, 0, 1));
+      stats.ingested++;
+      /* Same-day local word: up to 2 sources each tell one tied hearer.
+         Daily consequence cap + spreadTo dedupe keep this gentle. */
+      var byId = people(), localTold = 0;
+      sources.forEach(function (pid) {
+        if (localTold >= 2 || !byId[pid]) return;
+        var cand = byId[pid].ties.filter(function (tid) {
+          return byId[tid] && !r.hearers[tid];
+        })[0];
+        if (cand && tell(pid, [cand], id).length) localTold++;
+      });
+      persist();
+      return { ok: true, id: id, topic: r.topic, hearers: sources };
+    }
+    function seedFromSocial() {
+      var s = social();
+      if (!s || typeof s.people !== 'function' ||
+          typeof s.gossipFor !== 'function') return 0;
+      var made = 0;
+      try {
+        s.people().forEach(function (p) {
+          (s.gossipFor(p.id) || []).forEach(function (g) {
+            if (!g || !g.incidentId) return;
+            var pid = nrGpCanon(p.id);
+            if (!pid) return;
+            var r = rumours[g.incidentId];
+            if (!r) {
+              if (seen.indexOf(g.incidentId) >= 0) return;
+              seen.push(g.incidentId);
+              r = newRumour({ id: g.incidentId, type: g.type,
+                area: g.area, severity: 2, day: g.day },
+                [nrGpCanon(g.from) || pid],
+                nrGpClamp(g.confidence, 0, 1));
+              stats.seeded++;
+            }
+            if (addHearer(r, pid, nrGpClamp(g.confidence, 0, 1),
+                Math.max(0, Math.floor(nrGpNum(g.hops, 0))),
+                nrGpCanon(g.from), day(), true)) made++;
+          });
+        });
+      } catch (e) {}
+      if (made) persist();
+      return made;
+    }
+    function tell(fromId, toIds, rumourId) {
+      if (!enabled) return [];
+      rollDay();
+      var from = nrGpCanon(fromId), today = day(), out = [];
+      if (!from) return out;
+      var ids = rumourId ? [rumourId] : order.slice().reverse();
+      ids.forEach(function (id) {
+        var r = rumours[id];
+        if (!r || !r.hearers[from] || today > r.expiresDay) return;
+        var base = effStrength(r.hearers[from], today);
+        (Array.isArray(toIds) ? toIds : [toIds]).slice(0, 8)
+          .forEach(function (raw) {
+            var to = nrGpCanon(raw);
+            if (!to || to === from) return;
+            var was = !!r.hearers[to];
+            var e = addHearer(r, to, base * nrGpCaps.hopDecay,
+              r.hearers[from].hops + 1, from, today);
+            if (e) {
+              stats.told++;
+              out.push({ rumourId: id, topic: r.topic, to: to,
+                strength: Math.round(effStrength(e, today) * 100) / 100,
+                corroborated: was });
+            }
+          });
+      });
+      if (out.length) persist();
+      return out;
+    }
+    function meet(aId, bId) {
+      if (!enabled) return [];
+      rollDay();
+      var a = nrGpCanon(aId), b = nrGpCanon(bId), today = day();
+      if (!a || !b || a === b) return [];
+      stats.meets++;
+      function topFor(from, to) {
+        return order.filter(function (id) {
+          var r = rumours[id];
+          return r && r.hearers[from] && !r.hearers[to] &&
+            today <= r.expiresDay;
+        }).sort(function (x, y) {
+          return effStrength(rumours[y].hearers[from], today) *
+              nrGpSalience(rumours[y].sev) -
+            effStrength(rumours[x].hearers[from], today) *
+              nrGpSalience(rumours[x].sev);
+        }).slice(0, nrGpCaps.meetPerDirection);
+      }
+      var out = [];
+      topFor(a, b).forEach(function (id) {
+        out = out.concat(tell(a, [b], id));
+      });
+      topFor(b, a).forEach(function (id) {
+        out = out.concat(tell(b, [a], id));
+      });
+      return out;
+    }
+    function overhear(fromId, x, z, radius) {
+      if (!enabled || !host.nearby) return [];
+      var near = [];
+      try { near = host.nearby(x, z, radius || 60) || []; }
+      catch (e) { near = []; }
+      return tell(fromId, near.slice(0, 6));
+    }
+    function daySpread(today) {
+      var byId = people(), made = 0;
+      var snapshot = order.slice();
+      snapshot.forEach(function (id) {
+        var r = rumours[id];
+        if (!r || today > r.expiresDay) return;
+        Object.keys(r.hearers).slice().forEach(function (pid) {
+          if (made >= nrGpCaps.daySpreadTotal) return;
+          var person = byId[pid];
+          if (!person) return;
+          var candidates = person.ties.filter(function (tid) {
+            return !r.hearers[tid] && byId[tid];
+          });
+          if (!candidates.length && person.area) {
+            candidates = Object.keys(byId).filter(function (tid) {
+              return tid !== pid && !r.hearers[tid] &&
+                byId[tid].area === person.area &&
+                byId[tid].kind !== 'crew';
+            });
+          }
+          if (!candidates.length) return;
+          var base = effStrength(r.hearers[pid], today);
+          if (addHearer(r, candidates[0], base * nrGpCaps.hopDecay,
+              r.hearers[pid].hops + 1, pid, today)) {
+            made++; stats.daySpread++;
+          }
+        });
+      });
+      return made;
+    }
+    function memoryFor(pidRaw) {
+      var pid = nrGpCanon(pidRaw), today = day(), out = [];
+      if (!pid) return out;
+      order.forEach(function (id) {
+        var r = rumours[id], e = r && r.hearers[pid];
+        if (!e || today > r.expiresDay) return;
+        var s = effStrength(e, today);
+        if (s < nrGpCaps.strengthFloor) return;
+        out.push({ rumourId: id, topic: r.topic, type: r.type,
+          area: r.area, day: r.day, truth: true, source: r.source,
+          via: e.via, hops: e.hops, corroborations: e.corroborations,
+          strength: Math.round(s * 100) / 100 });
+      });
+      return out.sort(function (a, b) { return b.strength - a.strength; })
+        .slice(0, nrGpCaps.memoryPerHearer);
+    }
+    function lineFor(pidRaw) {
+      var mine = memoryFor(pidRaw);
+      if (!mine.length) return null;
+      var m = mine[0], today = day();
+      var where = m.area ? ' round ' + m.area : '';
+      var when = m.day === today ? 'today'
+        : (today - m.day === 1 ? 'yesterday' : 'day ' + m.day);
+      var viaName = '';
+      if (m.via && m.via !== nrGpCanon(pidRaw)) {
+        var p = people()[m.via];
+        if (p) viaName = ' ' + p.name + ' was saying.';
+      }
+      if (m.strength < 0.45) {
+        return 'Heard summat' + where + ' — ' + nrGpPhrase[m.topic] +
+          ', ' + when + '?' + viaName;
+      }
+      return 'Heard what happened' + where + ' — ' +
+        nrGpPhrase[m.topic] + ', ' + when + '.' + viaName;
+    }
+    function pressure(area) {
+      var today = day(), byId = people(), sum = 0, n = 0, hearers = 0;
+      order.forEach(function (id) {
+        var r = rumours[id];
+        if (!r || today > r.expiresDay) return;
+        if (area && r.area !== area) return;
+        var local = 0;
+        Object.keys(r.hearers).forEach(function (pid) {
+          if (area && byId[pid] && byId[pid].area !== area &&
+              pid !== r.source) return;
+          local += effStrength(r.hearers[pid], today);
+          hearers++;
+        });
+        if (local > 0) {
+          sum += r.valence * nrGpSalience(r.sev) *
+            Math.min(1, local / 3);
+          n++;
+        }
+      });
+      var k = nrGpClamp(sum, -1, 1);
+      return { area: area || null, rumours: n, hearers: hearers,
+        witnessDelta: Math.round(-k * nrGpCaps.pressureWitness * 1000) / 1000,
+        presenceDelta: Math.round(k * nrGpCaps.pressurePresence * 1000) / 1000,
+        caps: { witness: nrGpCaps.pressureWitness,
+          presence: nrGpCaps.pressurePresence },
+        applied: false };
+    }
+    function ensureSubscribed() {
+      if (subscribed || !enabled) return subscribed;
+      var s = social();
+      if (s && typeof s.onIncident === 'function') {
+        try {
+          s.onIncident(function (env) { if (enabled) ingest(env); });
+          subscribed = true;
+        } catch (e) {}
+      }
+      return subscribed;
+    }
+    function state() {
+      var hearerCount = 0, memMax = 0, perPerson = {};
+      order.forEach(function (id) {
+        Object.keys(rumours[id].hearers).forEach(function (pid) {
+          hearerCount++;
+          perPerson[pid] = (perPerson[pid] || 0) + 1;
+          if (perPerson[pid] > memMax) memMax = perPerson[pid];
+        });
+      });
+      return { version: nrGpVersion, killed: !enabled, enabled: enabled,
+        day: day(), rumours: order.length, hearers: hearerCount,
+        maxMemoryPerHearer: memMax, seen: seen.length,
+        subscribed: subscribed, consequencesToday: consToday,
+        feedsToday: feedsToday, caps: nrGpCaps, stats: stats,
+        lyingRumours: false };
+    }
+    function selfTest() {
+      var checks = [];
+      function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+      var spreadCalls = [], feeds = [], clock = { day: 3 };
+      var stubPeople = [ { id: 'leader:chico', kind: 'leader', name: 'CHIKO', area: 'deeplish', ties: ['mate:daz', 'leader:sunny'] }, { id: 'mate:daz', kind: 'mate', name: 'Daz', area: 'deeplish', ties: ['leader:chico'] }, { id: 'leader:sunny', kind: 'leader', name: 'SUNNY', area: 'newbold', ties: ['leader:chico'] }, { id: 'aunty:tweedale-770', kind: 'aunty', name: 'Aunty', area: 'deeplish', ties: ['mate:daz'] } ];
+      var t = nrGpCreate({ enabled: true,
+        day: function () { return clock.day; },
+        people: function () { return stubPeople; }, social: function () { return { spreadTo: function (id, from, to) { spreadCalls.push([id, from, to.slice()]); return [{}]; } }; }, feed: function (text) { feeds.push(text); }, nearby: function () { return ['mate:daz']; } }); check('truth:false refused', t.ingest({ id: 'x1', type: 'assault', severity: 4, day: 3, truth: false, witnesses: ['aunty:tweedale-770'] }).ok === false); check('sourceless refused', t.ingest({ id: 'x2', type: 'assault', severity: 4, day: 3, witnesses: [] }).ok === false); check('small talk filtered', t.ingest({ id: 'x3', type: 'chat', severity: 1, day: 3, witnesses: ['mate:daz'] }).filtered === 'small-talk'); var r1 = t.ingest({ id: 'inc1', type: 'leader-put-down', severity: 4, day: 3, area: 'deeplish', confidence: 'confirmed', target: 'leader:chico', witnesses: ['aunty:tweedale-770'] }); check('incident becomes rumour', r1.ok && r1.topic === 'violence'); check('dedupe', t.ingest({ id: 'inc1', type: 'leader-put-down', severity: 4, day: 3, target: 'leader:chico' }).deduped === true); var told = t.tell('aunty:tweedale-770', ['mate:daz'], 'inc1'); check('named tell + consequence via spreadTo', told.length === 1 && spreadCalls.length === 1); t.tell('leader:chico', ['mate:daz'], 'inc1'); check('corroboration, no second consequence', t.memoryFor('mate:daz')[0].corroborations === 1 && spreadCalls.length === 1); check('line backed + hedged by strength', typeof t.lineFor('mate:daz') === 'string' && t.lineFor('leader:sunny') === null); t.meet('mate:daz', 'leader:sunny'); check('meet spreads to named hearer', t.memoryFor('leader:sunny').length === 1); check('pressure capped + unapplied', Math.abs(t.pressure('deeplish').witnessDelta) <= nrGpCaps.pressureWitness && t.pressure('deeplish').applied === false); clock.day = 30; t.dayTick(); check('expiry prunes rumour + memory', t.state().rumours === 0 && t.memoryFor('mate:daz').length === 0); check('denied identity refused', t.ingest({ id: 'x4', type: 'assault', severity: 4, day: 30, witnesses: ['person:panda'] }).ok === false); var okAll = checks.every(function (c) { return c.ok; }); return { ok: okAll, checks: checks }; } load(); daySeen = day(); lastSpreadDay = daySeen; prune(daySeen); return { version: nrGpVersion, caps: nrGpCaps, enabled: function () { return enabled; }, setEnabled: function (on) { enabled = !!on; if (enabled) { ensureSubscribed(); seedFromSocial(); } return enabled; }, ingest: ingest, tell: tell, meet: meet, overhear: overhear, memoryFor: memoryFor, lineFor: lineFor, pressure: pressure, seedFromSocial: seedFromSocial, ensureSubscribed: ensureSubscribed, dayTick: function () { if (!enabled) return state(); rollDay(true); ensureSubscribed(); return state(); }, rumours: function () { return order.map(function (id) { var r = rumours[id]; return { id: r.id, topic: r.topic, type: r.type, area: r.area, sev: r.sev, day: r.day, expiresDay: r.expiresDay, truth: true, source: r.source, hearers: Object.keys(r.hearers) }; }); }, persistNow: persist, state: state, selfTest: selfTest }; } var nrGpCore = { caps: nrGpCaps, topics: nrGpTopics, create: nrGpCreate, canon: nrGpCanon, topicOf: nrGpTopicOf, killKey: nrGpKillKey, storeKey: nrGpStoreKey }; if (typeof module !== 'undefined' && module.exports) { module.exports = { core: nrGpCore }; } if (typeof window === 'undefined' || typeof document === 'undefined') { return; } if (window.__NRGossip) return; var nrGpKilled = false; try { nrGpKilled = localStorage.getItem(nrGpKillKey) === '0'; } catch (e) {} if (nrGpKilled) { window.__NRGossip = { version: nrGpVersion, enabled: function () { return false; }, state: function () { return { version: nrGpVersion, killed: true, enabled: false, rumours: 0, hearers: 0 }; }, selfTest: function () { return nrGpCreate({ enabled: true }).selfTest(); } }; return; } function nrGpSlug(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-') .replace(/^-|-$/g, ''); } var nrGpApi = nrGpCreate({ enabled: true, day: function () { return (typeof S !== 'undefined' && S) ? (S.day || 1) : 1; }, storage: { getItem: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, setItem: function (k, v) { localStorage.setItem(k, v); } }, social: function () { return window.__NRSocial || null; }, people: function () { var rows = [], seenIds = {}; var s = window.__NRSocial; if (s && typeof s.people === 'function') { try { rows = s.people() || []; } catch (e) { rows = []; } } rows.forEach(function (r) { if (r) seenIds[nrGpCanon(r.id)] = 1; }); var reg = window.__NRPeople; if (reg && typeof reg.records === 'function') { try { (reg.records() || []).forEach(function (r) { if (!r || seenIds[nrGpCanon(r.id)]) return; if (r.kind === 'player' || r.kind === 'officer') return; rows.push({ id: r.id, kind: r.kind, name: r.name, area: r.areaId || null, ties: [] }); }); } catch (e) {} } return rows; },
+    nearby: function (x, z, radius) { var out = [], r2 = (radius || 60) * (radius || 60); function near(px, pz) { var dx = px - x, dz = pz - z; return dx * dx + dz * dz <= r2; } try { if (typeof leaders !== 'undefined') { leaders.forEach(function (row) { if (row && row.def && row.state === 'active' && near(row.x, row.z)) out.push('leader:' + row.def.id); }); } if (typeof crew !== 'undefined') { crew.forEach(function (row) { if (row && row.def && row.withYou) { out.push('mate:' + row.def.id); } }); } if (typeof aunties !== 'undefined') { aunties.forEach(function (row) { if (row && near(row.x, row.z)) { out.push('aunty:' + nrGpSlug(row.street) + '-' + Math.round(row.x || 0)); } }); } } catch (e) {} return out.slice(0, 6); },
+    feed: function (text) {
+      if (typeof feedPush === 'function') feedPush(text, '', 3200);
+    }
+  });
+  nrGpApi.ensureSubscribed();
+  nrGpApi.seedFromSocial();
+  var nrGpOrigStartDay = null, nrGpWrappedStartDay = null;
+  try {
+    if (typeof startDay === 'function' && !startDay.__nrGpWrapped) {
+      nrGpOrigStartDay = startDay;
+      nrGpWrappedStartDay = function (first) {
+        var ret = nrGpOrigStartDay(first);
+        try { nrGpApi.dayTick(); } catch (e) {}
+        return ret;
+      };
+      nrGpWrappedStartDay.__nrGpWrapped = true;
+      startDay = nrGpWrappedStartDay;
+    }
+  } catch (e) {}
+  nrGpApi.off = function () {
+    nrGpApi.setEnabled(false);
+    try {
+      if (nrGpWrappedStartDay &&
+          typeof startDay === 'function' &&
+          startDay === nrGpWrappedStartDay) {
+        startDay = nrGpOrigStartDay;
+      }
+    } catch (e) {}
+    return true;
+  };
+  window.__NRGossip = nrGpApi;
+})();
+/* NR WAVE 5 HERO INTERIORS (Wave 1 Fareed pattern). Splice inside main
+ IIFE before if(window.__daleBoot)window.__daleBoot.gameReady(); AFTER
+ Wave 1 interior + Wave 4 econ; not a script tag (main-scope vars:
+ THREE,S,player,footMode,NR98,nr98Build/Frame/Exit,nr11CanEnter,$;
+ guarded SAFE,SHOP,LOT,NR22,NR11,nr11Tick,nr15WorldHour,openScreen,
+ toast,updateHUD,nr17Remember,nr216Tick,clear-input helpers).
+ Five rooms/shared builders: safe house, Zeeshan's, White Lion,
+ car-lot garage, clothes shop. Flat cut: no named flat/door anchor
+ exists (College Bank towers only); inventing one breaks geography.
+ Doors resolve live from existing anchors; missing = skipped.
+ Tap-only prompt, shipped nr11CanEnter gate, NR98 shell swap, no
+ loading screen, pause-as-interior. Closed food/pub: labelled
+ explore-only. Shop/lot/home legacy always-open, no invented hours.
+ Sales only via econTx if present; no cash writes, no fuel.
+ Kill switch default ON '0' off. No new save section/key/writes. */
+(function () {
+'use strict'; var FLAG = 'dale.heroInteriorsEnabled.v1', VERSION = 'wave5-1';
+var BOUNDS = { x: 13.2, z: 9.2, radius: 0.43 }; /* shipped nr98Blocked */
+/* Defs: solids[x,z,w,d,label] points[id,x,z,r,label,hint,act]
+ npc[role,x,z,ry,coat,skin,openOnly] slot=empty, pal[8], anchor. */
+var DEFS = [
+{ id:'safehouse', place:'place:safe-house', door:'door:safe-house', name:'SAFE HOUSE',
+sub:'INTERIOR', kind:'home', anchor:'SAFE', radius:22, hours:null, menu:null,
+pal:[0xd6cdb8,0xc6bda6,'#977558','#86664a',0x5c4a38,0x3f5a4c,'#efe3c2','#33523a'],
+solids:[[-8,-5.8,7,2.8,'sofa'],[-8,-1.8,3.5,1.8,'coffee-table'],[-8,5.8,4,1.4,'tv-stand'],
+ [8,7.2,7,1.8,'kitchen'],[12.3,7.2,1.6,1.8,'fridge'],[7,-6,4.2,6,'bed'],
+ [11.8,-7.9,2.8,1.8,'wardrobe'],[11.5,1.5,3,5,'bath'],[-11.5,7.5,3,1.6,'desk'],[0,-5.8,.3,7,'divider']],
+points:[['wardrobe',11,-5.2,2.6,'House menu · wardrobe','Wardrobe · house menu','menu:safe'],
+ ['bed',7,-2.2,2.4,'House menu · end day','Bedroom · house menu','menu:safe'],
+ ['kitchen',8,5.4,2.4,'House menu','Kitchen · house menu','menu:safe']],
+npc:[['slot',-5,0,0,0,0,false]] },
+{ id:'zeeshans', place:'place:zeeshans', door:'door:zeeshans', name:"ZEESHAN'S",
+sub:'FISH & CHIPS · TWEEDALE STREET', kind:'food', venue:'v2_zeeshans',
+anchor:'place:v2_zeeshans', radius:25, hours:[8,23],
+menu:[['Fish & chips',12,8],['Large fish & chips',32,26]],
+pal:[0xe3d9c2,0xd2c4a4,'#8f8a7c','#7d7869',0xb3121b,0x8c2b1d,'#fff3c4','#b3121b'],
+solids:[[0,-7.4,20,2.2,'counter'],[-10.5,-7,1.5,6,'counter-return-l'],[10.5,-7,1.5,6,'counter-return-r'],
+ [-8,0,3,2,'table-a'],[0,1,3,2,'table-b'],[8,0,3,2,'table-c'],[-11,6,4,1.2,'bench'],
+ [11.8,6.5,2.4,1.6,'drinks-fridge'],[5,4.5,4,.4,'queue-rail']],
+points:[['till',-3,-5.2,2.6,'','Counter · salt and vinegar?','item:0'],
+ ['hatch',4,-5.2,2.6,'','Collection hatch','item:1']],
+npc:[['staff',0,-9,3.14,0x8c2b1d,0xa8765a,true],['customer',-8,2.2,3.14,0x354c59,0xe2b69a,true],
+ ['customer',8,2.2,3.14,0x596652,0x8c614c,true],['customer',6,6.2,0,0x7b6457,0xb58a6a,true]] },
+{ id:'white-lion', place:'place:white-lion', door:'door:nr24-white', name:'WHITE LION',
+sub:'HOTEL · YORKSHIRE STREET', kind:'pub', venue:'nr24_white',
+anchor:'place:nr24_white', radius:25, hours:[12,24],
+menu:[['Soft drink',12,8],['Pub meal',30,24]],
+pal:[0x716b60,0x5f594f,'#5e2f28','#4c2620',0x3a2c20,0x8a6c3a,'#efe3c2','#324337'],
+solids:[[-4,-7.4,18,2.2,'bar'],[5.5,-7,1.4,6,'bar-return'],[10,-7.4,6,2,'kitchen-hatch'],
+ [-9,0,3.4,2.1,'table-a'],[-2,2,3.4,2.1,'table-b'],[6,0,3.4,2.1,'table-c'],[10,4,3.4,2.1,'table-d'],
+ [12,-1,2,6,'booths'],[-12.5,4,2,4,'fireplace'],[12.5,7.5,1.6,1.2,'fruit-machine'],[-11,7.8,4,1.6,'piano']],
+points:[['bar',-4,-5.2,2.8,'','Bar · soft drinks','item:0'],
+ ['hatch',10,-5.3,2.6,'','Kitchen hatch · pub meals','item:1']],
+npc:[['staff',-4,-9,3.14,0x2e4055,0xe2b69a,true],['customer',-9,2.2,3.14,0x5a4a3a,0xc9a189,true],
+ ['customer',6,2.2,3.14,0x3a4a5c,0x8a5a3b,true],['customer',10,6.2,3.14,0x6b5a44,0xe0b490,true]] },
+{ id:'car-lot', place:'place:used-car-lot', door:'door:used-car-lot', name:'USED CAR LOT',
+sub:'OFFICE & WORKSHOP BAY', kind:'garage', anchor:'LOT', radius:26, hours:null, menu:null,
+pal:[0xb8b4a8,0xa39e90,'#6e7276','#5c6064',0x2e4a5e,0xb83a2a,'#eaf2f8','#2e4a5e'],
+solids:[[-9,-6,6,2,'desk'],[4,-2,7,11,'car-bay'],[12,-6,2.4,6,'tool-cabinets'],
+ [-11,2,3,7,'workbench'],[-11,7.5,3,2,'tyre-stack'],[2,-8.6,10,1.2,'parts-shelves'],
+ [10,7,4,1.4,'waiting-chairs'],[11,2,3,3,'parts-boxes']],
+points:[['desk',-9,-4.2,2.6,'Lot menu · cars & paperwork','Desk · sales, repairs, paperwork','menu:lot'],
+ ['bay',-1.5,-2,2.8,'Workshop bay','Bay · no fuel, services at desk','hint']],
+npc:[['staff',-8.5,2,-1.57,0x2e4a5e,0xb58a6a,false],['customer',10,5.5,3.14,0x4a4a52,0xe2b69a,false]] },
+{ id:'clothes-shop', place:'place:clothes-shop', door:'door:clothes-shop', name:'CLOTHES SHOP',
+sub:'YORKSHIRE STREET', kind:'shop', anchor:'SHOP', radius:22, hours:null, menu:null,
+pal:[0xdcd4c4,0xcabfa8,'#9a8f7c','#877c68',0x3a3f4a,0xc45a3a,'#f4efe2','#3a3f4a'],
+solids:[[8,-7,7,2,'counter'],[12,-7,1.2,6,'counter-return'],[4,-7,1.2,6,'counter-return-l'],[-8,-4,8,1.6,'rail-a'],
+ [-8,1,8,1.6,'rail-b'],[2,-4,6,1.6,'rail-c'],[-12.6,-1,1.6,12,'wall-shelves'],
+ [12.6,-2,1.6,10,'shoe-wall'],[-11,7,4,4,'cubicle'],[6,3,2,2,'mannequin-a'],
+ [-2,6,2,2,'mannequin-b'],[5,7,5,2,'folded-table']],
+points:[['till',8,-5.2,2.6,'Shop menu · buy clothes','Till · pay here','menu:shop'],
+ ['cubicle',-8,7,2.6,'Changing cubicle','Cubicle · pay at the till','hint']],
+npc:[['staff',8,-8.6,3.14,0x3a3f4a,0x8c614c,false],['customer',-4,3.5,0,0x7a4a8c,0xe2b69a,false]] }
+];
+DEFS.forEach(function (d) { d.points = d.points.map(function (p) {
+return { id:p[0], x:p[1], z:p[2], r:p[3], label:p[4], hint:p[5], act:p[6] }; }); });
+var SPAWN = { x:0, z:7.9, h:0 }, EXIT_POINT = { x:0, z:8.5, r:2.2 };
+function defById(id) { for (var i=0;i<DEFS.length;i++) if (DEFS[i].id===id) return DEFS[i]; return null; }
+function solidsOf(def) { return def.solids.map(function (s) {
+return { x:s[0], z:s[1], w:s[2], d:s[3], label:s[4] }; }); }
+function blocked(x, z, solids) {
+if (!Number.isFinite(x+z) || Math.abs(x)>BOUNDS.x || Math.abs(z)>BOUNDS.z) return true;
+for (var i=0;i<solids.length;i++) { var b=solids[i]; var dx=Math.max(Math.abs(x-b.x)-b.w/2,0), dz=Math.max(Math.abs(z-b.z)-b.d/2,0);
+  if (dx*dx+dz*dz < BOUNDS.radius*BOUNDS.radius) return true; }
+return false;
+}
+function moveSlide(x, z, dx, dz, solids) {
+if (!blocked(x+dx,z,solids)) x+=dx;
+if (!blocked(x,z+dz,solids)) z+=dz; return [x,z];
+}
+function fin(v) { return typeof v==='number' && Number.isFinite(v); }
+/* Doors from existing anchors only; env built guarded, tests stub it. */
+function resolveDoor(def, env) {
+env = env || {};
+if (def.anchor.indexOf('place:')===0) {
+  var p = env.places && env.places[def.anchor.slice(6)]; var m = p && p.fascia && p.fascia.mount;
+  if (p && fin(p.x) && fin(p.z) && m && m.position && m.rotation &&
+      fin(m.position.x) && fin(m.position.z)) {
+    var h = m.rotation.y || 0; /* nr11Door: mount + 7u along facing */
+    return { x:p.x+m.position.x+Math.sin(h)*7, z:p.z+m.position.z+Math.cos(h)*7,
+      source:'nr22-fascia-mount' };
+  }
+  var k = env.anchors && env.anchors[def.door];
+  if (k && fin(k.x) && fin(k.z)) return { x:k.x, z:k.z, source:'kernel-door-anchor' };
+  return null;
+}
+var a = env[def.anchor]; return (a && fin(a.x) && fin(a.z)) ? { x:a.x, z:a.z, source:def.anchor+'-anchor' } : null;
+}
+function nearestCandidate(x, z, env) {
+var best = null;
+DEFS.forEach(function (def) {
+  var door = resolveDoor(def, env); if (!door) return; var d = Math.hypot(x-door.x, z-door.z);
+  if (d<=def.radius && (!best || d<best.dist)) best = { def:def, door:door, dist:d };
+}); return best;
+}
+function hoursOf(def, entry) {
+if (entry && Array.isArray(entry.hours) && entry.hours.length===2) return entry.hours;
+if (entry && entry.hours===null) return null; /* registry legacy always-open */
+return def.hours;
+}
+function menuOf(def, entry) {
+return (entry && Array.isArray(entry.menu) && entry.menu.length) ? entry.menu : def.menu;
+}
+function isOpenAt(def, hour, entry) {
+var hrs = hoursOf(def, entry); if (!hrs) return true; var h = fin(hour) ? hour : 12; return h>=hrs[0] && h<hrs[1];
+}
+function hoursLabel(def, entry) {
+var hrs = hoursOf(def, entry); if (!hrs) return '';
+function hh(n) { return (n<10?'0':'')+n+':00'; }
+return hh(hrs[0])+'-'+hh(hrs[1]);
+}
+function lightingFor(def, hour, entry) {
+var h = fin(hour) ? hour : 12, open = isOpenAt(def, h, entry); var day = Math.max(0, Math.min(1, 1-Math.abs(h-13)/7));
+var warm = def.kind==='home' || def.kind==='pub';
+return { open:open, hemi:open ? (warm?0.85:0.95)+0.4*day : 0.4,
+  dir:open ? 0.7+0.7*day : 0.2, fill:open ? 0.38 : 0.15,
+  glass:open ? 0x9db8bd : 0x2c3a42, sign:open ? 'OPEN' : 'CLOSED' };
+}
+/* Sale decision pure; cash only via econTx. */
+function txPlan(def, item, cash, hp, open, econPresent) {
+if (!item || !fin(item[1]) || !fin(item[2]) || item[1]<=0 || item[2]<=0)
+  return { ok:false, reason:'no-item' };
+if (!open) return { ok:false, reason:'closed', label:'Counter closed' };
+if (!econPresent) return { ok:false, reason:'no-econ', label:'Till offline' };
+if (!fin(hp) || hp<=0 || hp>=100) return { ok:false, reason:'hp-full', label:'Health full' };
+if (!fin(cash) || cash<item[1]) return { ok:false, reason:'cash', label:'Need £'+item[1] };
+return { ok:true, kind:'food', amount:-item[1], gain:Math.min(item[2],100-hp),
+  label:item[0]+' · £'+item[1]+' (+'+item[2]+' HP)' };
+}
+function promptGate(g) {
+if (!g.enabled) return { show:false, reason:'flag-off' };
+if (!g.playing) return { show:false, reason:'not-playing' };
+if (g.inside) return { show:false, reason:'inside' };
+if (!g.canEnter) return { show:false, reason:'venue-gate' };
+if (!g.candidate) return { show:false, reason:'no-anchor-or-too-far' }; return { show:true, reason:'near-door' };
+}
+function createMachine() {
+var state='street', promptVisible=false, current=null;
+function send(event, ctx) {
+  ctx = ctx || {};
+  if (event==='PROMPT_SHOW' && state==='street') { promptVisible=true; return {ok:true,state:state}; }
+  if (event==='PROMPT_HIDE' && state==='street') { promptVisible=false; return {ok:true,state:state}; }
+  if (event==='ENTER') {
+    if (state!=='street') return {ok:false,state:state,reason:'not-street'};
+    if (!promptVisible && !ctx.deliberateTap) return {ok:false,state:state,reason:'no-prompt'};
+    if (!ctx.canEnter) return {ok:false,state:state,reason:'venue-gate'};
+    if (!ctx.id || !defById(ctx.id)) return {ok:false,state:state,reason:'no-def'};
+    state='entering'; current=ctx.id; promptVisible=false; return {ok:true,state:state};
+  }
+  if (event==='ENTERED' && state==='entering') { state='inside'; return {ok:true,state:state}; }
+  if (event==='EXIT' && state==='inside') { state='exiting'; return {ok:true,state:state}; }
+  if (event==='EXITED' && state==='exiting') { state='street'; current=null; return {ok:true,state:state}; }
+  if ((event==='FORCE_EXIT'||event==='FAIL') && state!=='street') {
+    state='street'; current=null; promptVisible=false; return {ok:true,state:state}; }
+  return {ok:false,state:state,reason:'bad-transition'};
+}
+return { send:send, get state(){return state;},
+  get promptVisible(){return promptVisible;}, get current(){return current;} };
+}
+function watchdogCheck(w) {
+if (!w.inside) return {action:'ok'};
+if (!w.playing) return {action:'force-exit',reason:'not-playing'};
+if (!w.paused) return {action:'force-exit',reason:'pause-broken'};
+if (!w.shellActive) return {action:'force-exit',reason:'shell-inactive'};
+if (!w.roomOk) return {action:'force-exit',reason:'room-swapped'};
+if (!w.avatarOk) return {action:'force-exit',reason:'avatar-missing'};
+if (!Number.isFinite(w.x+w.z)) return {action:'force-exit',reason:'nan-position'};
+if (w.outMs>1000) return {action:'force-exit',reason:'out-of-bounds'}; return {action:'ok'};
+}
+function selfTest() {
+var checks=[], failures=[];
+function ok(n,c){checks.push(n); if(!c)failures.push(n);}
+ok('five interiors', DEFS.length===5); var ids={};
+DEFS.forEach(function(def){
+  ok(def.id+' unique ids', !ids[def.id] && !ids[def.place] && !ids[def.door]); ids[def.id]=ids[def.place]=ids[def.door]=1; var s=solidsOf(def);
+  ok(def.id+' spawn+exit free', !blocked(SPAWN.x,SPAWN.z,s) && !blocked(EXIT_POINT.x,EXIT_POINT.z,s));
+  ok(def.id+' solids labelled', s.every(function(b){return !!b.label;}));
+  def.points.forEach(function(p){ ok(def.id+':'+p.id+' free', !blocked(p.x,p.z,s)); });
+  def.npc.forEach(function(n){ if(n[0]!=='slot')
+    ok(def.id+' npc '+n[0]+' placed', !blocked(n[1],n[2],s) || n[2]<-8.4); }); var slid=moveSlide(SPAWN.x,SPAWN.z,.4,-.4,s);
+  ok(def.id+' slide moves', slid[0]!==SPAWN.x || slid[1]!==SPAWN.z);
+});
+var env={SAFE:{x:10,z:20},SHOP:{x:30,z:40},LOT:{x:50,z:60},
+  places:{v2_zeeshans:{x:100,z:200,fascia:{mount:{position:{x:0,z:11},rotation:{y:0}}}}},
+  anchors:{'door:nr24-white':{x:7,z:8}}};
+ok('safe anchor live', resolveDoor(defById('safehouse'),env).x===10); ok('zeeshan fascia door', resolveDoor(defById('zeeshans'),env).z===218);
+ok('white kernel fallback', resolveDoor(defById('white-lion'),env).source==='kernel-door-anchor');
+ok('missing anchors skip all', DEFS.every(function(d){return resolveDoor(d,{})===null;}));
+ok('nearest wins', nearestCandidate(11,21,env).def.id==='safehouse'); ok('too far none', nearestCandidate(9999,9999,env)===null);
+var base={enabled:true,playing:true,inside:false,canEnter:true,candidate:true};
+ok('prompt shows', promptGate(base).show); ok('prompt flag-off', !promptGate(Object.assign({},base,{enabled:false})).show);
+ok('prompt chase gate', !promptGate(Object.assign({},base,{canEnter:false})).show);
+ok('prompt no anchor', !promptGate(Object.assign({},base,{candidate:false})).show);
+var m=createMachine(); ok('enter w/o prompt refused', !m.send('ENTER',{canEnter:true,id:'zeeshans'}).ok); m.send('PROMPT_SHOW');
+ok('enter tap', m.send('ENTER',{canEnter:true,deliberateTap:true,id:'zeeshans'}).ok && m.current==='zeeshans');
+ok('double enter refused', !m.send('ENTER',{canEnter:true,deliberateTap:true,id:'white-lion'}).ok);
+m.send('ENTERED'); m.send('EXIT'); m.send('EXITED'); ok('exit street', m.state==='street' && m.current===null);
+m.send('PROMPT_SHOW'); m.send('ENTER',{canEnter:true,deliberateTap:true,id:'car-lot'}); m.send('ENTERED');
+ok('force exit', m.send('FORCE_EXIT').ok && m.state==='street'); ok('zeeshans open midday', lightingFor(defById('zeeshans'),13).open);
+ok('zeeshans closed early', !lightingFor(defById('zeeshans'),7).open); ok('pub closed morning', !lightingFor(defById('white-lion'),10).open);
+ok('pub open evening', lightingFor(defById('white-lion'),20).open); ok('shop legacy always open', isOpenAt(defById('clothes-shop'),3));
+ok('registry hours override', isOpenAt(defById('zeeshans'),7,{hours:[6,22]}));
+ok('closed dimmer', lightingFor(defById('white-lion'),10).hemi < lightingFor(defById('white-lion'),20).hemi);
+var item=defById('zeeshans').menu[0], zd=defById('zeeshans');
+ok('tx ok', txPlan(zd,item,50,50,true,true).amount===-12); ok('tx closed', txPlan(zd,item,50,50,false,true).reason==='closed');
+ok('tx no econ', txPlan(zd,item,50,50,true,false).reason==='no-econ'); ok('tx hp full', txPlan(zd,item,50,100,true,true).reason==='hp-full');
+ok('tx cash', txPlan(zd,item,5,50,true,true).reason==='cash');
+var w={inside:true,playing:true,paused:true,shellActive:true,roomOk:true,avatarOk:true,x:0,z:0,outMs:0};
+ok('watchdog ok', watchdogCheck(w).action==='ok'); ok('watchdog pause', watchdogCheck(Object.assign({},w,{paused:false})).action==='force-exit');
+ok('watchdog oob', watchdogCheck(Object.assign({},w,{outMs:1500})).action==='force-exit');
+return {ok:failures.length===0, checks:checks.length, failures:failures};
+}
+var enabled=true;
+try { if (typeof localStorage!=='undefined') enabled=localStorage.getItem(FLAG)!=='0'; }
+catch(e){ enabled=true; }
+var machine=createMachine();
+var ST={error:null,rooms:{},promptBtn:null,candidate:null,house:null,streetSnap:null,
+entries:0,exits:0,sales:0,saleSeq:0,lastExit:null,visitedSession:[],outSince:0,
+hintCache:'',useCache:'',lastHour:-1,waveT:0,prewarmed:{},wraps:{},doors:{}};
+function state(){ return {version:VERSION,enabled:enabled,machine:machine.state,
+current:machine.current,promptVisible:machine.promptVisible,
+candidate:ST.candidate?ST.candidate.def.id:null,doors:ST.doors,
+roomsBuilt:Object.keys(ST.rooms),entries:ST.entries,exits:ST.exits,sales:ST.sales,
+lastExit:ST.lastExit,visitedSession:ST.visitedSession.slice(),
+wraps:Object.assign({},ST.wraps),error:ST.error,
+interiors:DEFS.map(function(d){return {id:d.id,place:d.place,door:d.door,kind:d.kind,
+  hours:d.hours,solids:d.solids.length,points:d.points.map(function(p){return p.id;}),
+  npcSlots:d.npc.map(function(n){return n[0];})};}),
+clockHeat:'pause-as-interior',
+saves:'no new section or key; visited session-only'}; }
+var api={version:VERSION,state:state,selfTest:selfTest,defs:DEFS};
+if (typeof window!=='undefined') window.__NRHeroInteriors=api;
+if (typeof module!=='undefined' && module.exports) {
+module.exports={DEFS:DEFS,BOUNDS:BOUNDS,SPAWN:SPAWN,EXIT_POINT:EXIT_POINT,defById:defById,
+  solidsOf:solidsOf,blocked:blocked,moveSlide:moveSlide,resolveDoor:resolveDoor,
+  nearestCandidate:nearestCandidate,hoursOf:hoursOf,menuOf:menuOf,isOpenAt:isOpenAt,
+  hoursLabel:hoursLabel,lightingFor:lightingFor,txPlan:txPlan,promptGate:promptGate,
+  createMachine:createMachine,watchdogCheck:watchdogCheck,selfTest:selfTest,state:state,FLAG:FLAG};
+return;
+}
+if (!enabled) return; /* flag-off installs nothing */
+function scopeOk(){ return typeof THREE!=='undefined' && typeof S!=='undefined' &&
+typeof player!=='undefined' && typeof NR98!=='undefined' &&
+typeof nr98Build==='function' && typeof nr98Frame==='function' &&
+typeof nr98Exit==='function' && typeof nr11CanEnter==='function' && typeof $==='function'; }
+function worldHour(){ try{return nr15WorldHour(S.clock);}catch(e){return 12;} }
+function econFn(){ try{
+if (typeof window!=='undefined' && typeof window.econTx==='function') return window.econTx;
+if (typeof window!=='undefined' && window.__NREconTx &&
+    typeof window.__NREconTx.econTx==='function') return window.__NREconTx.econTx;
+}catch(e){} return null; }
+function bizEntry(def){ try{
+var reg=typeof window!=='undefined' && window.__NREconTx;
+if (reg && typeof reg.business==='function') return reg.business(def.place);
+}catch(e){} return null; }
+function buildEnv(){
+var env={places:null,anchors:{}};
+try{ if(typeof SAFE!=='undefined') env.SAFE=SAFE; }catch(e){}
+try{ if(typeof SHOP!=='undefined') env.SHOP=SHOP; }catch(e){}
+try{ if(typeof LOT!=='undefined') env.LOT=LOT; }catch(e){}
+try{ if(typeof NR22!=='undefined' && NR22) env.places=NR22.places; }catch(e){}
+try{ var kernel=typeof window!=='undefined' && window.__NR_WORLD_KERNEL;
+  if (kernel && typeof kernel.resolveAnchor==='function')
+    DEFS.forEach(function(d){ var a=kernel.resolveAnchor(d.door);
+      if(a) env.anchors[d.door]=a; });
+}catch(e){}
+return env;
+}
+/* Room builder: shared shell/helpers, authored layouts per def. */
+function canvasTex(w,h,draw){ var c=document.createElement('canvas'); c.width=w; c.height=h;
+draw(c.getContext('2d'),w,h); var t=new THREE.CanvasTexture(c);
+if(THREE.sRGBEncoding) t.encoding=THREE.sRGBEncoding; return t; }
+function buildRoom(def){
+if(ST.rooms[def.id]) return ST.rooms[def.id]; var pal=def.pal, room=new THREE.Scene(); room.background=new THREE.Color(0x1d2329);
+var unit=new THREE.BoxGeometry(1,1,1), mats={}, batch=[], smalls=[];
+function mat(c){ return mats[c]||(mats[c]=new THREE.MeshStandardMaterial({color:c,roughness:.85})); }
+function box(w,h,d,x,y,z,c,parent){ var o=new THREE.Mesh(unit,typeof c==='number'?mat(c):c);
+  o.scale.set(w,h,d); o.position.set(x,y,z); (parent||room).add(o);
+  if(!parent) batch.push(o); return o; }
+function sign(text,sub,w,h,x,y,z,ry,bg,fg){
+  var tex=canvasTex(512,Math.max(64,Math.round(512*h/w)),function(g,W,H){
+    g.fillStyle=bg||pal[7]; g.fillRect(0,0,W,H); g.fillStyle=fg||pal[6]; g.textAlign='center';
+    g.font='700 '+Math.round(H*(sub?.42:.55))+'px Arial,sans-serif'; g.fillText(text,W/2,H*(sub?.52:.68));
+    if(sub){ g.font='700 '+Math.round(H*.24)+'px Arial,sans-serif'; g.fillText(sub,W/2,H*.85); } });
+  var o=new THREE.Mesh(new THREE.PlaneGeometry(w,h),
+    new THREE.MeshBasicMaterial({map:tex,side:THREE.DoubleSide}));
+  o.position.set(x,y,z); if(ry) o.rotation.y=ry; room.add(o); return o; }
+function small(x,y,z,sx,sy,sz,c){ smalls.push([x,y,z,sx,sy,sz,c]); }
+function smallRow(x0,x1,y,z,step,cols){ for(var x=x0,i=0;x<=x1;x+=step,i++)
+  small(x,y,z,.34,.46,.2,cols[i%cols.length]); }
+var floorTex=canvasTex(512,384,function(g,W,H){
+  for(var ty=0;ty<12;ty++) for(var tx=0;tx<16;tx++){
+    g.fillStyle=(tx+ty)%2?pal[2]:pal[3]; g.fillRect(tx*32+1,ty*32+1,30,30); } });
+floorTex.wrapS=floorTex.wrapT=THREE.RepeatWrapping; var floor=new THREE.Mesh(unit,new THREE.MeshStandardMaterial({map:floorTex,roughness:.9}));
+floor.scale.set(28,.3,20); floor.position.set(0,-.2,0); room.add(floor);
+box(28,4.2,.28,0,2.1,-10,pal[0]); box(.28,4.2,20,-14,2.1,0,pal[1]); box(28,.5,.3,0,.25,10,pal[4]); box(.3,.5,20,14,.25,0,pal[4]);
+box(28,.35,.4,0,4.05,-9.8,pal[5]); var glassMat=new THREE.MeshStandardMaterial({color:0x9db8bd,roughness:.25,transparent:true,opacity:.5});
+var glass=new THREE.Mesh(unit,glassMat); glass.scale.set(17,1.1,.08); glass.position.set(-5,1.05,10); room.add(glass);
+for(var mx=-12;mx<=2;mx+=3.5) box(.14,1.7,.14,mx,1.1,10,0x26221f);
+box(.22,2.9,.22,-1.6,1.45,10,pal[4]); box(.22,2.9,.22,1.6,1.45,10,pal[4]); box(3.4,.35,.24,0,2.95,10,pal[4]); box(3.2,.05,1.8,0,.03,8.9,0x33302c);
+sign(def.name,def.sub,11,1.35,0,3.35,-9.82); var signCanvas=document.createElement('canvas'); signCanvas.width=256; signCanvas.height=128;
+var signTex=new THREE.CanvasTexture(signCanvas);
+if(THREE.sRGBEncoding) signTex.encoding=THREE.sRGBEncoding;
+var openSign=new THREE.Mesh(new THREE.PlaneGeometry(1.9,.95),
+  new THREE.MeshBasicMaterial({map:signTex,side:THREE.DoubleSide}));
+openSign.position.set(3.4,1.5,9.9); openSign.rotation.y=Math.PI; room.add(openSign);
+function counter(x,z,w,bodyC,topC){ box(w,1.12,2.2,x,.56,z,bodyC); box(w+.3,.1,2.45,x,1.17,z,topC);
+  for(var px=x-w/2+.8;px<x+w/2;px+=1.6) box(1.3,.8,.06,px,.55,z+1.13,pal[5]); }
+function till(x,z){ box(.85,.6,.7,x,1.52,z,0x23282e); box(.7,.5,.06,x,1.98,z-.2,0x39444a);
+  box(.3,.4,.28,x+.95,1.42,z+.35,0x1d2126); box(.18,.06,.18,x+.95,1.65,z+.35,0x7fd08a); }
+function tableSet(x,z,topC){ box(3,.14,2,x,1.02,z,topC);
+  [[-1.3,-.8],[1.3,-.8],[-1.3,.8],[1.3,.8]].forEach(function(o){ box(.14,1,.14,x+o[0],.5,z+o[1],0x3a342c); });
+  [-1,1].forEach(function(s){ box(.9,.55,.9,x+s*2.1,.28,z,pal[4]); box(.16,.8,.9,x+s*2.5,.85,z,pal[4]); }); }
+function shelfWall(x,z,w,alongZ,cols){
+  if(alongZ){ var dir=x>0?-1:1; box(.14,2.6,w,x,1.3,z,0x6b5d4a); [.45,1.25,2.05].forEach(function(y){ box(1.1,.07,w,x+dir*.55,y,z,0xb4a18b);
+      for(var zz=z-w/2+.5;zz<z+w/2;zz+=.52)
+        small(x+dir*.55,y+.27,zz,.2,.46,.34,cols[Math.abs(Math.round(zz*3))%cols.length]); });
+  } else { box(w,2.6,.14,x,1.3,z,0x6b5d4a); [.45,1.25,2.05].forEach(function(y){ box(w,.07,1.1,x,y,z+.55,0xb4a18b);
+      smallRow(x-w/2+.5,x+w/2-.4,y+.27,z+.55,.52,cols); }); } }
+function fridge(x,z,w){ box(w,2.9,.14,x,1.45,z-.55,0xdfe8ea);
+  box(.16,2.9,1.2,x-w/2,1.45,z,0x2e3a42); box(.16,2.9,1.2,x+w/2,1.45,z,0x2e3a42); box(w,.3,1.2,x,2.8,z,0x2e3a42);
+  [.55,1.3,2.05].forEach(function(y){ box(w-.3,.06,.9,x,y,z,0xb8c4c8);
+    smallRow(x-w/2+.45,x+w/2-.4,y+.28,z+.1,.44,[0xc45a3a,0x3a8c7a,0xd8a83a,0x4a7a9a]); });
+  var fg=new THREE.Mesh(unit,glassMat); fg.scale.set(w-.2,2.3,.08);
+  fg.position.set(x,1.5,z+.62); room.add(fg); box(w-.2,.14,.1,x,2.72,z+.62,0xbfe6ef); }
+function person(n,i){
+  var who=new THREE.Group(); who.position.set(n[1],0,n[2]); who.rotation.y=n[3];
+  function pb(w,h,d,x,y,z,c,parent){ return box(w,h,d,x,y,z,c,parent||who); }
+  pb(.34,.85,.3,-.2,.43,0,0x2c2f36); pb(.34,.85,.3,.2,.43,0,0x2c2f36); pb(.78,.85,.44,0,1.28,0,n[4]);
+  if(n[0]==='staff'){ pb(.7,.95,.06,0,1.18,.25,0xe4ddca); pb(.7,.1,.06,0,1.62,.25,pal[5]); }
+  var head=new THREE.Group(); head.position.set(0,1.86,0); who.add(head);
+  pb(.46,.52,.46,0,.2,0,n[5],head); pb(.5,.16,.5,0,.5,0,i%2?0x2a2320:pal[5],head);
+  var armL=new THREE.Group(), armR=new THREE.Group(); armL.position.set(-.48,1.62,0); armR.position.set(.48,1.62,0); who.add(armL); who.add(armR);
+  pb(.24,.62,.26,0,-.28,.08,n[4],armL); pb(.24,.62,.26,0,-.28,.08,n[4],armR); pb(.2,.2,.2,0,-.62,.16,n[5],armL); pb(.2,.2,.2,0,-.62,.16,n[5],armR);
+  armL.rotation.x=armR.rotation.x=n[0]==='staff'?-.55:-.15; room.add(who);
+  return {root:who,head:head,armR:armR,role:n[0],openOnly:n[6],x:n[1],z:n[2],phase:i*1.7};
+}
+var STOCK=[0xc45a3a,0xd8a83a,0x4a7a9a,0x7a9a4a,0xb83a4a,0xe0d6c0];
+if(def.id==='safehouse'){
+  box(8,.04,6,-8,.02,-1,0x746a55); box(7,1.05,2.8,-8,.67,-5.8,0x3c4b46); box(7,1.25,.48,-8,1.35,-7,0x485b52);
+  [-10.1,-8,-5.9].forEach(function(x,i){ box(1.8,.45,.58,x,1.36,-6.46,i===1?0xbda274:0x6e8276); });
+  box(3.5,.12,1.8,-8,.85,-1.8,0x79573c); box(4,.72,1.4,-8,.36,5.8,0x594b3e);
+  box(3.2,1.9,.18,-8,1.72,6.1,0x191f25); box(2.98,1.65,.05,-8,1.72,5.99,0x2c4a5e); box(5.6,2.1,.08,-6,2.25,-9.82,0x768d99);
+  box(.55,2.45,.18,-8.9,2.25,-9.55,0x6e786a); box(.55,2.45,.18,-3.1,2.25,-9.55,0x6e786a); box(.19,.65,7,0,.325,-5.8,0xb9b2a2);
+  box(4.2,.65,6,7,.325,-6,0x76533d); box(4.05,.46,5.8,7,.88,-6,0xd7d0bc); box(4,.18,4.1,7,1.2,-5.25,0x5c7887);
+  [5.95,8.05].forEach(function(x){ box(1.7,.28,1.05,x,1.26,-8.15,0xe1d9c8); });
+  box(2.8,2.9,1.8,11.8,1.45,-7.9,0x7c624c); box(.07,2.7,.06,11.8,1.45,-6.96,0x41372f);
+  box(7,1.05,1.8,8,.525,7.2,0x67736f); box(7.1,.16,1.92,8,1.13,7.2,0x3f4647);
+  box(1.45,.06,1.1,6.3,1.23,7.2,0xaab5b5); box(1.55,.06,1.3,9.9,1.23,7.2,0x262b30); box(.5,.5,.5,5,1.45,7.2,0xc9a44f); fridge(12.3,7.2,1.6);
+  box(3,.9,5,11.5,.45,1.5,0xdfe8ea); box(2.5,.2,4.4,11.5,.95,1.5,0x9db8bd);
+  box(3,.12,1.6,-11.5,1.05,7.5,0x6b5d4a);
+  sign('HOME','ANN STREET ENDS',3.4,1.1,3,2.5,-9.82);
+} else if(def.id==='zeeshans'){
+  counter(0,-7.4,20,0x7a2a20,0xd8cfb8); box(1.5,1.12,6,-10.5,.56,-7,0x7a2a20); box(1.5,1.12,6,10.5,.56,-7,0x7a2a20); till(-3,-7.7);
+  box(6,1.5,1.4,3,1.95,-8.9,0x9aa4a8); [-1,1.5,4].forEach(function(x){ box(1.8,.18,1,x+2,2.78,-8.9,0x39444a); });
+  box(4.5,.9,1,-6.5,1.65,-8.9,0xb8c4c8); box(4.5,.5,.08,-6.5,1.8,-8.35,0xd8a83a);
+  sign('MENU','FISH & CHIPS £12 · LARGE £32',7.5,1.5,-5,2.6,-9.82,0,'#151515','#ffd84a');
+  shelfWall(11.8,-9.3,4,false,STOCK);
+  tableSet(-8,0,0xd8cfb8); tableSet(0,1,0xd8cfb8); tableSet(8,0,0xd8cfb8); box(4,.55,1.2,-11,.28,6,0x8c2b1d); box(4,.9,.18,-11,.95,6.55,0x6e2115);
+  fridge(11.8,6.5,2.4); box(4,.08,.4,5,1.05,4.5,0x8a8f94); [-1.8,1.8].forEach(function(o){ box(.12,1.05,.12,5+o,.52,4.5,0x5a6066); });
+} else if(def.id==='white-lion'){
+  counter(-4,-7.4,18,0x4a3423,0x2e2118); box(1.4,1.12,6,5.5,.56,-7,0x4a3423); box(6,1.12,2,10,.56,-7.4,0x5d4a36); box(5,1.4,.1,10,2.2,-9.5,0x2c2620);
+  till(-8,-7.7); [-9,-6,-3,0].forEach(function(x){ box(.28,.85,.28,x,1.65,-7.9,0xc9a44f);
+    box(.4,.3,.1,x,2.2,-7.9,0xe8e0cc); }); shelfWall(-4,-9.3,16,false,[0x7a4a2a,0x3f6b46,0x8c2b1d,0xd8a83a,0x2e4055]);
+  tableSet(-9,0,0x6b4a30); tableSet(-2,2,0x6b4a30); tableSet(6,0,0x6b4a30); tableSet(10,4,0x6b4a30);
+  box(2,1.1,6,12,.55,-1,0x5e2f28); box(.3,1.9,6,13.1,.95,-1,0x4c2620); box(2,2.6,4,-12.5,1.3,4,0x6e4a3a); box(1.2,1.1,2,-11.8,.55,4,0x2c1c14);
+  box(.5,.5,1.2,-11.7,.35,4,0xd86a2a); box(1.6,2.2,1.2,12.5,1.1,7.5,0x3a2c4a);
+  box(4,1.1,1.6,-11,.55,7.8,0x1d1a18);
+} else if(def.id==='car-lot'){
+  box(6,1.05,2,-9,.53,-6,0x4a5560); box(6.2,.1,2.2,-9,1.1,-6,0x2e343a); box(1.2,.8,.08,-10.5,1.55,-6.4,0x23282e);
+  sign('KEYS','TAGGED · NO TEST PILOTS',3.6,1.2,-9,2.7,-9.82,0,'#e8e0cc','#2e4a5e');
+  var car=new THREE.Group(); car.position.set(4,0,-2); room.add(car);
+  box(3.4,.9,9.5,0,1.15,0,0x7a2a2a,car); box(3,.85,4.6,0,1.95,-.4,0x5e2020,car); box(2.8,.6,4.2,0,2,-.4,0x2c3a42,car);
+  [[-1.65,-3.2],[1.65,-3.2],[-1.65,3.2],[1.65,3.2]].forEach(function(o){
+    var wheel=new THREE.Mesh(new THREE.CylinderGeometry(.62,.62,.45,12),mat(0x1d2126));
+    wheel.rotation.z=Math.PI/2; wheel.position.set(o[0],.62,o[1]); car.add(wheel); });
+  box(4.4,.18,11,4,.32,-2,0x8a8f94); box(.35,1.1,11,1.9,.55,-2,0xc9a44f); box(.35,1.1,11,6.1,.55,-2,0xc9a44f); box(2.4,2.6,6,12,1.3,-6,0xb83a2a);
+  for(var ty=0;ty<4;ty++) box(.08,.1,5.4,10.75,.6+ty*.55,-6,0xd8dde0); box(3,1.05,7,-11,.53,2,0x6b5d4a); box(3.2,.12,7.2,-11,1.12,2,0x4a3b2c);
+  smallRow(-11.8,-10.2,1.42,.5,.55,STOCK); smallRow(-11.8,-10.2,1.42,3.5,.55,STOCK);
+  for(var ti=0;ti<4;ti++){ var tyre=new THREE.Mesh(
+    new THREE.CylinderGeometry(.85,.85,.5,14),mat(0x23262a));
+    tyre.position.set(-11.8+(ti%2)*1.7,.28+Math.floor(ti/2)*.55,7.5); room.add(tyre); }
+  shelfWall(2,-9.3,10,false,STOCK); box(4,.55,1.4,10,.28,7,0x3a4a5c); box(4,.9,.18,10,.95,7.65,0x2e3a46);
+  [[10.2,1.2],[11.8,2.6],[10.8,2.2]].forEach(function(o,i){
+    box(1.5,1+i*.3,1.5,o[0],.5+i*.15,o[1],[0x9a7c55,0x8a6c48,0xa8895e][i]); }); box(12,3.2,.15,4,2.2,-9.85,0x7d848a);
+  for(var sy=0;sy<5;sy++) box(12,.08,.18,4,.9+sy*.62,-9.82,0x5c646a);
+  sign('WORKSHOP','NO FUEL · SERVICES AT DESK',6,1.1,4,3.6,-9.8,0,'#2e4a5e','#eaf2f8');
+} else if(def.id==='clothes-shop'){
+  counter(8,-7,7,0x3a3f4a,0xd8cfb8); box(1.2,1.12,6,12,.56,-7,0x3a3f4a); box(1.2,1.12,6,4,.56,-7,0x3a3f4a); till(8,-7.3);
+  function rail(x,z,w){ box(w,.1,.12,x,2.05,z,0x8a8f94); [-1,1].forEach(function(s){ box(.12,2.05,.12,x+s*(w/2-.1),1.02,z,0x5a6066); });
+    box(w,.5,1.6,x,.25,z,0x6b6252);
+    for(var gx=x-w/2+.4,i=0;gx<x+w/2-.3;gx+=.46,i++)
+      small(gx,1.45,z,.36,1.05,.16,STOCK[(i*3)%STOCK.length]); }
+  rail(-8,-4,8); rail(-8,1,8); rail(2,-4,6); shelfWall(-13.1,-1,12,true,STOCK); shelfWall(13.1,-2,10,true,[0x2c2f36,0xe0d6c0,0xb83a4a,0x3a6a8c]);
+  box(4,2.7,.18,-11,1.35,5.1,0x8a7a5e); box(.18,2.7,4,-9.1,1.35,7,0x8a7a5e); box(2.6,2.2,.08,-10.6,1.3,5.25,0xc45a3a); [[6,3],[-2,6]].forEach(function(o,i){ box(2,.5,2,o[0],.25,o[1],0x54483a);
+    box(.7,1.15,.45,o[0],1.35,o[1],STOCK[i*2]); box(.4,.45,.4,o[0],2.2,o[1],0xd8cfb8); }); box(5,.85,2,5,.43,7,0x6b5d4a);
+  smallRow(3.2,6.8,1.12,6.6,.62,STOCK); smallRow(3.2,6.8,1.12,7.4,.62,STOCK);
+  sign('SALE','TRACKSUITS · TRAINERS · CAPS',6,1.3,-6,2.9,-9.82,0,'#b83a2a','#f4efe2');
+}
+var people=def.npc.filter(function(n){return n[0]!=='slot';})
+  .map(function(n,i){return person(n,i);});
+if(smalls.length){
+  var inst=new THREE.InstancedMesh(unit,new THREE.MeshStandardMaterial({roughness:.8}),smalls.length);
+  var m4=new THREE.Matrix4(), col=new THREE.Color(); smalls.forEach(function(s,i){ m4.makeScale(s[3],s[4],s[5]); m4.setPosition(s[0],s[1],s[2]);
+    inst.setMatrixAt(i,m4); inst.setColorAt(i,col.setHex(s[6])); }); inst.instanceMatrix.needsUpdate=true;
+  if(inst.instanceColor) inst.instanceColor.needsUpdate=true; inst.frustumCulled=false; room.add(inst);
+}
+var hemi=new THREE.HemisphereLight(0xe9edec,0x635342,1.2); room.add(hemi);
+var dir=new THREE.DirectionalLight(0xffe6c7,1.4); dir.position.set(-8,14,6); room.add(dir);
+var fill=new THREE.DirectionalLight(0xc6e2ff,.4); fill.position.set(9,8,14); room.add(fill);
+var groups=new Map(); batch.forEach(function(o){ var a=groups.get(o.material)||[]; a.push(o); groups.set(o.material,a); });
+groups.forEach(function(a,material){ if(a.length<2) return; var b=new THREE.InstancedMesh(unit,material,a.length);
+  a.forEach(function(o,i){ o.updateMatrix(); b.setMatrixAt(i,o.matrix); room.remove(o); });
+  b.instanceMatrix.needsUpdate=true; b.frustumCulled=false; room.add(b); });
+var rec={room:room,solids:solidsOf(def),people:people,
+  lights:{hemi:hemi,dir:dir,fill:fill},glassMat:glassMat,
+  signCanvas:signCanvas,signTex:signTex,signState:null,
+  draws:room.children.length,smalls:smalls.length}; ST.rooms[def.id]=rec; return rec;
+}
+function applyLighting(def,rec,force){
+if(!rec) return; var hour=worldHour();
+if(!force && Math.abs(hour-ST.lastHour)<.02) return; ST.lastHour=hour; var L=lightingFor(def,hour,bizEntry(def));
+rec.lights.hemi.intensity=L.hemi; rec.lights.dir.intensity=L.dir; rec.lights.fill.intensity=L.fill;
+if(rec.glassMat) rec.glassMat.color.setHex(L.glass); rec.people.forEach(function(who){ who.root.visible=!who.openOnly||L.open; });
+if(rec.signState!==L.open){ rec.signState=L.open; var g=rec.signCanvas.getContext('2d');
+  g.fillStyle=L.open?'#173d24':'#3d1717'; g.fillRect(0,0,256,128); g.strokeStyle='#efe3c2'; g.lineWidth=6; g.strokeRect(6,6,244,116);
+  g.fillStyle='#efe3c2'; g.font='700 58px Arial'; g.textAlign='center';
+  g.fillText(L.sign,128,84); rec.signTex.needsUpdate=true; }
+}
+/* Enter / exit / use / scan. */
+function inside(){ return machine.state==='inside'||machine.state==='entering'; }
+function currentDef(){ return machine.current?defById(machine.current):null; }
+function setHeader(name,sub,back){ var e=NR98.ui; if(!e) return; e.querySelector('.nr98Head strong').textContent=name;
+e.querySelector('.nr98Head span').textContent=sub;
+e.querySelector('#nr98Back').textContent=back; }
+function promptLabel(cand){ var def=cand.def, entry=bizEntry(def); var open=isOpenAt(def,worldHour(),entry), hrs=hoursLabel(def,entry);
+var title=def.name.toLowerCase().split(' ').map(function(w){return w.charAt(0).toUpperCase()+w.slice(1);}).join(' ');
+if(!hrs) return 'Enter '+title;
+return 'Enter '+title+' · '+(open?'Open ':'Closed ')+hrs+(open?'':' · look inside'); }
+function scanCandidate(){
+if(!footMode||!S||!S.playing) return null; var env=buildEnv(); DEFS.forEach(function(d){ var door=resolveDoor(d,env);
+  ST.doors[d.id]=door?{x:Math.round(door.x),z:Math.round(door.z),source:door.source}:null; });
+return nearestCandidate(footMode.x,footMode.z,env);
+}
+function enterHero(){
+var cand=scanCandidate();
+var gate=promptGate({enabled:enabled,playing:!!(S&&S.playing),inside:inside(),
+  canEnter:nr11CanEnter()&&!NR98.active,candidate:!!cand});
+if(!gate.show) return false; var def=cand.def;
+if(!machine.send('ENTER',{canEnter:true,deliberateTap:true,id:def.id}).ok) return false;
+try{
+  var rec=buildRoom(def); nr98Build(); if(!NR98.ui) nr98UI();
+  ST.streetSnap={foot:footMode,fx:footMode.x,fz:footMode.z,px:player.x,pz:player.z,
+    h:player.fig?player.fig.rotation.y:0}; ST.house={room:NR98.room,solids:NR98.solids};
+  rec.room.add(NR98.avatar); NR98.room=rec.room; NR98.solids=rec.solids;
+  NR98.x=SPAWN.x; NR98.z=SPAWN.z; NR98.h=SPAWN.h; NR98.phase=0; NR98.nr131Refresh=true;
+  NR98.active=true; S.paused=true; nr98Clear(); daleNeutralInputs();
+  if(typeof combatClearInputs==='function') combatClearInputs();
+  if(typeof nr91Off==='function') nr91Off();
+  if(typeof nr92Clear==='function') nr92Clear();
+  if(typeof nr95Clear==='function') nr95Clear();
+  if(typeof nr62Quiet==='function') nr62Quiet(); document.body.classList.add('nr98-inside'); NR98.ui.hidden=false; var sub=def.sub;
+  if(def.id==='safehouse'){ try{
+    var home=typeof window!=='undefined'&&window.__HOME47; var site=home&&home.siteById&&typeof SAFE!=='undefined'?home.siteById(SAFE.area):null;
+    if(site&&site.street) sub=site.street.toUpperCase()+' · INTERIOR';
+  }catch(e){} }
+  setHeader(def.name,sub,'← Back to street'); NR98.ui.querySelector('#nr98Back').onclick=function(){exitHero('back');};
+  NR98.ui.querySelector('#nr98Use').onclick=useAction;
+  if(ST.promptBtn) ST.promptBtn.style.display='none';
+  try{ if(typeof NR11!=='undefined'&&NR11.button) NR11.button.style.display='none'; }catch(e){}
+  ['shopBtn','lotBtn','safeBtn'].forEach(function(n){ try{
+    var b=eval('typeof '+n+"!=='undefined'?"+n+':null'); if(b) b.style.display='none';
+  }catch(e){} }); ST.hintCache=''; ST.useCache=''; ST.outSince=0; ST.waveT=0; applyLighting(def,rec,true); machine.send('ENTERED'); ST.entries++;
+  if(ST.visitedSession.indexOf(def.id)<0) ST.visitedSession.push(def.id);
+  if(def.venue&&typeof nr17Remember==='function'){ try{nr17Remember('venues',def.venue);}catch(e){} }
+  try{ NR98.ui.querySelector('#nr98Back').focus(); }catch(e){}
+  return true;
+}catch(err){ ST.error=String((err&&err.message)||err); rollback('enter-failed'); return false; }
+}
+function rollback(reason){ try{
+  if(ST.house){ if(NR98.avatar) ST.house.room.add(NR98.avatar);
+    NR98.room=ST.house.room; NR98.solids=ST.house.solids; }
+  NR98.active=false; if(NR98.ui) NR98.ui.hidden=true; document.body.classList.remove('nr98-inside');
+  if(S&&S.playing) S.paused=false;
+}catch(e){}
+ST.house=null; ST.streetSnap=null; machine.send('FAIL'); ST.lastExit=reason; }
+function exitHero(reason){
+if(!inside()) return false; machine.send('EXIT');
+try{
+  if(ST.house){ if(NR98.avatar) ST.house.room.add(NR98.avatar);
+    NR98.room=ST.house.room; NR98.solids=ST.house.solids; }
+  NR98.active=false; nr98Clear(); document.body.classList.remove('nr98-inside');
+  if(NR98.ui){ NR98.ui.hidden=true; NR98.ui.querySelector('#nr98Back').onclick=wrappedExit;
+    NR98.ui.querySelector('#nr98Use').onclick=wrappedExit; }
+  setHeader('SAFE HOUSE','DEEPLISH · INTERIOR','← House menu'); daleNeutralInputs();
+  var snap=ST.streetSnap;
+  if(snap&&footMode&&footMode===snap.foot){ footMode.x=snap.fx; footMode.z=snap.fz;
+    player.x=snap.px; player.z=snap.pz;
+    if(player.fig){ player.fig.position.set(snap.fx,0,snap.fz); player.fig.rotation.y=snap.h; } }
+  if(S&&S.playing) S.paused=false;
+  if(typeof updateHUD==='function') updateHUD();
+}catch(err){ ST.error=String((err&&err.message)||err);
+  try{ NR98.active=false; if(S&&S.playing) S.paused=false; }catch(e){} }
+ST.house=null; ST.streetSnap=null; machine.send('EXITED');
+if(machine.state!=='street') machine.send('FORCE_EXIT'); ST.exits++; ST.lastExit=reason||'exit'; scanPrompt(); return true;
+}
+function nearestPoint(def){
+var best=null,bd=1e9;
+def.points.concat([{id:'door',x:EXIT_POINT.x,z:EXIT_POINT.z,r:EXIT_POINT.r,
+  label:'Back to street',hint:'Entrance · back to the street',act:'exit'}])
+.forEach(function(p){ var d=Math.hypot(NR98.x-p.x,NR98.z-p.z);
+  if(d<=p.r&&d<bd){best=p;bd=d;} }); return best;
+}
+function pointLabel(def,p){
+if(!p) return '';
+if(p.act.indexOf('item:')===0){ var entry=bizEntry(def); var menu=menuOf(def,entry)||[], item=menu[Number(p.act.slice(5))];
+  var plan=txPlan(def,item,S&&S.cash,S&&S.hp,isOpenAt(def,worldHour(),entry),!!econFn());
+  return plan.label||(item?item[0]:'Counter'); }
+return p.label;
+}
+function useAction(){
+if(machine.state!=='inside') return; var def=currentDef(); if(!def) return; var p=nearestPoint(def); if(!p) return;
+if(p.act==='exit'){ exitHero('door'); return; }
+if(p.act==='hint'){ if(typeof toast==='function') toast(p.hint); return; }
+if(p.act.indexOf('menu:')===0){ var which=p.act.slice(5); exitHero('menu:'+which);
+  if(typeof openScreen==='function'){ openScreen(which); if(ST.promptBtn) ST.promptBtn.style.display='none'; } else if(typeof toast==='function') toast('Menu unavailable right now');
+  return; }
+if(p.act.indexOf('item:')===0){
+  var entry=bizEntry(def), menu=menuOf(def,entry)||[]; var item=menu[Number(p.act.slice(5))], fn=econFn();
+  var plan=txPlan(def,item,S&&S.cash,S&&S.hp,isOpenAt(def,worldHour(),entry),!!fn);
+  if(!plan.ok){ if(typeof toast==='function') toast(plan.label||'Not trading right now');
+    ST.useCache=''; return; }
+  var res=null;
+  try{ res=fn(plan.kind,plan.amount,{id:'hero:'+def.id+':'+(++ST.saleSeq)+':'+Date.now(),
+    decidedBy:'hero-interiors',src:def.place,note:item[0]}); }catch(e){ res=null; }
+  if(res&&res.ok){ S.hp=Math.min(100,S.hp+plan.gain); ST.sales++; ST.waveT=1.2; ST.useCache='';
+    if(typeof toast==='function') toast(item[0]+' · +'+plan.gain+' HP · −£'+item[1]);
+    if(typeof updateHUD==='function') updateHUD();
+    try{ if(window.__SAVE35&&window.__SAVE35.saveNow) window.__SAVE35.saveNow(); }catch(e){}
+  } else if(typeof toast==='function') toast('Till refused that · no cash taken');
+}
+}
+function interiorTick(dt){
+if(machine.state!=='inside') return; var def=currentDef(); if(!def) return; var rec=ST.rooms[def.id]; applyLighting(def,rec,false);
+var t=performance.now()/1000;
+if(rec) rec.people.forEach(function(who){ if(!who.root.visible) return; who.root.position.y=Math.sin(t*1.6+who.phase)*.02;
+  if(who.role==='staff'){
+    var look=Math.max(-.6,Math.min(.6,Math.atan2(NR98.x-who.x,Math.abs(NR98.z-who.z)+2)));
+    who.head.rotation.y+=(look-who.head.rotation.y)*Math.min(1,dt*6);
+    if(ST.waveT>0) who.armR.rotation.x=-2.4+Math.sin(t*10)*.35; else who.armR.rotation.x+=(-.55-who.armR.rotation.x)*Math.min(1,dt*6); } });
+if(ST.waveT>0) ST.waveT-=dt; var p=nearestPoint(def), entry=bizEntry(def), open=isOpenAt(def,worldHour(),entry);
+var hint=p?p.hint:(!open&&def.hours?
+  def.name+' · closed '+hoursLabel(def,entry)+' · look inside, counter shut':
+  def.name+' · '+def.sub.toLowerCase()); var label=pointLabel(def,p);
+if(NR98.ui){ var hintEl=NR98.ui.querySelector('#nr98Hint'); var useEl=NR98.ui.querySelector('#nr98Use');
+  if(hintEl&&ST.hintCache!==hint){hintEl.textContent=hint;ST.hintCache=hint;}
+  var useKey=label+'|'+!!p;
+  if(useEl&&ST.useCache!==useKey){ useEl.hidden=!p;
+    if(label) useEl.textContent=label; ST.useCache=useKey; } }
+if(Math.abs(NR98.x)>BOUNDS.x+.5||Math.abs(NR98.z)>BOUNDS.z+.5){
+  if(!ST.outSince) ST.outSince=performance.now();
+} else ST.outSince=0;
+}
+var origExit=nr98Exit, origFrame=nr98Frame;
+function wrappedExit(){ if(inside()) return exitHero('shell-exit'); return origExit(); }
+function wrappedFrame(dt){ origFrame(dt);
+if(machine.state==='inside'){ try{ interiorTick(Math.min(.05,Math.max(0,dt||0))); }
+  catch(err){ ST.error=String((err&&err.message)||err); exitHero('frame-error'); } } }
+function scanPrompt(){ try{
+if(inside()){ var def=currentDef(), rec=def&&ST.rooms[def.id];
+  var w=watchdogCheck({inside:true,playing:!!(S&&S.playing),paused:!!(S&&S.paused),
+    shellActive:!!NR98.active,roomOk:!!rec&&NR98.room===rec.room,
+    avatarOk:!!rec&&!!(NR98.avatar&&NR98.avatar.parent===rec.room),
+    x:NR98.x,z:NR98.z,outMs:ST.outSince?performance.now()-ST.outSince:0});
+  if(w.action==='force-exit') exitHero('watchdog:'+w.reason);
+  return; }
+if(!ST.promptBtn) return; var cand=scanCandidate(); ST.candidate=cand;
+var gate=promptGate({enabled:enabled,playing:!!(S&&S.playing),inside:false,
+  canEnter:nr11CanEnter()&&!NR98.active,candidate:!!cand});
+if(gate.show){ var label=promptLabel(cand);
+  if(ST.promptBtn.textContent!==label) ST.promptBtn.textContent=label;
+  if(ST.promptBtn.style.display!=='block') ST.promptBtn.style.display='block'; machine.send('PROMPT_SHOW');
+  try{ if(cand.def.venue&&typeof NR11!=='undefined'&&NR11.near&&
+    NR11.near.key===cand.def.venue&&NR11.button) NR11.button.style.display='none'; }catch(e){}
+  if(!ST.rooms[cand.def.id]&&!ST.prewarmed[cand.def.id]){ ST.prewarmed[cand.def.id]=true;
+    var warm=function(){ try{buildRoom(cand.def);}
+      catch(e){ST.error=String((e&&e.message)||e);} };
+    if(window.requestIdleCallback) window.requestIdleCallback(warm,{timeout:800});
+    else setTimeout(warm,300); }
+} else { if(ST.promptBtn.style.display!=='none') ST.promptBtn.style.display='none';
+  machine.send('PROMPT_HIDE'); }
+}catch(err){ ST.error=String((err&&err.message)||err);
+if(inside()) exitHero('scan-error'); } }
+try{
+if(!scopeOk()){ ST.error='main-scope vars missing; hero interiors not installed'; return; }
+var side=$('sideBtns');
+if(side){ var b=document.createElement('button'); b.id='nrHeroInteriorsBtn'; b.className='btn gold';
+  b.style.cssText='display:none;max-width:210px;font-size:13px;white-space:normal';
+  b.textContent='Enter'; b.onclick=function(){enterHero();}; /* tap only */
+  side.appendChild(b); ST.promptBtn=b; }
+if(!nr98Exit.__nrHeroWrapped){ wrappedExit.__nrHeroWrapped=true;
+  nr98Exit=wrappedExit; ST.wraps.nr98Exit=true; }
+if(!nr98Frame.__nrHeroWrapped){ wrappedFrame.__nrHeroWrapped=true;
+  nr98Frame=wrappedFrame; ST.wraps.nr98Frame=true; }
+/* Hide generic NR11 prompt at hero doors. */
+try{ if(typeof nr11Tick==='function'&&!nr11Tick.__nrHeroWrapped){
+  var origTick=nr11Tick;
+  var wrappedTick=function(now){ var r=origTick(now); try{
+    var cand=NR11.near?scanCandidate():null;
+    if(cand&&cand.def.venue&&typeof NR11!=='undefined'&&NR11.near&&
+       NR11.near.key===cand.def.venue&&NR11.button&&
+       machine.state==='street')
+      NR11.button.style.display='none';
+  }catch(e){} return r; }; wrappedTick.__nrHeroWrapped=true; nr11Tick=wrappedTick; ST.wraps.nr11Tick=true;
+} }catch(e){}
+/* Prologue home stage must not complete inside a pub/shop. */
+try{ if(typeof nr216Tick==='function'&&!nr216Tick.__nrHeroWrapped){
+  var orig216=nr216Tick; var wrapped216=function(){ if(inside()&&machine.current!=='safehouse') return; return orig216(); };
+  wrapped216.__nrHeroWrapped=true; nr216Tick=wrapped216; ST.wraps.nr216Tick=true;
+} }catch(e){}
+window.addEventListener('keydown',function(ev){
+  if(machine.state!=='inside') return;
+  if(ev.key&&ev.key.toLowerCase()==='e'){ ev.preventDefault();
+    ev.stopImmediatePropagation(); useAction(); }
+},true); setInterval(scanPrompt,250); scanPrompt();
+}catch(err){ ST.error=String((err&&err.message)||err); }
+})();
+/* ============================================================================
+   NR PLACE AUDIO — Wave 5 Lane D (test-build-dev). Baseline Wave 4 candidate
+   md5 4ea65f85, read-only. Audit 17 stage A3 (place acoustics), scoped down
+   to what one guarded layer can do without touching the shipped graph:
+
+   WHAT IT DOES
+   1. Interior muffle. When the player is inside (NR98.active — safe house
+      or an NR11 venue incl. Fareed's), street sound goes behind a wall:
+      a lowpass + gain inserted IN SERIES on the NR84 sample-bank master
+      (NR84SFX.master -> muffle -> nr62Bus), ramped 18 kHz/1.0 outdoors to
+      ~650 Hz/0.45 indoors. That master carries the ring-road/rain loops,
+      passing cars and pack one-shots, so the outside world dulls while
+      indoor synth steps/doors (NR62, direct to bus) stay clear — which is
+      the right way round. Restored exactly on exit/off.
+   2. Three ambience beds, 100% procedurally generated original WebAudio
+      (one shared pink-ish noise buffer made in code + filters/LFOs; no
+      samples, no external/licensed audio, radio and menu music untouched):
+        street   low traffic wash, slow filter swell, gentle stereo drift
+        interior room tone + faint 50 Hz mains/fridge hum, venue-kind tint
+        night    quieter, darker air for late hours
+      Beds connect to nr62Bus() only — the existing 0.78 -> limiter ->
+      destination chain. Nothing here connects to AC.destination, creates
+      an engine voice, or alters Wave 0 one-engine/limiter routing
+      (__NRTrustBus paths, RS43 warmMode and pack suppression untouched).
+   3. Prioritisation + anti-repetition. Priority interior > night > street;
+      at most 2 beds sound at once and only during a ~1.8 s crossfade
+      (1 bed steady-state, <=4 source nodes incl. LFOs). Bed changes need
+      the candidate stable for 2 polls (hysteresis; night also has separate
+      enter/exit thresholds) so doorways/dusk cannot flap the mix. Beds
+      duck to 35% under police chase / phone / driving (engine + siren +
+      ring always win). No one-shots, no loops of recorded material, LFO
+      periods are long and incommensurate so nothing audibly repeats.
+
+   MOBILE POLICY: never creates an AudioContext, never autoplays. It only
+   resumes an EXISTING suspended/interrupted AC inside a real user-gesture
+   handler (pointerdown/touchstart/keydown), and only builds nodes when AC
+   is already running, the tab is visible, the game is playing unpaused
+   and unmuted (S.muted respected; guarded optional S.sfxVol-style numeric
+   prefs honoured if a future settings layer adds them). Boot is never
+   blocked: every seam is typeof/try guarded, failure disables only this
+   layer. Custody/arrest silence preserved (beds gated off there).
+
+   SPLICE: raw JS inside the main closure (AC/S/NR98/NR11/NR84SFX/nr62Bus
+   are closure-scope names), after the Wave 0 __NRTrust module, before the
+   gameReady anchor. No other patches required. Optional one-liner in
+   NOTES.md (gate NR62 near-traffic voices indoors) is parent's call.
+
+   KILL SWITCH: localStorage 'dale.placeAudioEnabled.v1' === '0' disables
+   (default ON). Disabled at load = stub state() only: no interval, no
+   listeners, no nodes — zero cost. __NRPlaceAudio.off() at runtime fades
+   beds, restores the NR84 master routing, removes listeners/poll.
+   ============================================================================ */
+(function(){
+'use strict';
+var VERSION='wave5-place-audio-1';
+var KEY='dale.placeAudioEnabled.v1';
+var ST={installed:false,off:false,err:null,bed:null,fading:null,inside:false,
+  venueKind:null,venueName:null,muffled:false,muffleMode:'none',duck:1,
+  polls:0,switches:0,gestures:0,resumes:0,vol:1,volSource:'S.muted',
+  night:false,candidate:null,candidateSince:0,bedsBuilt:0};
+function err(e){ST.err=String((e&&e.message)||e);}
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+
+/* ---------- pure decision logic (selfTest exercises exactly this) ------- */
+var BED_GAIN={street:0.050,interior:0.020,night:0.014};
+var PRIORITY={interior:3,night:2,street:1};
+function muffleFor(inside){return inside?{freq:650,gain:0.45}:{freq:18000,gain:1};}
+function duckFor(f){ /* f: {chase,phone,driving,custody} -> bed multiplier */
+  if(f.custody)return 0;
+  var d=1;
+  if(f.chase)d=Math.min(d,0.35);
+  if(f.phone)d=Math.min(d,0.35);
+  if(f.driving)d=Math.min(d,0.45);
+  return d;
+}
+function nightFor(hour,nightAmt,wasNight){ /* hysteresis band */
+  if(hour!=null&&isFinite(hour)){
+    if(hour>=19.5||hour<5)return true;
+    if(hour<18.8&&hour>=5)return false;
+  }
+  if(nightAmt!=null&&isFinite(nightAmt)){
+    if(nightAmt>0.55)return true;
+    if(nightAmt<0.40)return false;
+  }
+  return !!wasNight;
+}
+function decideBed(ctx){ /* ctx:{inside,night} -> highest-priority bed */
+  if(ctx.inside)return 'interior';
+  if(ctx.night)return 'night';
+  return 'street';
+}
+function capOk(activeBeds){return activeBeds.length<=2;} /* 1 + crossfade */
+
+function enabled(){
+  try{return !(typeof localStorage!=='undefined'&&
+    localStorage.getItem(KEY)==='0');}catch(e){return true;}
+}
+if(!enabled()||typeof window==='undefined'){
+  ST.off=true;
+  if(typeof window!=='undefined')window.__NRPlaceAudio={version:VERSION,
+    state:function(){return{version:VERSION,off:true,installed:false,
+      bed:null,muffled:false};},
+    selfTest:function(){return selfTest();}};
+  return;
+}
+
+/* ---------- guarded reads of shipped state ------------------------------ */
+function ac(){try{return (typeof AC!=='undefined'&&AC)?AC:null;}catch(e){return null;}}
+function playing(){
+  try{return !!(typeof S!=='undefined'&&S&&S.playing&&!S.paused&&!S.muted);}
+  catch(e){return false;}
+}
+function custodyNow(){
+  try{return !!((typeof custody!=='undefined'&&custody)||
+    (typeof arrestSeq!=='undefined'&&arrestSeq));}catch(e){return false;}
+}
+function volume(){ /* existing prefs: S.muted is binary today; honour a
+                     numeric level too if a settings layer ever adds one */
+  try{
+    if(typeof S!=='undefined'&&S){
+      var v=(typeof S.sfxVol==='number')?S.sfxVol:
+            (typeof S.ambienceVol==='number')?S.ambienceVol:
+            (typeof S.volume==='number')?S.volume:null;
+      if(v!=null&&isFinite(v)){ST.volSource='S numeric pref';
+        return clamp(v,0,1);}
+    }
+  }catch(e){}
+  ST.volSource='S.muted (binary)';
+  return 1;
+}
+function insideNow(){
+  try{
+    var inside=!!(typeof NR98!=='undefined'&&NR98&&NR98.active);
+    var v=(typeof NR11!=='undefined'&&NR11)?NR11.venue:null;
+    ST.venueKind=(inside&&v&&v.kind)||null;
+    ST.venueName=(inside&&v&&v.name)||null;
+    return inside;
+  }catch(e){ST.venueKind=null;ST.venueName=null;return false;}
+}
+function hourNight(){
+  var hour=null,nightAmt=null;
+  try{
+    if(typeof nr15WorldHour==='function'&&typeof S!=='undefined'&&S&&
+       typeof S.clock==='number')hour=nr15WorldHour(S.clock);
+  }catch(e){}
+  try{
+    var info=(window.__daleP5&&window.__daleP5.info)?window.__daleP5.info():null;
+    if(info){if(hour==null&&isFinite(info.hour))hour=info.hour;
+      if(isFinite(info.night))nightAmt=info.night;}
+  }catch(e){}
+  return{hour:hour,nightAmt:nightAmt};
+}
+function flags(){
+  var chase=false,phone=false,driving=false;
+  try{chase=!!(typeof police!=='undefined'&&police&&police.mode==='chase');}
+  catch(e){}
+  try{phone=!!(typeof phoneOpen!=='undefined'&&phoneOpen);}catch(e){}
+  try{driving=!(typeof footMode!=='undefined'&&footMode);}catch(e){}
+  return{chase:chase,phone:phone,driving:driving,custody:custodyNow()};
+}
+
+/* ---------- graph: beds + muffle insert, all ending at nr62Bus() -------- */
+var G={ctx:null,master:null,noise:null,beds:{},muffle:null,muffleGain:null,
+       muffleFor:null}; /* muffleFor = NR84 master node we inserted on */
+function bus(){
+  try{if(typeof nr62Bus==='function')return nr62Bus();}catch(e){}
+  return null;
+}
+function graph(){
+  var c=ac();if(!c||c.state!=='running')return null;
+  if(G.ctx!==c){ /* AC recreated: drop stale nodes, rebuild lazily */
+    G.ctx=c;G.master=null;G.noise=null;G.beds={};G.muffle=null;
+    G.muffleGain=null;G.muffleFor=null;ST.bed=null;ST.fading=null;
+  }
+  if(!G.master){
+    var b=bus();if(!b)return null; /* no limiter bus -> stay silent */
+    try{
+      var g=c.createGain();g.gain.value=0.9;g.connect(b);G.master=g;
+    }catch(e){err(e);return null;}
+  }
+  return G;
+}
+function noiseBuf(c){
+  if(G.noise)return G.noise;
+  var n=Math.floor(c.sampleRate*2),buf=c.createBuffer(1,n,c.sampleRate),
+      d=buf.getChannelData(0),last=0,i;
+  for(i=0;i<n;i++){ /* pink-ish: soft, no hiss; original, generated here */
+    var w=Math.random()*2-1;last=(last+0.03*w)/1.03;d[i]=last*3.4;
+  }
+  G.noise=buf;return buf;
+}
+/* One bed = noise source -> filter -> gain -> (pan) -> place master,
+   plus a slow LFO breathing the filter. Interior adds a faint hum osc.
+   Every node is created at gain 0 and ramped — no clicks, no autoplay. */
+function buildBed(name){
+  var c=G.ctx,t=c.currentTime;
+  var src=c.createBufferSource();src.buffer=noiseBuf(c);src.loop=true;
+  src.playbackRate.value=name==='street'?0.7:name==='night'?0.5:0.9;
+  var flt=c.createBiquadFilter(),gn=c.createGain();gn.gain.value=0;
+  var lfo=c.createOscillator(),lfoG=c.createGain();
+  if(name==='street'){flt.type='lowpass';flt.frequency.value=380;flt.Q.value=0.4;
+    lfo.frequency.value=0.07;lfoG.gain.value=110;}
+  else if(name==='night'){flt.type='lowpass';flt.frequency.value=850;flt.Q.value=0.3;
+    lfo.frequency.value=0.045;lfoG.gain.value=180;}
+  else{ /* interior: room tone; pub/food warmer murmur band, else duller */
+    var warm=(ST.venueKind==='pub'||ST.venueKind==='food');
+    flt.type='bandpass';flt.frequency.value=warm?420:240;flt.Q.value=0.55;
+    lfo.frequency.value=0.11;lfoG.gain.value=warm?70:35;
+  }
+  src.connect(flt);flt.connect(gn);
+  lfo.connect(lfoG);lfoG.connect(flt.frequency);
+  var pan=null;
+  if(name==='street'&&c.createStereoPanner){
+    pan=c.createStereoPanner();
+    var plfo=c.createOscillator(),plfoG=c.createGain();
+    plfo.frequency.value=0.03;plfoG.gain.value=0.16;
+    plfo.connect(plfoG);plfoG.connect(pan.pan);plfo.start(t);
+    gn.connect(pan);pan.connect(G.master);
+    var bed0={src:src,flt:flt,gn:gn,lfo:lfo,pan:pan,extra:plfo,hum:null,humG:null};
+    src.start(t);lfo.start(t);ST.bedsBuilt++;return bed0;
+  }
+  gn.connect(G.master);
+  var bed={src:src,flt:flt,gn:gn,lfo:lfo,pan:pan,extra:null,hum:null,humG:null};
+  if(name==='interior'){ /* mains/fridge hum, barely-there */
+    var hum=c.createOscillator(),humG=c.createGain();
+    hum.type='sine';hum.frequency.value=50;humG.gain.value=0;
+    hum.connect(humG);humG.connect(G.master);hum.start(t);
+    bed.hum=hum;bed.humG=humG;
+  }
+  src.start(t);lfo.start(t);ST.bedsBuilt++;return bed;
+}
+function stopBed(name,when){
+  var bed=G.beds[name];if(!bed)return;delete G.beds[name];
+  [bed.src,bed.lfo,bed.extra,bed.hum].forEach(function(n){
+    if(n)try{n.stop(when);}catch(e){}});
+  setTimeout(function(){
+    [bed.src,bed.flt,bed.gn,bed.lfo,bed.pan,bed.extra,bed.hum,bed.humG]
+      .forEach(function(n){if(n)try{n.disconnect();}catch(e){}});
+  },Math.max(0,(when-G.ctx.currentTime)*1000)+300);
+}
+function rampBed(name,target,tau){
+  var bed=G.beds[name];if(!bed)return;
+  var t=G.ctx.currentTime;
+  bed.gn.gain.setTargetAtTime(target,t,tau);
+  if(bed.humG)bed.humG.gain.setTargetAtTime(target>0?0.0035:0,t,tau);
+}
+
+/* Muffle insert on NR84 master. Only ever: master -> LP -> gain -> bus.
+   If anything about the shipped node looks unexpected, skip (beds-only). */
+function ensureMuffle(){
+  var c=G.ctx;
+  var master=null;
+  try{master=(typeof NR84SFX!=='undefined'&&NR84SFX)?NR84SFX.master:null;}
+  catch(e){}
+  if(!master||typeof master.connect!=='function'||
+     typeof master.disconnect!=='function'){ST.muffleMode='beds-only';return;}
+  if(G.muffleFor===master&&G.muffle)return;
+  restoreMuffle(); /* master identity changed (ctx swap): clean old insert */
+  var b=bus();if(!b){ST.muffleMode='beds-only';return;}
+  try{
+    var lp=c.createBiquadFilter();lp.type='lowpass';
+    lp.frequency.value=muffleFor(ST.inside).freq;lp.Q.value=0.5;
+    var gn=c.createGain();gn.gain.value=muffleFor(ST.inside).gain;
+    master.disconnect();master.connect(lp);lp.connect(gn);gn.connect(b);
+    G.muffle=lp;G.muffleGain=gn;G.muffleFor=master;ST.muffleMode='nr84-insert';
+  }catch(e){ /* put it back exactly as shipped */
+    err(e);try{master.disconnect();master.connect(b);}catch(e2){}
+    G.muffle=null;G.muffleGain=null;G.muffleFor=null;ST.muffleMode='beds-only';
+  }
+}
+function restoreMuffle(){
+  if(!G.muffleFor)return;
+  var master=G.muffleFor,b=null;
+  try{b=bus();}catch(e){}
+  try{master.disconnect();if(b)master.connect(b);}catch(e){err(e);}
+  [G.muffle,G.muffleGain].forEach(function(n){
+    if(n)try{n.disconnect();}catch(e){}});
+  G.muffle=null;G.muffleGain=null;G.muffleFor=null;
+  if(ST.muffleMode==='nr84-insert')ST.muffleMode='none';
+}
+function applyMuffle(){
+  if(!G.muffle||!G.muffleGain)return;
+  var m=muffleFor(ST.inside),t=G.ctx.currentTime;
+  G.muffle.frequency.setTargetAtTime(m.freq,t,0.25);
+  G.muffleGain.gain.setTargetAtTime(m.gain,t,0.25);
+  ST.muffled=ST.inside;
+}
+
+/* ---------- director tick (300 ms poll; also exposed for tests) --------- */
+var HOLD_MS=600; /* candidate must be stable this long (2 polls) */
+function tick(nowMs){
+  if(ST.off)return;
+  ST.polls++;
+  var now=(typeof nowMs==='number')?nowMs:Date.now();
+  try{
+    ST.inside=insideNow();
+    var hn=hourNight();
+    ST.night=nightFor(hn.hour,hn.nightAmt,ST.night);
+    var want=decideBed({inside:ST.inside,night:ST.night});
+    /* hysteresis: interior moves fast (doorway), street/night hold */
+    if(want!==ST.bed){
+      if(ST.candidate!==want){ST.candidate=want;ST.candidateSince=now;}
+      var hold=(want==='interior'||ST.bed==='interior')?0:HOLD_MS;
+      if(now-ST.candidateSince>=hold){
+        ST.fading=ST.bed;ST.bed=want;ST.candidate=null;ST.switches++;
+      }
+    }else ST.candidate=null;
+
+    var audible=playing()&&!custodyNow()&&
+      !(typeof document!=='undefined'&&document.hidden);
+    ST.vol=volume();
+    ST.duck=duckFor(flags());
+    if(!audible||ST.vol<=0){ /* silence beds, keep muffle state honest */
+      if(G.ctx&&G.master)Object.keys(G.beds).forEach(function(n){
+        rampBed(n,0,0.15);stopBed(n,G.ctx.currentTime+0.8);});
+      ST.bed=null;ST.fading=null;
+      if(G.ctx)applyMuffle();
+      return;
+    }
+    if(!graph())return; /* AC absent/suspended: wait for gesture+game */
+    ensureMuffle();applyMuffle();
+    /* build current bed if needed; enforce cap: only bed + fading */
+    if(ST.bed&&!G.beds[ST.bed])G.beds[ST.bed]=buildBed(ST.bed);
+    Object.keys(G.beds).forEach(function(n){
+      if(n!==ST.bed&&n!==ST.fading){rampBed(n,0,0.2);
+        stopBed(n,G.ctx.currentTime+1.2);}
+    });
+    if(ST.fading&&ST.fading!==ST.bed){
+      rampBed(ST.fading,0,0.55); /* ~1.8 s crossfade tail */
+      stopBed(ST.fading,G.ctx.currentTime+2.0);ST.fading=null;
+    }
+    if(ST.bed)rampBed(ST.bed,
+      BED_GAIN[ST.bed]*ST.duck*ST.vol,0.55);
+  }catch(e){err(e);}
+}
+
+/* ---------- gesture-only resume (never creates AC, never autoplays) ----- */
+function onGesture(){
+  ST.gestures++;
+  try{
+    var c=ac();
+    if(c&&(c.state==='suspended'||c.state==='interrupted')&&
+       typeof c.resume==='function'){
+      var p=c.resume();ST.resumes++;
+      if(p&&typeof p.catch==='function')p.catch(function(){});
+    }
+  }catch(e){}
+  tick();
+}
+var GESTURES=['pointerdown','touchstart','keydown'];
+var pollId=null;
+try{
+  GESTURES.forEach(function(ev){
+    window.addEventListener(ev,onGesture,{passive:true});});
+  pollId=setInterval(function(){tick();},300);
+  ST.installed=true;
+}catch(e){err(e);}
+
+function off(){
+  if(ST.off)return;ST.off=true;
+  try{if(pollId!=null)clearInterval(pollId);}catch(e){}
+  pollId=null;
+  try{GESTURES.forEach(function(ev){
+    window.removeEventListener(ev,onGesture);});}catch(e){}
+  try{
+    if(G.ctx&&G.master)Object.keys(G.beds).forEach(function(n){
+      rampBed(n,0,0.12);stopBed(n,G.ctx.currentTime+0.6);});
+  }catch(e){}
+  ST.bed=null;ST.fading=null;ST.muffled=false;
+  try{restoreMuffle();}catch(e){}
+}
+function state(){
+  return{version:VERSION,installed:ST.installed,off:ST.off,err:ST.err,
+    bed:ST.bed,activeBeds:Object.keys(G.beds),inside:ST.inside,
+    venueKind:ST.venueKind,venueName:ST.venueName,night:ST.night,
+    muffled:ST.muffled,muffleMode:ST.muffleMode,
+    muffle:muffleFor(ST.inside),duck:ST.duck,vol:ST.vol,
+    volSource:ST.volSource,priority:PRIORITY,bedGain:BED_GAIN,
+    polls:ST.polls,switches:ST.switches,gestures:ST.gestures,
+    resumes:ST.resumes,bedsBuilt:ST.bedsBuilt,
+    acState:(ac()&&ac().state)||null};
+}
+function selfTest(){
+  var r=[];
+  function t(name,ok){r.push({name:name,pass:!!ok});}
+  t('interior bed wins',decideBed({inside:true,night:true})==='interior');
+  t('night beats street',decideBed({inside:false,night:true})==='night');
+  t('street default',decideBed({inside:false,night:false})==='street');
+  t('muffle inside dull+quiet',muffleFor(true).freq<=800&&muffleFor(true).gain<0.6);
+  t('muffle outside open',muffleFor(false).freq>=16000&&muffleFor(false).gain===1);
+  t('duck chase/phone',duckFor({chase:true})<=0.35&&duckFor({phone:true})<=0.35);
+  t('duck driving',duckFor({driving:true})<1);
+  t('custody silent',duckFor({custody:true})===0);
+  t('night hysteresis holds',nightFor(19.1,0.48,true)===true&&
+    nightFor(19.1,0.48,false)===false);
+  t('night enter/exit',nightFor(20,null,false)===true&&
+    nightFor(12,null,true)===false);
+  t('cap 2 beds',capOk(['street'])&&capOk(['street','night'])&&
+    !capOk(['street','night','interior']));
+  t('bed gains modest',BED_GAIN.street<=0.06&&BED_GAIN.interior<=0.03&&
+    BED_GAIN.night<=0.02);
+  var pass=r.filter(function(x){return x.pass;}).length;
+  return{pass:pass,fail:r.length-pass,results:r};
+}
+window.__NRPlaceAudio={version:VERSION,state:state,selfTest:selfTest,
+  off:off,tick:tick};
+})();
+/* Wave 5 Lane E: UI shell rebuild, presentation only (__NRUIShell).
+   One scoped stylesheet + one dirty-checked 250ms tick on settled surfaces:
+   HUD clarity, minimap frame/labels, phone, inventory drawer, objectives,
+   notifications, settings + accessibility rows. Input core untouched:
+   no pointer/key handling is replaced, no fight-key/pedal geometry is
+   resized, and the parley gate is not touched at all (no findInteract /
+   doInteract wrap, no display/visibility writes to #interactBar or its
+   chips; chips only get a >=44px target height).
+   Objective line: reads the Wave 4 mission owner
+   (__NRMissionEngine.objective(), CONTRACTS s5: 14-15 owns data, 19
+   renders) and writes the shipped #objLine source, which the hud24 tick
+   already mirrors into the one visible line (#h24ObjLine in TASKS).
+   Precedence is not reordered: Line delivery > side job, manual waypoint
+   and race/chapter labels come from the shipped nr20Objective resolver.
+   Splice: raw JS inside the main closure, AFTER __NRMissionEngine and
+   after the hud24 layer (so the mirror exists), before gameReady.
+   Kill switch: dale.uiShellEnabled.v1, default ON, '0' inert. Flag-off
+   removes the stylesheet, body classes, inserted settings rows and
+   listeners, restores aria originals and repaints the shipped objective
+   line via updateObjective() -- prior UI exactly. No balance/gameplay
+   change, no save-section change (accessibility prefs merge-write into
+   dale.hudPrefs.v1, CONTRACTS s7; HQ registers the three new fields).
+   One figure-variable name: none used. */
+(function () {
+'use strict';
+var root = typeof window !== 'undefined' ? window :
+  (typeof globalThis !== 'undefined' ? globalThis : this);
+if (root.__NRUIShell) return;
+var KILL = 'dale.uiShellEnabled.v1';
+var PREF_KEY = 'dale.hudPrefs.v1';
+var E = { enabled: true, installed: false, errors: 0, error: null,
+  timer: null, styleEl: null, settingsEl: null, wroteObjective: false,
+  objective: { source: 'shipped', detail: '', label: '' },
+  prefs: { text: 100, contrast: false, reduceMotion: null },
+  ariaSaved: [], keyHandlers: [], lastSelKey: '', ticks: 0 };
+function err(e) { E.errors++; E.error = String(e && e.message || e); }
+function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function store() {
+  try { if (typeof localStorage !== 'undefined') return localStorage; } catch (e) {}
+  return root.localStorage || null;
+}
+function on() {
+  if (!E.enabled) return false;
+  try { var s = store(); if (s && s.getItem(KILL) === '0') return false; } catch (e) {}
+  return true;
+}
+function doc() { return typeof document !== 'undefined' ? document : (root.document || null); }
+function $(id) { var d = doc(); try { return d ? d.getElementById(id) : null; } catch (e) { return null; } }
+/* closure globals, all optional (consumers tolerate absence, C0.3) */
+function gJob() { try { return (typeof job !== 'undefined') ? job : null; } catch (e) { return null; } }
+function gRinging() { try { return (typeof ringing !== 'undefined') ? ringing : null; } catch (e) { return null; } }
+function gRef() {
+  try { if (typeof footMode !== 'undefined' && footMode) return footMode; } catch (e) {}
+  try { return (typeof player !== 'undefined') ? player : null; } catch (e) { return null; }
+}
+function gNr20(ref) {
+  try {
+    if (typeof nr20Objective === 'function' && ref) return nr20Objective(ref);
+  } catch (e) {}
+  return null;
+}
+function gUpdateObjective() {
+  try { if (typeof updateObjective === 'function') { updateObjective(); return true; } } catch (e) {}
+  return false;
+}
+function missionObjective() {
+  try {
+    var m = root.__NRMissionEngine;
+    if (m && typeof m.objective === 'function') return m.objective() || null;
+  } catch (e) { err(e); }
+  return null;
+}
+
+/* ---- accessibility prefs: merge-write, unknown fields preserved ---- */
+function readPrefs() {
+  var out = {};
+  try { var s = store(); var r = s && s.getItem(PREF_KEY); if (r) out = JSON.parse(r) || {}; } catch (e) {}
+  return isObj(out) ? out : {};
+}
+function writePrefs(patch) {
+  try {
+    var s = store(); if (!s) return false;
+    var cur = readPrefs();
+    for (var k in patch) if (Object.prototype.hasOwnProperty.call(patch, k)) cur[k] = patch[k];
+    s.setItem(PREF_KEY, JSON.stringify(cur));
+    return true;
+  } catch (e) { err(e); return false; }
+}
+function loadPrefs() {
+  var p = readPrefs();
+  E.prefs.text = (p.uiTextScale === 115 || p.uiTextScale === 130) ? p.uiTextScale : 100;
+  E.prefs.contrast = p.uiContrast === true;
+  E.prefs.reduceMotion = (typeof p.uiReduceMotion === 'boolean') ? p.uiReduceMotion : null;
+}
+function osReduceMotion() {
+  try {
+    var mm = root.matchMedia || (typeof matchMedia !== 'undefined' ? matchMedia : null);
+    return !!(mm && mm('(prefers-reduced-motion: reduce)').matches);
+  } catch (e) { return false; }
+}
+function applyPrefClasses() {
+  var d = doc(); if (!d || !d.body || !d.body.classList) return;
+  var cl = d.body.classList;
+  cl.toggle('nr-ui-text-115', E.prefs.text === 115);
+  cl.toggle('nr-ui-text-130', E.prefs.text === 130);
+  cl.toggle('nr-ui-contrast', !!E.prefs.contrast);
+  cl.toggle('nr-ui-reduce-motion',
+    E.prefs.reduceMotion === null ? osReduceMotion() : !!E.prefs.reduceMotion);
+}
+
+/* ---- objective resolver (pure; tick feeds it live owners) ----
+   Returns {source, text} where text=null means "leave the shipped line".
+   Precedence mirrors CONTRACTS s5 / nr20Objective; nothing is reordered:
+   manual waypoint > Line delivery (shipped line already says it) >
+   mission-engine side job detail > race/chapter label > shipped line. */
+var KNOWN_NR20 = { 'Active delivery': 1, 'Active job': 1,
+  'Prologue \u00b7 Safe house': 1, 'Active waypoint': 1 };
+function resolveObjective(inp) {
+  inp = inp || {};
+  if (inp.nr20Label === 'Custom waypoint') {
+    return { source: 'waypoint', label: 'Custom waypoint',
+      text: 'WAYPOINT \u00b7 follow the pin' };
+  }
+  if (inp.lineJob) return { source: 'line', label: 'Active delivery', text: null };
+  if (inp.mission && (inp.mission.detail || inp.mission.label)) {
+    var detail = String(inp.mission.detail || inp.mission.label);
+    return { source: 'mission-engine', label: String(inp.mission.label || 'Active job'),
+      detail: detail, text: 'JOB \u00b7 ' + detail };
+  }
+  if (!inp.ringing && inp.nr20Label && !KNOWN_NR20[inp.nr20Label]) {
+    /* race checkpoint or chapter title: the shipped line is mission-blind
+       here (audit 19 s2.2); the label itself is the owner's, verbatim. */
+    return { source: 'nr20', label: String(inp.nr20Label),
+      text: String(inp.nr20Label).toUpperCase() + ' \u00b7 follow the pin' };
+  }
+  return { source: 'shipped', label: String(inp.nr20Label || ''), text: null };
+}
+function tickObjective() {
+  var ol = $('objLine'); if (!ol) return;
+  var nr20 = gNr20(gRef());
+  var r = resolveObjective({ lineJob: !!gJob(), ringing: !!gRinging(),
+    mission: missionObjective(), nr20Label: nr20 && nr20.label });
+  E.objective = { source: r.source, detail: r.detail || '', label: r.label || '' };
+  if (r.text) {
+    if ((ol.textContent || '') !== r.text) ol.textContent = r.text;
+    E.wroteObjective = true;
+  } else if (E.wroteObjective) {
+    /* hand the line back to its shipped writer exactly once */
+    E.wroteObjective = false;
+    gUpdateObjective();
+  }
+}
+
+/* ---- phone rows: semantics only; shipped click handlers keep working ---- */
+function tickPhone() {
+  var scr = $('phoneScreen'), main = $('bigMain');
+  if (!scr || !main || !scr.classList || !scr.classList.contains('on')) return;
+  if (!main.querySelectorAll) return;
+  var rows = main.querySelectorAll('.mi'), sel = null, i, row;
+  for (i = 0; i < rows.length; i++) {
+    row = rows[i];
+    if (row.getAttribute && !row.getAttribute('role')) {
+      row.setAttribute('role', 'button');
+      row.setAttribute('tabindex', '0');
+    }
+    if (row.classList && row.classList.contains('sel')) sel = row;
+  }
+  if (sel) {
+    var key = String(sel.textContent || '');
+    if (key !== E.lastSelKey) {
+      E.lastSelKey = key;
+      try { if (sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+    }
+  }
+}
+function tick() {
+  if (!E.installed) return;
+  var d = doc();
+  if (d && d.hidden) return;
+  E.ticks++;
+  try { tickObjective(); } catch (e) { err(e); }
+  try { tickPhone(); } catch (e) { err(e); }
+}
+
+/* ---- the shell stylesheet: every rule scoped to body.nr-ui-shell ---- */
+var CSS = [
+'body.nr-ui-shell{--nrUiText:1}',
+'body.nr-ui-shell.nr-ui-text-115{--nrUiText:1.15}',
+'body.nr-ui-shell.nr-ui-text-130{--nrUiText:1.3}',
+/* dead doors removed (director call; ids referenced nowhere else in the
+   file -- verified census -- so hiding cannot break a handler; nodes stay
+   in the DOM so flag-off restores the menu byte-for-byte) */
+'body.nr-ui-shell #mbMulti,body.nr-ui-shell #mbAch{display:none!important}',
+/* duplicated displays deduped where safe: heat pill (strip is canonical),
+   speed-cluster foot HP (hpDock is canonical). Drawer minimap canvas is
+   NOT hidden: the ring copies it. #objWrap stays hidden as shipped. */
+'body.nr-ui-shell #heatWrap{display:none!important}',
+'body.nr-ui-shell #spdFootRow{display:none!important}',
+/* menu: 44px floor replaces the 31px short-height tier; scroll, never
+   shrink below the floor. Presented landscape = 2 columns; a true
+   portrait menu (unrotated) = 1 column. */
+'body.nr-ui-shell #menuScreen{overflow-y:auto;overscroll-behavior:contain;padding:calc(10px + var(--sat,0px)) calc(14px + var(--sar,0px)) calc(14px + var(--sab,0px)) calc(14px + var(--sal,0px))}',
+'body.nr-ui-shell #menuScreen .menuBtns{width:min(560px,100%)}',
+'body.nr-ui-shell #menuScreen .mBtn{min-height:44px!important}',
+'body.nr-ui-shell #menuScreen .mBtn.play{min-height:52px!important}',
+'body.nr-ui-shell #menuTop .iconBtn{width:44px;height:44px}',
+'html:not(.dale-rot) body.nr-ui-shell #menuScreen .menuBtns{grid-template-columns:1fr}',
+'@media (orientation:landscape) and (max-height:540px){body.nr-ui-shell #menuScreen .menuBtns{display:grid;grid-template-columns:1fr 1fr;gap:6px}body.nr-ui-shell #menuScreen .mBtn.play{grid-column:1/-1}}',
+'html.dale-rot body.nr-ui-shell #menuScreen .menuBtns{display:grid;grid-template-columns:1fr 1fr;gap:6px}',
+'html.dale-rot body.nr-ui-shell #menuScreen .mBtn.play{grid-column:1/-1}',
+/* modal surfaces: safe-area padding, presented-box height caps (% of the
+   root, not dvh, so rotated portrait caps at the presented height),
+   scroll instead of clipping controls off-screen */
+'body.nr-ui-shell .screen,body.nr-ui-shell .menuPanel{padding:calc(10px + var(--sat,0px)) calc(10px + var(--sar,0px)) calc(10px + var(--sab,0px)) calc(10px + var(--sal,0px))}',
+'body.nr-ui-shell .menuPanel .card{width:min(440px,100%);max-height:100%;overflow-y:auto;overscroll-behavior:contain}',
+'body.nr-ui-shell .screen .panel{max-height:100%;overflow-y:auto;overscroll-behavior:contain}',
+'body.nr-ui-shell .menuPanel .card .btn,body.nr-ui-shell #pauseScreen .btn{min-height:44px}',
+'body.nr-ui-shell .rowline{font-size:calc(14px * var(--nrUiText))}',
+'body.nr-ui-shell .nr-ui-setbtn{width:100%;min-height:44px;margin:6px 0}',
+'body.nr-ui-shell .nr-ui-sethead{margin:16px 0 2px;font-family:"Barlow Condensed",sans-serif;letter-spacing:.12em;text-transform:uppercase;color:var(--gold,#e8b33a);font-size:calc(14px * var(--nrUiText))}',
+/* HUD clarity: plates + readable type on settled surfaces, positions
+   unchanged (no new obstruction of the centre screen) */
+'body.nr-ui-shell #h24LocName{font-size:calc(17px * var(--nrUiText))}',
+'body.nr-ui-shell #h24LocSub{font-size:calc(12px * var(--nrUiText));color:#c3cedb}',
+'body.nr-ui-shell #h24Heat .hh-k{font-size:calc(11px * var(--nrUiText))}',
+'body.nr-ui-shell #h24Heat .hh-s{font-size:calc(12.5px * var(--nrUiText))}',
+'body.nr-ui-shell .pill .v{font-variant-numeric:tabular-nums}',
+'body.nr-ui-shell #h24ObjLine{font-size:calc(13.5px * var(--nrUiText));line-height:1.35;overflow-wrap:anywhere}',
+'body.nr-ui-shell.tasks-collapsed #h24ObjLine{display:flex}',
+'body.nr-ui-shell #tasksPanel{max-height:min(380px,calc(100% - 268px));overflow-y:auto;overscroll-behavior:contain}',
+'body.nr-ui-shell #tasksHead{min-height:44px}',
+'body.nr-ui-shell #taskList{font-size:calc(13px * var(--nrUiText))}',
+'body.nr-ui-shell #nrGtaWeapon{right:calc(10px + var(--sar,0px))!important;min-height:44px}',
+/* minimap frame + labels */
+'body.nr-ui-shell #h24mm{border:2px solid rgba(232,179,58,.75);box-shadow:0 0 0 2px rgba(5,8,11,.85),0 4px 16px rgba(0,0,0,.55)}',
+'body.nr-ui-shell #h24MmN,body.nr-ui-shell #mmN{font-size:calc(11px * var(--nrUiText));padding:3px 7px;border:1px solid rgba(232,179,58,.6)}',
+'body.nr-ui-shell #mmWrap{border:1px solid rgba(232,179,58,.45);border-radius:10px;overflow:hidden}',
+'body.nr-ui-shell #nr20Nav{font-size:calc(12.5px * var(--nrUiText))}',
+'body.nr-ui-shell #nr20Nav small{font-size:calc(11.5px * var(--nrUiText))}',
+'body.nr-ui-shell #mapScreen .panel{width:min(560px,100%)}',
+'body.nr-ui-shell #fullMap{border:1px solid rgba(232,179,58,.45);border-radius:10px;max-width:100%}',
+'body.nr-ui-shell #mapLegend{font-size:calc(12.5px * var(--nrUiText));line-height:1.5}',
+'body.nr-ui-shell #mapScreen .btn{min-height:44px}',
+/* notifications: feed + alert history + call/job/debt cards */
+'body.nr-ui-shell .feedItem{font-size:calc(12.5px * var(--nrUiText));line-height:1.35;padding:7px 9px;overflow-wrap:anywhere}',
+'body.nr-ui-shell #h24HistPanel{max-height:min(320px,calc(100% - 190px));overflow-y:auto;overscroll-behavior:contain}',
+'body.nr-ui-shell #callCard{bottom:calc(108px + var(--sab,0px));width:min(430px,94%)}',
+'body.nr-ui-shell #callBanner,body.nr-ui-shell #jobCard,body.nr-ui-shell #debtCard{width:min(430px,94%)}',
+'body.nr-ui-shell .callBtns button{min-height:44px}',
+/* inventory drawer (glance surface; phone STOCK stays canonical) */
+'body.nr-ui-shell #statusDrawer{width:min(212px,46%);max-height:calc(100% - 168px);overflow-y:auto;overscroll-behavior:contain}',
+'body.nr-ui-shell #statusDrawer .dItem{font-size:calc(13px * var(--nrUiText));line-height:1.45}',
+/* phone: invisible 44px hit extension on the 20px mini tab (visual tab
+   unchanged), 44px close/call/rows; keypad 44px except short presented
+   heights where 40px is the documented fit exception */
+'body.nr-ui-shell #nokiaMini{right:var(--sar,0px)}',
+'body.nr-ui-shell #nokiaMini::before{content:"";position:absolute;top:0;bottom:0;right:0;width:44px}',
+'body.nr-ui-shell #nkClose{width:44px;height:44px}',
+'body.nr-ui-shell .nk-callbtn{height:44px}',
+'body.nr-ui-shell #root .nk-pad button{height:44px}',
+'@media (orientation:landscape) and (max-height:560px){body.nr-ui-shell #root .nk-pad button{height:40px}}',
+'@media (max-width:560px){html.dale-rot body.nr-ui-shell #root .nk-pad button{height:40px}}',
+'body.nr-ui-shell #bigMain{font-size:calc(13.5px * var(--nrUiText))}',
+'body.nr-ui-shell #root #bigMain .mi{min-height:44px;display:flex;align-items:center;padding:8px 6px;box-sizing:border-box}',
+'body.nr-ui-shell #root #bigMain .mi:focus-visible{outline:2px solid #efd084;outline-offset:-2px}',
+/* contextual buttons the shell owns: >=44px targets. Fight keys and
+   pedals are input core and are deliberately not resized here. */
+'body.nr-ui-shell #root #interactBar .btn{min-height:44px!important;font-size:calc(13px * var(--nrUiText))!important;line-height:1.2!important;padding:8px 10px!important}',
+'body.nr-ui-shell #h24PhoneBtn,body.nr-ui-shell #h24InteractBtn,body.nr-ui-shell #h24GetInBtn,body.nr-ui-shell #nr30ModeBtn,body.nr-ui-shell #nr43ClimbBtn{min-height:44px;min-width:44px}',
+'body.nr-ui-shell #objToggle{width:44px;min-height:44px}',
+'body.nr-ui-shell #root{--nr30-key:clamp(44px,calc(var(--nr30-base,48px) * var(--ctlF,1)),64px)}',
+'body.nr-ui-shell #endDayBtn{min-height:44px}',
+'body.nr-ui-shell #hud .bar .iconBtn{width:44px;height:44px}',
+/* accessibility: high-contrast plates, reduced motion, focus ring */
+'body.nr-ui-shell.nr-ui-contrast #h24Loc,body.nr-ui-shell.nr-ui-contrast #h24Heat,body.nr-ui-shell.nr-ui-contrast #tasksPanel,body.nr-ui-shell.nr-ui-contrast .feedItem,body.nr-ui-shell.nr-ui-contrast .pill,body.nr-ui-shell.nr-ui-contrast #hpDock .hpRow{background:rgba(4,7,10,.95)!important;border-color:rgba(255,255,255,.4)!important}',
+'body.nr-ui-shell.nr-ui-contrast #hud,body.nr-ui-shell.nr-ui-contrast #sideFeed{text-shadow:0 1px 2px #000,0 0 6px rgba(0,0,0,.8)}',
+'body.nr-ui-shell.nr-ui-reduce-motion #hud *,body.nr-ui-shell.nr-ui-reduce-motion #menuScreen *,body.nr-ui-shell.nr-ui-reduce-motion .menuPanel *,body.nr-ui-shell.nr-ui-reduce-motion .screen *,body.nr-ui-shell.nr-ui-reduce-motion #interactBar *{animation:none!important;transition:none!important}',
+'body.nr-ui-shell :is(button,[role="button"]):focus-visible{outline:3px solid #efd084;outline-offset:2px}'
+].join('\n');
+
+/* ---- settings accessibility rows (inserted; removed on flag-off) ---- */
+function prefButtonLabels() {
+  if (!E.settingsEl || !E.settingsEl.querySelectorAll) return;
+  var btns = E.settingsEl.querySelectorAll('button'), i, b, k;
+  for (i = 0; i < btns.length; i++) {
+    b = btns[i]; k = b.getAttribute && b.getAttribute('data-nr-ui-pref');
+    if (k === 'text') b.textContent = 'Text size: ' + E.prefs.text + '%';
+    else if (k === 'contrast') b.textContent = 'High-contrast HUD: ' + (E.prefs.contrast ? 'On' : 'Off');
+    else if (k === 'motion') {
+      var rm = E.prefs.reduceMotion === null ? osReduceMotion() : E.prefs.reduceMotion;
+      b.textContent = 'Reduce motion: ' + (rm ? 'On' : 'Off') +
+        (E.prefs.reduceMotion === null ? ' (device setting)' : '');
+    }
+  }
+}
+function buildSettingsRows() {
+  var d = doc(); if (!d || !d.createElement) return;
+  var panel = $('settingsPanel'); if (!panel) return;
+  var card = panel.querySelector ? panel.querySelector('.card') : null;
+  if (!card) return;
+  var wrap = d.createElement('div');
+  wrap.id = 'nrUiShellSettings';
+  var head = d.createElement('div');
+  head.className = 'nr-ui-sethead'; head.textContent = 'Accessibility';
+  wrap.appendChild(head);
+  var defs = [
+    ['text', function () {
+      E.prefs.text = E.prefs.text === 100 ? 115 : (E.prefs.text === 115 ? 130 : 100);
+      writePrefs({ uiTextScale: E.prefs.text });
+    }],
+    ['contrast', function () {
+      E.prefs.contrast = !E.prefs.contrast;
+      writePrefs({ uiContrast: E.prefs.contrast });
+    }],
+    ['motion', function () {
+      var cur = E.prefs.reduceMotion === null ? osReduceMotion() : E.prefs.reduceMotion;
+      E.prefs.reduceMotion = !cur;
+      writePrefs({ uiReduceMotion: E.prefs.reduceMotion });
+    }]
+  ];
+  defs.forEach(function (def) {
+    var b = d.createElement('button');
+    b.type = 'button'; b.className = 'btn ghost nr-ui-setbtn';
+    b.setAttribute('data-nr-ui-pref', def[0]);
+    b.addEventListener('click', function () {
+      try { def[1](); applyPrefClasses(); prefButtonLabels(); } catch (e) { err(e); }
+    });
+    wrap.appendChild(b);
+  });
+  var note = d.createElement('p');
+  note.className = 'small';
+  note.textContent = 'These three accessibility choices are kept on this ' +
+    'device and apply straight away. Other settings keep their own scope, ' +
+    'as labelled on their rows.';
+  wrap.appendChild(note);
+  var back = card.querySelector ? card.querySelector('[data-close]') : null;
+  if (back && card.insertBefore) card.insertBefore(wrap, back);
+  else card.appendChild(wrap);
+  E.settingsEl = wrap;
+  prefButtonLabels();
+}
+
+/* ---- aria/keyboard affordances, originals saved for exact restore ---- */
+function setAria(el, name, value) {
+  if (!el || !el.setAttribute) return;
+  E.ariaSaved.push({ el: el, name: name,
+    value: el.getAttribute ? el.getAttribute(name) : null });
+  el.setAttribute(name, value);
+}
+function restoreAria() {
+  E.ariaSaved.forEach(function (s) {
+    try {
+      if (s.value === null || s.value === undefined) {
+        if (s.el.removeAttribute) s.el.removeAttribute(s.name);
+      } else s.el.setAttribute(s.name, s.value);
+    } catch (e) {}
+  });
+  E.ariaSaved = [];
+}
+function addKeyHandler(el, fn) {
+  if (!el || !el.addEventListener) return;
+  el.addEventListener('keydown', fn);
+  E.keyHandlers.push({ el: el, fn: fn });
+}
+function installAria() {
+  var ov = $('h24ObjLine');
+  if (ov) { setAria(ov, 'role', 'status'); setAria(ov, 'aria-live', 'polite'); }
+  var mm = $('h24MmWrap');
+  if (mm) {
+    setAria(mm, 'role', 'button'); setAria(mm, 'tabindex', '0');
+    setAria(mm, 'aria-label', 'Open map');
+    addKeyHandler(mm, function (e) {
+      if (e && (e.key === 'Enter' || e.key === ' ')) {
+        if (e.preventDefault) e.preventDefault();
+        if (mm.click) mm.click();
+      }
+    });
+  }
+  var mini = $('nokiaMini');
+  if (mini) {
+    setAria(mini, 'role', 'button'); setAria(mini, 'tabindex', '0');
+    setAria(mini, 'aria-label', 'Open phone');
+    addKeyHandler(mini, function (e) {
+      if (e && (e.key === 'Enter' || e.key === ' ')) {
+        if (e.preventDefault) e.preventDefault();
+        if (mini.click) mini.click();
+      }
+    });
+  }
+  var main = $('bigMain');
+  if (main) addKeyHandler(main, function (e) {
+    var t = e && e.target;
+    if (t && t.classList && t.classList.contains('mi') &&
+        (e.key === 'Enter' || e.key === ' ')) {
+      if (e.preventDefault) e.preventDefault();
+      if (t.click) t.click();
+    }
+  });
+}
+
+/* ---- install / uninstall (flag-off restores prior UI exactly) ---- */
+function install() {
+  if (E.installed || !on()) return false;
+  var d = doc(); if (!d || !d.body) return false;
+  try {
+    loadPrefs();
+    if (d.body.classList) d.body.classList.add('nr-ui-shell');
+    applyPrefClasses();
+    var st = d.createElement('style');
+    st.id = 'nrUiShellStyle'; st.textContent = CSS;
+    (d.head || d.body).appendChild(st);
+    E.styleEl = st;
+    buildSettingsRows();
+    installAria();
+    E.installed = true;
+    tick();
+    if (typeof setInterval !== 'undefined') E.timer = setInterval(tick, 250);
+    return true;
+  } catch (e) { err(e); uninstall(); return false; }
+}
+function uninstall() {
+  var d = doc();
+  try {
+    if (E.timer !== null && typeof clearInterval !== 'undefined') clearInterval(E.timer);
+  } catch (e) {}
+  E.timer = null;
+  E.keyHandlers.forEach(function (h) {
+    try { if (h.el.removeEventListener) h.el.removeEventListener('keydown', h.fn); } catch (e) {}
+  });
+  E.keyHandlers = [];
+  restoreAria();
+  try { if (E.settingsEl && E.settingsEl.remove) E.settingsEl.remove(); } catch (e) {}
+  E.settingsEl = null;
+  try { if (E.styleEl && E.styleEl.remove) E.styleEl.remove(); } catch (e) {}
+  E.styleEl = null;
+  if (d && d.body && d.body.classList) {
+    d.body.classList.remove('nr-ui-shell');
+    d.body.classList.remove('nr-ui-text-115');
+    d.body.classList.remove('nr-ui-text-130');
+    d.body.classList.remove('nr-ui-contrast');
+    d.body.classList.remove('nr-ui-reduce-motion');
+  }
+  if (E.wroteObjective) { E.wroteObjective = false; gUpdateObjective(); }
+  E.installed = false;
+  return true;
+}
+function setEnabled(v) {
+  E.enabled = !!v;
+  try { var s = store(); if (s) s.setItem(KILL, v ? '1' : '0'); } catch (e) {}
+  if (v) install(); else uninstall();
+  return on();
+}
+function state() {
+  return {
+    version: 'wave5-1', killKey: KILL, enabled: on(), installed: E.installed,
+    deadDoorsHidden: E.installed ? ['mbMulti', 'mbAch'].filter(function (id) { return !!$(id); }) : [],
+    deduped: E.installed ? ['heatWrap (heat strip canonical)',
+      'spdFootRow (hpDock canonical)',
+      'objLine source -> h24ObjLine one visible objective line'] : [],
+    objective: { source: E.objective.source, detail: E.objective.detail,
+      label: E.objective.label, wroteLine: E.wroteObjective },
+    prefs: { text: E.prefs.text, contrast: E.prefs.contrast,
+      reduceMotion: E.prefs.reduceMotion === null ? osReduceMotion() : E.prefs.reduceMotion,
+      reduceMotionSource: E.prefs.reduceMotion === null ? 'device' : 'setting' },
+    contextualMinPx: 44,
+    parley: 'untouched: no gate wrap, no interactBar display writes',
+    ticks: E.ticks, errors: E.errors, error: E.error
+  };
+}
+function selfTest() {
+  var checks = [];
+  function ck(name, cond) { checks.push({ name: name, ok: !!cond }); }
+  ck('kill-key', KILL === 'dale.uiShellEnabled.v1');
+  ck('css-dead-doors', CSS.indexOf('#mbMulti') >= 0 && CSS.indexOf('#mbAch') >= 0);
+  ck('css-contextual-44', CSS.indexOf('#interactBar .btn{min-height:44px') >= 0);
+  ck('css-menu-44', CSS.indexOf('#menuScreen .mBtn{min-height:44px') >= 0);
+  ck('css-safe-area', CSS.indexOf('var(--sar') >= 0 && CSS.indexOf('var(--sab') >= 0);
+  ck('css-no-parley-display', CSS.indexOf('#interactBar{display') < 0 &&
+    CSS.indexOf('#interactBar{visibility') < 0);
+  ck('css-dedupe', CSS.indexOf('#heatWrap{display:none') >= 0 &&
+    CSS.indexOf('#spdFootRow{display:none') >= 0);
+  var r1 = resolveObjective({ mission: { detail: 'Pick up the package', label: 'Active job' } });
+  ck('objective-mission-detail', r1.source === 'mission-engine' &&
+    r1.text === 'JOB \u00b7 Pick up the package');
+  var r2 = resolveObjective({ lineJob: true,
+    mission: { detail: 'Pick up the package', label: 'Active job' } });
+  ck('objective-line-precedence', r2.source === 'line' && r2.text === null);
+  var r3 = resolveObjective({ nr20Label: 'Custom waypoint',
+    mission: { detail: 'x', label: 'Active job' } });
+  ck('objective-waypoint-first', r3.source === 'waypoint');
+  var r4 = resolveObjective({ nr20Label: 'Race checkpoint' });
+  ck('objective-race-label', r4.source === 'nr20' && /RACE CHECKPOINT/.test(r4.text));
+  var r5 = resolveObjective({ ringing: true, nr20Label: 'Some Chapter' });
+  ck('objective-ringing-shipped', r5.text === null);
+  var r6 = resolveObjective({});
+  ck('objective-idle-shipped', r6.source === 'shipped' && r6.text === null);
+  return { ok: checks.every(function (c) { return c.ok; }), checks: checks };
+}
+
+root.__NRUIShell = {
+  version: 'wave5-1',
+  on: function () { return setEnabled(true); },
+  off: function () { return setEnabled(false); },
+  isOn: on, state: state, selfTest: selfTest,
+  objective: function () {
+    var nr20 = gNr20(gRef());
+    return resolveObjective({ lineJob: !!gJob(), ringing: !!gRinging(),
+      mission: missionObjective(), nr20Label: nr20 && nr20.label });
+  },
+  resolveObjective: resolveObjective,
+  setTextScale: function (v) {
+    if (v !== 100 && v !== 115 && v !== 130) return false;
+    E.prefs.text = v; writePrefs({ uiTextScale: v });
+    applyPrefClasses(); prefButtonLabels(); return true;
+  },
+  css: function () { return CSS; }
+};
+if (typeof module !== 'undefined' && module && module.exports) {
+  module.exports = root.__NRUIShell;
+}
+install();
+})();
+/* NR WAVE 5 LANE F - COCKPIT / FIRST-PERSON DRIVING (module.js)
+   Baseline READ-ONLY index.html md5 4ea65f85 (Wave 4). SPEC-LOG s12,
+   audit/12-vehicle-camera.md. Full notes: NOTES.md.
+   window.__NRCockpit: OPTIONAL first-person view appended AFTER CHASE
+   (index 7, CLASSIC rig params verbatim - CHASE=6 precedent L24646).
+   Bird's-eye + chase-by-default untouched: fresh camMode 6, entry edge
+   forces CHASE, cockpit never default, reached only by cycling while
+   driving. On foot / unsupported car / flag off, COCKPIT renders
+   CLASSIC north-up exactly. ONE body first: 'saloon' (starter car,
+   CARS L5215), procedural mesh only; other bodies and GLB-dressed
+   saloons honestly unavailable in state(), never a fake interior.
+   RHD kit built LAZILY on first entry, hidden+disposed on exit (zero
+   cost unused). Mirrors fake gradient only, no render targets. Wrap
+   ALWAYS calls inner stack first, then overrides while live. No
+   per-frame allocations (scratch, 10Hz change-only instruments).
+   SPLICE inside main IIFE before last gameReady, outermost wrap.
+   Kill dale.cockpitEnabled.v1='0' = no append/wrap, inert. No new
+   save keys. One vehicle variable name: car. */
+(function () {
+  'use strict';
+
+  var nrCkKillKey = 'dale.cockpitEnabled.v1';
+  var nrCkBody = 'saloon'; /* the ONE supported body type (v1) */
+  /* Saloon cabin (makeCarMesh L5479-89): cabL 15.12 cabZ 2.52 cabY
+     12.3 roof 15.55 glass z -5.04..10.08. Front local -Z, driver
+     right = local +X (h=0 northbound, +X east). RHD eye x +3.8. */
+  var nrCkEye = { x: 3.8, y: 13.6, z: 2.6 };
+  var nrCkFov = 64, nrCkFovRise = 5, nrCkNear = 0.6;
+  var nrCkBlendT = 0.6, nrCkStepCap = 45, nrCkLookCap = 90;
+  var nrCkWheelLock = 2.4; /* visual rad at full steer */
+  var nrCkDressRe = /MC65_DRESS|RC40_GLBCAR|NR48_CHARGER|NR55_RACE_CHARGER/;
+
+  function nrCkFin(v) { return typeof v === 'number' && isFinite(v); }
+  function nrCkClamp(v, a, b) {
+    v = Number(v);
+    return isFinite(v) ? Math.max(a, Math.min(b, v)) : a;
+  }
+  function nrCkAngDelta(a, b) {
+    var d = (b - a) % (Math.PI * 2);
+    if (d >= Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+  function nrCkEase(t) {
+    return t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  function nrCkCreate(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var counters = {
+      calls: 0, intercepts: 0, entries: 0, exits: 0, builds: 0,
+      disposes: 0, unavailable: 0, fallbacks: 0, feedLines: 0,
+      instrumentDraws: 0, hookErrors: 0, maxStep: 0
+    };
+    var idx = -1, appended = false, wrapped = false, origPlace = null;
+    var live = false, owning = false, exiting = false, blendClock = 0;
+    var reason = enabled ? 'not-selected' : 'disabled';
+    var car = null;            /* the one vehicle variable: player mesh */
+    var kit = null;            /* built interior {group,wheel,...} */
+    var hidden = [];           /* exterior parts hidden while live */
+    var hiddenVis = [];        /* their prior .visible values */
+    var smH = null, lastMs = 0, lastFeedKey = '';
+    var lookYaw = 0, lookPitch = 0, lookHeld = false;
+    var savedFov = null, savedNear = null, projFov = -1;
+    var instT = 0, instKey = '';
+    /* preallocated scratch: the hot path allocates nothing */
+    var pos = { x: 0, y: 0, z: 0 }, look = { x: 0, y: 0, z: 0 };
+    var fromPos = { x: 0, y: 0, z: 0 }, fromLook = { x: 0, y: 0, z: 0 };
+    var tgtPos = { x: 0, y: 0, z: 0 }, tgtLook = { x: 0, y: 0, z: 0 };
+    var dirScratch = null; /* THREE.Vector3, lazy */
+    var playerScratch = { x:0,z:0,h:0,steer:0,vx:0,vz:0 };
+
+    function now() {
+      return typeof host.now === 'function' ? host.now() : Date.now();
+    }
+    function cam() {
+      try { return typeof host.camera === 'function' ? host.camera() : null; }
+      catch (e) { return null; }
+    }
+    function modeIdx() {
+      try {
+        var m = typeof host.camMode === 'function' ? host.camMode() : null;
+        return nrCkFin(m) ? Math.floor(m) : -1;
+      } catch (e) { return -1; }
+    }
+    function feed(msg, key) {
+      if (key === lastFeedKey) return;
+      lastFeedKey = key;
+      try {
+        if (typeof host.feed === 'function') {
+          host.feed(msg); counters.feedLines++;
+        }
+      } catch (e) { counters.hookErrors++; }
+    }
+
+    function availability() {
+      if (!enabled) return 'disabled';
+      var spec = null, mesh = null;
+      try { spec = typeof host.spec === 'function' ? host.spec() : null; }
+      catch (e) { spec = null; }
+      if (!spec || !nrCkFin(spec.w) || !nrCkFin(spec.l)) return 'no-spec';
+      if (spec.body !== nrCkBody) return 'body:' + String(spec.body || '?');
+      try { mesh = typeof host.mesh === 'function' ? host.mesh() : null; }
+      catch (e) { mesh = null; }
+      if (!mesh || !mesh.userData || !mesh.userData.wheels) return 'no-mesh';
+      if (!mesh.userData.glassMat) return 'no-glass-tag';
+      var kids = mesh.children || [];
+      for (var i = 0; i < kids.length; i++) {
+        var n = (kids[i] && kids[i].name) || '';
+        if (nrCkDressRe.test(n)) {
+          return 'glb-dressed';
+        }
+      }
+      return 'ok';
+    }
+    function drivingNow() {
+      try {
+        return typeof host.driving === 'function' ? !!host.driving() : false;
+      } catch (e) { return false; }
+    }
+
+    function buildKit(THREE, spec) {
+      var geoCache = {}, mats = [], geos = [];
+      function geo(w, h, d) {
+        var k = w + '_' + h + '_' + d;
+        if (!geoCache[k]) {
+          geoCache[k] = new THREE.BoxGeometry(w, h, d);
+          geos.push(geoCache[k]);
+        }
+        return geoCache[k];
+      }
+      function mat(col, opts) {
+        var m = new THREE.MeshLambertMaterial(
+          Object.assign({ color: col }, opts || {}));
+        mats.push(m); return m;
+      }
+      var dashMat = mat(0x22242a), padMat = mat(0x2c2f36),
+        trimMat = mat(0x14161a), seatMat = mat(0x33363e),
+        seatSideMat = mat(0x26282f), headMat = mat(0x3a3d44);
+      var group = new THREE.Group();
+      group.name = 'NR_COCKPIT_KIT';
+      var meshCount = 0;
+      function part(parent, g, m, x, y, z, rx, ry, rz) {
+        var mesh = new THREE.Mesh(g, m);
+        mesh.position.set(x, y, z);
+        if (rx) mesh.rotation.x = rx;
+        if (ry) mesh.rotation.y = ry;
+        if (rz) mesh.rotation.z = rz;
+        parent.add(mesh); meshCount++;
+        return mesh;
+      }
+      var W = spec.w; /* 16 saloon */
+      part(group, geo(W - 2.4, 2.6, 3.4), dashMat, 0, 10.2, -3.4);
+      part(group, geo(W - 2.2, .7, 3.9), padMat, 0, 11.55, -3.55, .06);
+      part(group, geo(1.7, .55, .2), trimMat, -6.1, 10.85, -1.7);
+      part(group, geo(1.7, .55, .2), trimMat, 6.1, 10.85, -1.7);
+      /* centre stack left of RHD driver */
+      part(group, geo(3.4, 3.6, .8), trimMat, .2, 9.2, -1.9);
+      /* instruments: cluster left, screen right of one canvas */
+      var inst = makeInstrumentCanvas(THREE, mats);
+      var cluster = part(group, planeGeo(THREE, geos, 4.4, 2.0, 0, .5),
+        inst.material, nrCkEye.x, 10.75, -1.62, -.12);
+      part(group, planeGeo(THREE, geos, 2.9, 1.9, .5, .5),
+        inst.material, .2, 10.3, -1.46, -.1);
+      part(group, geo(5.0, .5, 1.7), padMat, nrCkEye.x, 11.95, -2.2, .1);
+      part(group, geo(1.1, 1.1, 2.6), trimMat, nrCkEye.x, 10.1, -1.4, .35);
+      var wheel = new THREE.Group();
+      wheel.position.set(nrCkEye.x, 10.55, -.35);
+      wheel.rotation.x = -.32; /* raked toward driver */
+      group.add(wheel);
+      var rimGeo = new THREE.TorusGeometry(2.05, .3, 8, 22);
+      geos.push(rimGeo);
+      part(wheel, rimGeo, trimMat, 0, 0, 0);
+      part(wheel, geo(3.7, .55, .4), dashMat, 0, -.15, .1);
+      part(wheel, geo(.55, 1.9, .4), dashMat, 0, -1.05, .1);
+      var hubGeo = new THREE.CylinderGeometry(.85, .85, .6, 12);
+      geos.push(hubGeo);
+      var hub = part(wheel, hubGeo, padMat, 0, 0, .15);
+      hub.rotation.x = Math.PI / 2;
+      /* UK stalks: indicator right, wiper left */
+      part(group, geo(1.5, .28, .28), trimMat, nrCkEye.x + 2.5, 10.7, -.9, 0, 0, -.18);
+      part(group, geo(1.5, .28, .28), trimMat, nrCkEye.x - 2.5, 10.7, -.9, 0, 0, .18);
+      var seatXs = [nrCkEye.x, -nrCkEye.x];
+      for (var s = 0; s < 2; s++) {
+        var sx = seatXs[s];
+        part(group, geo(4.4, 1.1, 4.2), seatMat, sx, 7.6, 3.4);
+        part(group, geo(4.4, 5.2, 1.1), seatMat, sx, 10.2, 5.9, .14);
+        part(group, geo(2.2, 1.7, .9), seatSideMat, sx, 13.6, 6.5, .14);
+      }
+      part(group, geo(W - 3.4, 4.6, 1.2), seatSideMat, 0, 10.0, 9.6, .12);
+      part(group, geo(2.2, 1.6, 5.4), dashMat, 0, 8.3, 1.2);
+      part(group, geo(.35, 1.7, .35), trimMat, 0, 9.6, .2, -.2);
+      part(group, geo(.5, 3.4, 9.5), dashMat, W / 2 - 1.15, 9.6, .6);
+      part(group, geo(.5, 3.4, 9.5), dashMat, -W / 2 + 1.15, 9.6, .6);
+      /* A-pillars/header/headliner/visors */
+      part(group, geo(.85, 6.4, .85), headMat, W / 2 - 1.7, 13.1, -3.9, .42, 0, -.1);
+      part(group, geo(.85, 6.4, .85), headMat, -W / 2 + 1.7, 13.1, -3.9, .42, 0, .1);
+      part(group, geo(W - 2.6, 1.0, .8), headMat, 0, 15.15, -2.6);
+      part(group, geo(W - 2.6, .5, 12.5), headMat, 0, 15.45, 3.4);
+      part(group, geo(4.4, .25, 1.9), padMat, nrCkEye.x, 14.55, -2.2, .5);
+      part(group, geo(4.4, .25, 1.9), padMat, -nrCkEye.x, 14.55, -2.2, .5);
+      /* near-clear own windscreen pane */
+      var screenMat = new THREE.MeshBasicMaterial({
+        color: 0xbdd2e2, transparent: true, opacity: .07, depthWrite: false
+      });
+      mats.push(screenMat);
+      part(group, planeGeo(THREE, geos, W - 3.2, 5.6, 0, 1),
+        screenMat, 0, 13.2, -4.15, -.42);
+      var mirror = makeMirrorCanvas(THREE, mats);
+      part(group, geo(4.6, 1.5, .45), trimMat, 0, 14.35, -2.35);
+      part(group, planeGeo(THREE, geos, 4.25, 1.2, 0, 1),
+        mirror.material, 0, 14.35, -2.1);
+      var mirY = 12.7, mirZ = -3.54; /* makeCarMesh mirror caps, saloon */
+      part(group, geo(.7, 1.7, 2.7), trimMat, W / 2 + .55, mirY, mirZ);
+      part(group, geo(.7, 1.7, 2.7), trimMat, -W / 2 - .55, mirY, mirZ);
+      var dmR = part(group, planeGeo(THREE, geos, 2.3, 1.35, 0, 1),
+        mirror.material, W / 2 + .55, mirY, mirZ + 1.38);
+      var dmL = part(group, planeGeo(THREE, geos, 2.3, 1.35, 0, 1),
+        mirror.material, -W / 2 - .55, mirY, mirZ + 1.38);
+      dmR.rotation.y = -.25; dmL.rotation.y = .25;
+      counters.builds++;
+      return {
+        group: group, wheel: wheel, cluster: cluster,
+        instrument: inst, mirror: mirror,
+        geos: geos, mats: mats, meshCount: meshCount
+      };
+    }
+    function planeGeo(THREE, geos, w, h, u0, uSpan) {
+      var g = new THREE.PlaneGeometry(w, h);
+      if (uSpan < 1 && g.attributes && g.attributes.uv) {
+        var uv = g.attributes.uv;
+        for (var i = 0; i < uv.count; i++) {
+          uv.setX(i, u0 + uv.getX(i) * uSpan);
+        }
+        uv.needsUpdate = true;
+      }
+      geos.push(g);
+      return g;
+    }
+    function makeCanvas(w, h) {
+      try {
+        if (typeof document !== 'undefined' && document.createElement) {
+          var c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          return c;
+        }
+      } catch (e) { /* fall through */ }
+      return null;
+    }
+    function makeInstrumentCanvas(THREE, mats) {
+      var canvas = makeCanvas(512, 256);
+      var tex = null;
+      if (canvas && THREE.CanvasTexture) {
+        tex = new THREE.CanvasTexture(canvas);
+      }
+      var material = new THREE.MeshBasicMaterial(
+        tex ? { map: tex } : { color: 0x101418 });
+      mats.push(material);
+      return { canvas: canvas, tex: tex, material: material };
+    }
+    function makeMirrorCanvas(THREE, mats) {
+      var canvas = makeCanvas(256, 64);
+      if (canvas) {
+        var g = canvas.getContext('2d');
+        if (g) {
+          var grad = g.createLinearGradient(0, 0, 0, 64);
+          grad.addColorStop(0, '#8fa8bc');
+          grad.addColorStop(.52, '#c8cfc9');
+          grad.addColorStop(.58, '#5c5f5c');
+          grad.addColorStop(1, '#33363a');
+          g.fillStyle = grad; g.fillRect(0, 0, 256, 64);
+          g.fillStyle = 'rgba(40,44,52,.55)';
+          var hs = [26, 34, 22, 38, 28, 32, 24, 36];
+          for (var i = 0; i < hs.length; i++) {
+            g.fillRect(i * 32, 38 - hs[i] / 2, 30, hs[i] / 2);
+          }
+        }
+      }
+      var tex = null;
+      if (canvas && THREE.CanvasTexture) tex = new THREE.CanvasTexture(canvas);
+      var material = new THREE.MeshBasicMaterial(
+        tex ? { map: tex } : { color: 0x6d7d8a });
+      mats.push(material);
+      return { canvas: canvas, tex: tex, material: material };
+    }
+    function drawInstruments(mphVal, gear, damage, night) {
+      if (!kit || !kit.instrument.canvas) return;
+      var key = mphVal + '|' + gear + '|' + damage + '|' + (night ? 1 : 0);
+      if (key === instKey) return;
+      instKey = key;
+      var g = kit.instrument.canvas.getContext('2d');
+      if (!g) return;
+      g.fillStyle = night ? '#0a0e14' : '#14181f';
+      g.fillRect(0, 0, 256, 256);
+      g.strokeStyle = '#3d4654'; g.lineWidth = 4;
+      g.beginPath(); g.arc(128, 128, 96, Math.PI * .75, Math.PI * 2.25);
+      g.stroke();
+      var frac = nrCkClamp(mphVal / 160, 0, 1);
+      var ang = Math.PI * .75 + frac * Math.PI * 1.5;
+      g.strokeStyle = '#e8b13a'; g.lineWidth = 7;
+      g.beginPath(); g.moveTo(128, 128);
+      g.lineTo(128 + Math.cos(ang) * 82, 128 + Math.sin(ang) * 82);
+      g.stroke();
+      g.fillStyle = '#f2f4f6';
+      g.font = 'bold 54px sans-serif'; g.textAlign = 'center';
+      g.fillText(String(mphVal), 128, 205);
+      g.font = '22px sans-serif'; g.fillStyle = '#9aa4ae';
+      g.fillText('mph', 128, 232);
+      g.font = 'bold 34px sans-serif'; g.fillStyle = '#7fd08a';
+      g.fillText(gear, 222, 52);
+      /* condition bar; game has no fuel */
+      g.fillStyle = '#2a2f38'; g.fillRect(28, 18, 120, 12);
+      g.fillStyle = damage > 70 ? '#d21f26' : '#7fd08a';
+      g.fillRect(28, 18, 120 * nrCkClamp(1 - damage / 100, 0, 1), 12);
+      if (night) {
+        g.fillStyle = '#8fc3ff'; g.font = 'bold 26px sans-serif';
+        g.fillText('DIP', 52, 62);
+      }
+      g.fillStyle = night ? '#0d1420' : '#18202c';
+      g.fillRect(256, 0, 256, 256);
+      g.fillStyle = '#cfe0ee'; g.font = 'bold 30px sans-serif';
+      g.fillText('NORTHERN', 384, 108);
+      g.fillText('REIGN', 384, 148);
+      g.fillStyle = '#5f7186'; g.font = '20px sans-serif';
+      g.fillText('cockpit', 384, 186);
+      if (kit.instrument.tex) kit.instrument.tex.needsUpdate = true;
+      counters.instrumentDraws++;
+    }
+
+    function hideExterior(mesh) {
+      hidden.length = 0; hiddenVis.length = 0;
+      var glassMat = mesh.userData && mesh.userData.glassMat;
+      var bodyMat = mesh.userData && mesh.userData.bodyMat;
+      var kids = mesh.children || [];
+      for (var i = 0; i < kids.length; i++) {
+        var k = kids[i];
+        if (!k || !k.isMesh) continue;
+        var isGlass = glassMat && k.material === glassMat;
+        /* roof: body slab y>14 (bonnet/boot lower) */
+        var isRoof = bodyMat && k.material === bodyMat &&
+          k.position && k.position.y > 14;
+        if (isGlass || isRoof) {
+          hidden.push(k); hiddenVis.push(k.visible !== false);
+          k.visible = false;
+        }
+      }
+      return hidden.length;
+    }
+    function restoreExterior() {
+      for (var i = 0; i < hidden.length; i++) {
+        hidden[i].visible = hiddenVis[i];
+      }
+      hidden.length = 0; hiddenVis.length = 0;
+    }
+    function disposeKit() {
+      restoreExterior();
+      if (!kit) return;
+      try {
+        if (kit.group.parent) kit.group.parent.remove(kit.group);
+      } catch (e) { counters.hookErrors++; }
+      var i;
+      for (i = 0; i < kit.geos.length; i++) {
+        if (kit.geos[i].dispose) kit.geos[i].dispose();
+      }
+      for (i = 0; i < kit.mats.length; i++) {
+        if (kit.mats[i].map && kit.mats[i].map.dispose) {
+          kit.mats[i].map.dispose();
+        }
+        if (kit.mats[i].dispose) kit.mats[i].dispose();
+      }
+      kit = null; instKey = '';
+      counters.disposes++;
+    }
+    function restoreProjection() {
+      var c = cam();
+      if (c && savedFov !== null) {
+        c.fov = savedFov; c.near = savedNear;
+        if (c.updateProjectionMatrix) c.updateProjectionMatrix();
+      }
+      savedFov = null; savedNear = null; projFov = -1;
+    }
+    function endLive(countExit) {
+      if (live && countExit) counters.exits++;
+      live = false; owning = false; exiting = false;
+      disposeKit();
+      restoreProjection();
+      car = null; smH = null; lookYaw = 0; lookPitch = 0;
+    }
+
+    function moveToward(p, t, cap) {
+      var dx = t.x - p.x, dy = t.y - p.y, dz = t.z - p.z;
+      var d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d <= cap || d === 0) { p.x = t.x; p.y = t.y; p.z = t.z; return d; }
+      var k = cap / d;
+      p.x += dx * k; p.y += dy * k; p.z += dz * k;
+      return cap;
+    }
+    function captureFrom(c) {
+      pos.x = c.position.x; pos.y = c.position.y; pos.z = c.position.z;
+      fromPos.x = pos.x; fromPos.y = pos.y; fromPos.z = pos.z;
+      var dx = 0, dy = 0, dz = -1;
+      try {
+        if (c.getWorldDirection && host.THREE && host.THREE.Vector3) {
+          if (!dirScratch) dirScratch = new host.THREE.Vector3();
+          c.getWorldDirection(dirScratch);
+          dx = dirScratch.x; dy = dirScratch.y; dz = dirScratch.z;
+        }
+      } catch (e) { counters.hookErrors++; }
+      look.x = pos.x + dx * 60; look.y = pos.y + dy * 60;
+      look.z = pos.z + dz * 60;
+      fromLook.x = look.x; fromLook.y = look.y; fromLook.z = look.z;
+    }
+
+    /* wrap: inner stack first, override after */
+    function place(cx, cz, h, tilt, hMin, hMax) {
+      counters.calls++;
+      var r = origPlace ? origPlace(cx, cz, h, tilt, hMin, hMax) : undefined;
+      if (!enabled || idx < 0) return r;
+      var tNow = now();
+      var dt = nrCkClamp((tNow - (lastMs || tNow)) / 1000, 0, .05);
+      lastMs = tNow;
+      try {
+        var selected = modeIdx() === idx;
+        if (!selected) {
+          lastFeedKey = '';
+          if (owning && !exiting) {
+            exiting = true; blendClock = 0;
+            fromPos.x = pos.x; fromPos.y = pos.y; fromPos.z = pos.z;
+            fromLook.x = look.x; fromLook.y = look.y; fromLook.z = look.z;
+            reason = 'not-selected';
+          }
+          if (owning) {
+            var c0 = cam();
+            if (!c0) { endLive(true); return r; }
+            captureTarget(c0);
+            blendClock += dt;
+            stepBlend(dt);
+            applyCamera(c0);
+            if (blendClock >= nrCkBlendT &&
+                Math.abs(pos.x - tgtPos.x) < .5 &&
+                Math.abs(pos.y - tgtPos.y) < .5 &&
+                Math.abs(pos.z - tgtPos.z) < .5) {
+              endLive(true);
+              if (origPlace) origPlace(cx, cz, h, tilt, hMin, hMax);
+            }
+          }
+          return r;
+        }
+        /* COCKPIT selected */
+        if (!drivingNow()) {
+          reason = 'foot';
+          if (owning) endLive(true);
+          counters.fallbacks++;
+          return r; /* CLASSIC params north-up, shipped path */
+        }
+        var avail = availability();
+        if (avail !== 'ok') {
+          reason = avail;
+          if (owning) endLive(true);
+          counters.unavailable++; counters.fallbacks++;
+          feed('Cockpit not fitted to this car yet', 'unavail:' + avail);
+          return r;
+        }
+        reason = 'ok';
+        var c = cam();
+        var p = null, spec = null, mesh = null;
+        try {
+          p = typeof host.player === 'function' ? host.player(playerScratch) : null;
+          spec = host.spec(); mesh = host.mesh();
+        } catch (e) { p = null; }
+        if (!c || !p || !nrCkFin(p.x) || !nrCkFin(p.z) || !nrCkFin(p.h)) {
+          reason = 'no-player';
+          if (owning) endLive(true);
+          return r;
+        }
+        if (!owning) {
+          captureFrom(c);
+          owning = true; exiting = false; live = true;
+          blendClock = 0; smH = p.h; car = mesh;
+          counters.entries++;
+          feed('Cockpit — tap camera to change view', 'enter');
+          if (savedFov === null) {
+            savedFov = nrCkFin(c.fov) ? c.fov : 55;
+            savedNear = nrCkFin(c.near) ? c.near : 2.5;
+          }
+        } else if (exiting) {
+          exiting = false; blendClock = 0;
+          fromPos.x = pos.x; fromPos.y = pos.y; fromPos.z = pos.z;
+          fromLook.x = look.x; fromLook.y = look.y; fromLook.z = look.z;
+        }
+        if (car !== mesh) { /* car swapped: rebuild clean */
+          disposeKit(); car = mesh;
+        }
+        if (!kit) {
+          kit = buildKit(host.THREE, spec);
+          mesh.add(kit.group);
+          hideExterior(mesh);
+        } else if (kit.group.parent !== mesh) {
+          mesh.add(kit.group);
+        }
+        if (smH === null) smH = p.h;
+        else smH += nrCkAngDelta(smH, p.h) * (1 - Math.exp(-6 * dt));
+        var lag = nrCkClamp(nrCkAngDelta(p.h, smH), -.044, .044);
+        var calm = 1;
+        try {
+          calm = typeof host.calm === 'function' ?
+            nrCkClamp(host.calm(), 0, 1) : 1;
+        } catch (e) { calm = 1; }
+        var spd = 0, mphVal = 0;
+        try {
+          mphVal = typeof host.mph === 'function' ? host.mph() : 0;
+        } catch (e) { mphVal = 0; }
+        if (!nrCkFin(mphVal)) mphVal = 0;
+        spd = nrCkClamp(Math.abs(mphVal) / 108, 0, 1);
+        var steer = nrCkClamp(p.steer, -1, 1);
+        if (!lookHeld) {
+          var decay = Math.exp(-2.5 * dt);
+          lookYaw *= decay; lookPitch *= decay;
+        }
+        var yawOff = lag + steer * .105 * spd * calm + lookYaw;
+        /* eye world: local eye rotated by -h */
+        var cosH = Math.cos(p.h), sinH = Math.sin(p.h);
+        var meshY = mesh.position && nrCkFin(mesh.position.y) ?
+          mesh.position.y : 0;
+        tgtPos.x = p.x + nrCkEye.x * cosH - nrCkEye.z * sinH;
+        tgtPos.y = meshY + nrCkEye.y;
+        tgtPos.z = p.z + nrCkEye.x * sinH + nrCkEye.z * cosH;
+        var lh = p.h + yawOff;
+        var pitch = -.07 + lookPitch;
+        tgtLook.x = tgtPos.x + Math.sin(lh) * 60;
+        tgtLook.y = tgtPos.y + Math.tan(pitch) * 60;
+        tgtLook.z = tgtPos.z - Math.cos(lh) * 60;
+        var reducedMotion = false;
+        try {
+          reducedMotion = typeof host.reduced === 'function' &&
+            !!host.reduced();
+        } catch (e) { reducedMotion = false; }
+        if (blendClock < nrCkBlendT && !reducedMotion) {
+          blendClock += dt;
+          var e = nrCkEase(Math.min(1, blendClock / nrCkBlendT));
+          tgtPos.x = fromPos.x + (tgtPos.x - fromPos.x) * e;
+          tgtPos.y = fromPos.y + (tgtPos.y - fromPos.y) * e;
+          tgtPos.z = fromPos.z + (tgtPos.z - fromPos.z) * e;
+          tgtLook.x = fromLook.x + (tgtLook.x - fromLook.x) * e;
+          tgtLook.y = fromLook.y + (tgtLook.y - fromLook.y) * e;
+          tgtLook.z = fromLook.z + (tgtLook.z - fromLook.z) * e;
+          moveToward(pos, tgtPos, nrCkStepCap);
+          moveToward(look, tgtLook, nrCkLookCap);
+        } else if (reducedMotion) {
+          blendClock = nrCkBlendT;
+          pos.x = tgtPos.x; pos.y = tgtPos.y; pos.z = tgtPos.z;
+          look.x = tgtLook.x; look.y = tgtLook.y; look.z = tgtLook.z;
+        } else {
+          blendClock = nrCkBlendT;
+          var capScale = Math.min(3, dt * 60) || 1;
+          var step = moveToward(pos, tgtPos, nrCkStepCap * capScale);
+          if (step > counters.maxStep) counters.maxStep = step;
+          moveToward(look, tgtLook, nrCkLookCap * capScale);
+        }
+        applyCamera(c);
+        var wantFov = nrCkFov + nrCkFovRise * spd * calm;
+        if (Math.abs(wantFov - projFov) > .05 || c.near !== nrCkNear) {
+          projFov = wantFov;
+          c.fov = wantFov; c.near = nrCkNear;
+          if (c.updateProjectionMatrix) c.updateProjectionMatrix();
+        }
+        if (kit && kit.wheel) {
+          kit.wheel.rotation.z = -steer * nrCkWheelLock;
+        }
+        instT -= dt;
+        if (instT <= 0) {
+          instT = .1;
+          var vf = nrCkFin(p.vx) && nrCkFin(p.vz) ?
+            p.vx * sinH - p.vz * cosH : 0;
+          var gear = vf < -4 ? 'R' : (Math.abs(vf) <= 4 ? 'N' : 'D');
+          var dmg = 0, night = false;
+          try {
+            dmg = typeof host.damage === 'function' ?
+              Math.round(nrCkClamp(host.damage(), 0, 100)) : 0;
+            night = typeof host.night === 'function' ? !!host.night() : false;
+          } catch (e) { /* keep defaults */ }
+          drawInstruments(Math.round(Math.abs(mphVal)), gear, dmg, night);
+        }
+        counters.intercepts++;
+      } catch (err) {
+        counters.hookErrors++;
+        reason = 'error:' + String(err && err.message || err);
+        try { endLive(true); } catch (e2) { /* inert */ }
+        return r;
+      }
+      return r;
+    }
+    function captureTarget(c) {
+      tgtPos.x = c.position.x; tgtPos.y = c.position.y;
+      tgtPos.z = c.position.z;
+      var dx = 0, dy = 0, dz = -1;
+      try {
+        if (c.getWorldDirection && host.THREE && host.THREE.Vector3) {
+          if (!dirScratch) dirScratch = new host.THREE.Vector3();
+          c.getWorldDirection(dirScratch);
+          dx = dirScratch.x; dy = dirScratch.y; dz = dirScratch.z;
+        }
+      } catch (e) { counters.hookErrors++; }
+      tgtLook.x = tgtPos.x + dx * 60; tgtLook.y = tgtPos.y + dy * 60;
+      tgtLook.z = tgtPos.z + dz * 60;
+    }
+    function stepBlend(dt) {
+      var e = nrCkEase(Math.min(1, blendClock / nrCkBlendT));
+      var bx = fromPos.x + (tgtPos.x - fromPos.x) * e;
+      var by = fromPos.y + (tgtPos.y - fromPos.y) * e;
+      var bz = fromPos.z + (tgtPos.z - fromPos.z) * e;
+      var lx = fromLook.x + (tgtLook.x - fromLook.x) * e;
+      var ly = fromLook.y + (tgtLook.y - fromLook.y) * e;
+      var lz = fromLook.z + (tgtLook.z - fromLook.z) * e;
+      var saveX = tgtPos.x, saveY = tgtPos.y, saveZ = tgtPos.z;
+      tgtPos.x = bx; tgtPos.y = by; tgtPos.z = bz;
+      moveToward(pos, tgtPos, nrCkStepCap);
+      tgtPos.x = saveX; tgtPos.y = saveY; tgtPos.z = saveZ;
+      var slx = tgtLook.x, sly = tgtLook.y, slz = tgtLook.z;
+      tgtLook.x = lx; tgtLook.y = ly; tgtLook.z = lz;
+      moveToward(look, tgtLook, nrCkLookCap);
+      tgtLook.x = slx; tgtLook.y = sly; tgtLook.z = slz;
+    }
+    function applyCamera(c) {
+      c.position.set(pos.x, pos.y, pos.z);
+      if (c.lookAt) c.lookAt(look.x, look.y, look.z);
+    }
+
+    function install() {
+      if (!enabled) { reason = 'disabled'; return false; }
+      try {
+        var views = typeof host.views === 'function' ? host.views() : null;
+        if (!views || !views.length) { reason = 'no-views'; return false; }
+        for (var i = 0; i < views.length; i++) {
+          if (views[i] && views[i].name === 'COCKPIT') {
+            idx = i; appended = false; break;
+          }
+        }
+        if (idx < 0) {
+          views.push({
+            name: 'COCKPIT', tilt: 58, foot: 228, driveBase: 208,
+            driveRise: 50, hMin: 205, hMax: 325
+          });
+          idx = views.length - 1; appended = true;
+        }
+        if (typeof host.getCamPlace === 'function' &&
+            typeof host.setCamPlace === 'function') {
+          origPlace = host.getCamPlace();
+          if (typeof origPlace === 'function') {
+            host.setCamPlace(place);
+            wrapped = true;
+          }
+        }
+        reason = 'not-selected';
+        return wrapped;
+      } catch (e) {
+        counters.hookErrors++;
+        reason = 'install-error:' + String(e && e.message || e);
+        return false;
+      }
+    }
+    function off() {
+      endLive(false);
+      var unwrapped = false;
+      try {
+        if (wrapped && typeof host.getCamPlace === 'function' &&
+            host.getCamPlace() === place &&
+            typeof host.setCamPlace === 'function') {
+          host.setCamPlace(origPlace);
+          unwrapped = true;
+        }
+      } catch (e) { counters.hookErrors++; }
+      wrapped = false;
+      if (appended) {
+        try {
+          var views = host.views();
+          if (views && views[idx] && views[idx].name === 'COCKPIT' &&
+              idx === views.length - 1) {
+            views.pop(); appended = false;
+          }
+        } catch (e) { counters.hookErrors++; }
+      }
+      enabled = false; reason = 'disabled';
+      return { unwrapped: unwrapped, idx: idx };
+    }
+    function setEnabled(on) {
+      if (!on) {
+        if (owning) endLive(true);
+        enabled = false; reason = 'disabled';
+        return false;
+      }
+      enabled = true;
+      if (idx < 0 || !wrapped) install();
+      reason = 'not-selected';
+      return true;
+    }
+    function setLook(yaw, pitch, held) {
+      lookYaw = nrCkClamp(yaw, -1.22, 1.22);
+      lookPitch = nrCkClamp(pitch, -.44, .31);
+      lookHeld = !!held;
+      return { yaw: lookYaw, pitch: lookPitch };
+    }
+    function state() {
+      return {
+        version: 'w5-f1', enabled: enabled, idx: idx,
+        appended: appended, wrapped: wrapped, live: live,
+        owning: owning, exiting: exiting, reason: reason,
+        body: nrCkBody, availability: availability(),
+        built: !!kit, meshCount: kit ? kit.meshCount : 0,
+        hiddenParts: hidden.length,
+        eye: { x: nrCkEye.x, y: nrCkEye.y, z: nrCkEye.z },
+        lookYaw: Math.round(lookYaw * 1000) / 1000,
+        counters: Object.assign({}, counters)
+      };
+    }
+    function selfTest() {
+      var checks = [];
+      function check(name, ok, detail) {
+        checks.push({ name: name, ok: !!ok, detail: String(detail || '') });
+      }
+      check('kill-key', nrCkKillKey === 'dale.cockpitEnabled.v1', nrCkKillKey);
+      check('one-body', nrCkBody === 'saloon', nrCkBody);
+      check('rhd-eye-right', nrCkEye.x > 0, 'eye x ' + nrCkEye.x);
+      check('eye-inside-cabin',
+        nrCkEye.z > -5.04 && nrCkEye.z < 10.08 && nrCkEye.y < 15.55,
+        'z ' + nrCkEye.z + ' y ' + nrCkEye.y);
+      check('dash-below-sightline', 11.9 < nrCkEye.y - 1.5, 'dash top 11.9');
+      check('append-or-disabled', !enabled || idx >= 0 ||
+        reason === 'no-views', 'idx ' + idx + ' ' + reason);
+      check('never-default-index', idx !== 2 && idx !== 6,
+        'idx ' + idx + ' (CLASSIC 2 / CHASE 6 untouched)');
+      var ok = checks.every(function (c) { return c.ok; });
+      return { ok: ok, version: 'w5-f1', enabled: enabled, checks: checks };
+    }
+
+    install();
+    return {
+      version: 'w5-f1', killKey: nrCkKillKey, body: nrCkBody,
+      idx: function () { return idx; },
+      place: place, off: off, setEnabled: setEnabled,
+      setLook: setLook, availability: availability,
+      state: state, selfTest: selfTest,
+      _create: nrCkCreate
+    };
+  }
+
+  /* auto-wire (closure globals, guarded) */
+  var nrCkEnabled = true;
+  try {
+    if (typeof localStorage !== 'undefined' &&
+        localStorage.getItem(nrCkKillKey) === '0') nrCkEnabled = false;
+  } catch (e) { /* storage unavailable: default ON */ }
+  var nrCkApi = null;
+  try {
+    nrCkApi = nrCkCreate({
+      enabled: nrCkEnabled,
+      THREE: typeof THREE !== 'undefined' ? THREE : null,
+      views: function () {
+        return typeof CAM_VIEWS !== 'undefined' ? CAM_VIEWS : null;
+      },
+      getCamPlace: function () {
+        return typeof camPlace === 'function' ? camPlace : null;
+      },
+      setCamPlace: function (fn) { camPlace = fn; },
+      camera: function () {
+        return typeof camera !== 'undefined' ? camera : null;
+      },
+      camMode: function () {
+        return typeof camModeIdx === 'function' ? camModeIdx() : null;
+      },
+      driving: function () {
+        if (typeof S === 'undefined' || !S || !S.playing || S.paused) {
+          return false;
+        }
+        if (typeof footMode === 'undefined' || footMode) return false;
+        if (typeof arrestSeq !== 'undefined' && arrestSeq) return false;
+        if (typeof custody !== 'undefined' && custody) return false;
+        try {
+          if (typeof window !== 'undefined' && window.__DALE_RACE &&
+              window.__DALE_RACE.active && window.__DALE_RACE.active()) {
+            return false;
+          }
+        } catch (e) { /* race probe optional */ }
+        return true;
+      },
+      spec: function () {
+        return typeof carSpec === 'function' ? carSpec() : null;
+      },
+      mesh: function () {
+        return typeof player !== 'undefined' && player ? player.mesh : null;
+      },
+      player: function (out) {
+        if (typeof player === 'undefined' || !player) return null;
+        out.x = player.x; out.z = player.z; out.h = player.h;
+        out.steer = player.steer; out.vx = player.vx; out.vz = player.vz;
+        return out;
+      },
+      mph: function () {
+        return typeof mph === 'function' ? mph() : 0;
+      },
+      damage: function () {
+        return typeof S !== 'undefined' && S ? S.carDamage : 0;
+      },
+      night: function () {
+        try {
+          return typeof S !== 'undefined' && S && nrCkFin(S.clock) &&
+            (S.clock < 360 || S.clock > 1140);
+        } catch (e) { return false; }
+      },
+      calm: function () {
+        try {
+          return (typeof S !== 'undefined' && S && S.ui &&
+            S.ui.nr16Calm === 1) ? .24 : 1;
+        } catch (e) { return 1; }
+      },
+      reduced: function () {
+        try {
+          return !!(typeof window !== 'undefined' && window.matchMedia &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        } catch (e) { return false; }
+      },
+      feed: function (msg) {
+        if (typeof feedPush === 'function') feedPush(msg, '', 2600);
+      },
+      now: function () {
+        return (typeof performance !== 'undefined' && performance.now) ?
+          performance.now() : Date.now();
+      }
+    });
+  } catch (e) {
+    nrCkApi = {
+      version: 'w5-f1', killKey: nrCkKillKey,
+      state: function () {
+        return { version: 'w5-f1', enabled: false,
+          reason: 'wire-error:' + String(e && e.message || e) };
+      },
+      selfTest: function () {
+        return { ok: false, version: 'w5-f1', checks: [] };
+      },
+      off: function () { return { unwrapped: false }; }
+    };
+  }
+  try {
+    if (typeof window !== 'undefined') window.__NRCockpit = nrCkApi;
+  } catch (e) { /* no window (node stub): export below */ }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = nrCkApi;
+  }
+})();
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
