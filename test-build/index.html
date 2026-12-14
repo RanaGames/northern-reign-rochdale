@@ -2053,6 +2053,391 @@ SPOTS.forEach(function(s){var a=(s.street.indexOf('College Bank')===0)?R1A('coll
 SPOTS.forEach(function(s){if(s.street==='Milnrow Road, Belfield'){s.street='Oldham Road, Belfield';s.x=2170;s.z=4330;}});
 SPOTS.forEach(function(s){if(s.street==='Manchester Road, Castleton'){s.x=-2426;s.z=5101;}}); /* audit fix (v30.14): the rigid ride put this spot on the roundabout centre itself; re-sited onto the Manchester Road centreline NE of the ring, still Castleton turf */
 (function(){var a=R1A('deeplish');SAFE.x+=a.dx;SAFE.z+=a.dz;})(); /* safe house rides Deeplish explicitly (nearest-anchor would pull it to Kingsway) */
+/* =====================================================================
+   NORTHERN REIGN TEST-BUILD — WAVE 1, LANE A: DISTRICT RE-LAY SLICE
+   Milkstone / Deeplish hybrid re-lay (standalone, splice-ready).
+
+   HQ SPLICE: insert this whole block inside the main IIFE immediately
+   AFTER the R1 safe-house ride line (unique in Wave 0 index.html
+   md5 ded22dddb40ab4291b12ec65f767dab5):
+
+     (function(){var a=R1A('deeplish');SAFE.x+=a.dx;SAFE.z+=a.dz;})();
+
+   i.e. after R1 road lays / SPOTS / SAFE transplant, BEFORE the
+   HOME47 resolver, road furniture and building generation (mfRow).
+   At that point ROADS holds the transplanted Deeplish grid plus the
+   hand-laid Milkstone corridor, so adjusting pts / pushing streets
+   here means carriageways, kerbs, furniture, mfRow frontages,
+   streetAt, traffic and the NR40GPS graph all generate from the
+   re-laid set with no other edits.
+
+   Kill switch: localStorage 'dale.wave1DistrictEnabled.v1' === '0'
+   restores Wave 0 exactly (module no-ops: no road change, no
+   dressing, no deferred fix-ups; only window.__NR_WAVE1_DISTRICT
+   state is exposed). Default ON. New key — HQ must register it in
+   CONTRACTS.md + golden allowlist in the same change (kill criteria).
+
+   Design (hybrid, owner navigate-off-memory standard): the game
+   block, its anchors and its keyed frontages stay where the owner
+   knows them; the street ORDER and JUNCTIONS move toward the real
+   Milkstone/Deeplish layout evidenced from OSM lines.geojson
+   (see NOTES.md real-vs-game table). Tweedale Street and the
+   Milkstone corridor pts are deliberately NOT moved: Fareed's
+   footprint (748.34,1640.20), the RT93 keyed terrace set, Chiko's
+   spot (786,1601) and the Tweedale drop spot are all keyed to the
+   shipped Tweedale centreline, and mfRowDirect placements shift
+   with any pts change. Everything around them re-lays.
+
+   Duplicate-name streets: real Ann Street / Lower Tweedale Street /
+   Deeplish Street / Tweedale Street (Zeeshan's stub) are appended
+   AFTER their game namesakes. mfRow/mfRowDirect are first-match
+   (X-2 repair), so frontage generation is unchanged; streetAt
+   returns the correct real name on either segment; NR40GPS and
+   traffic consume both. Precedent: Market Street (Heywood +
+   Manchester) already ships duplicated.
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var KILL_KEY = 'dale.wave1DistrictEnabled.v1';
+
+  /* ---- re-laid pts for existing streets (first match by name) ----
+     Wave 0 pts are recorded in NOTES.md. Widths (w) are untouched:
+     rh(r) stays the single width source (CONTRACTS §10/§12). */
+  var ADJUST = [
+    /* Deeplish St: west end onto the Milkstone corridor junction,
+       east end bends ENE (real Lower Tweedale direction of travel). */
+    { name: 'Deeplish Street', pts: [[710, 1445], [838, 1453], [988, 1448], [1042, 1426]] },
+    /* Lower Tweedale (game row): extended east to the real Ann St
+       north-south line, so the grid closes on the east side. */
+    { name: 'Lower Tweedale Street', pts: [[698, 1745], [833, 1755], [985, 1772]] },
+    /* Ann St (game row, safe-house street): east end extended to
+       meet the real Ann St north-south line. Safe-house frontage
+       (758,1877) and drop spot (818,1915) stay on the centreline. */
+    { name: 'Ann Street', pts: [[698, 1905], [828, 1915], [968, 1920]] },
+    /* Boundary St: Tweedale junction pts kept exact (Fareed's west
+       flank); south course drifts east like the real street
+       (OSM x -124 -> +9 going south) and extends past Ann St to
+       the re-laid Deeplish Road. */
+    { name: 'Boundary Street', pts: [[702, 1441], [694, 1629], [700, 1769], [716, 1906], [724, 1985]] },
+    /* Derby St: leans east going south (real Derby runs NNE-SSW)
+       and now terminates on Deeplish Road, as in OSM where Derby,
+       Deeplish Road and Milkstone meet at one junction. */
+    { name: 'Derby Street', pts: [[904, 1459], [918, 1639], [934, 1809], [960, 1955]] },
+    /* Deeplish Road: from a SE diagonal to its real southern
+       east-west course, Boundary St -> Derby St, crossing the
+       Milkstone corridor at (845,1968). */
+    { name: 'Deeplish Road', pts: [[724, 1985], [845, 1968], [960, 1955]] },
+    /* Back ginnels: extended east to the Ann St north-south line
+       (OSM shows a dense unnamed footway mesh in this block; the
+       game ginnels are its named stand-ins). No mfRow calls exist
+       for ginnels, so no frontage change. */
+    { name: 'Back Tweedale Ginnel', pts: [[718, 1673], [843, 1681], [985, 1690]] },
+    { name: 'Back Ann Ginnel', pts: [[718, 1833], [843, 1841], [985, 1850]] }
+  ];
+
+  /* ---- missing real streets, appended (cls S, w = rh half-width) ---- */
+  var ADD = [
+    /* Real Tweedale Street at Zeeshan's (50 Tweedale St): the v2
+       visual stub (z=1056, x 146..342) becomes a real road so
+       streetAt/GPS/traffic resolve the door (275.9,1049). East end
+       sits ON the Milkstone corridor centreline (356,1056) so the
+       NR40GPS endpoint join (<=8u) connects. w8 = v2 stub width/2.
+       Two pts exactly: a late layer (~L45265) already registers
+       this stub as [[146,1056],[356,1056]] guarded by
+       pts.length===2 && z=1056 — matching that shape makes its
+       guard skip, so the stub exists once, from boot, instead of
+       appearing only after that layer runs. */
+    { name: 'Tweedale Street', cls: 'S', w: 8, pts: [[356, 1056], [146, 1056]], wave1: 'zeeshan-stub' },
+    /* Real Lower Tweedale Street: EAST of Milkstone, running ENE,
+       its Milkstone junction staggered NORTH of the Tweedale
+       junction (OSM: Lower (125,-31) vs Tweedale (121,-18) metres
+       rel. Zeeshan's). Here: off the corridor at (758,1496),
+       north of the corridor/Tweedale crossing (~813,1598). */
+    { name: 'Lower Tweedale Street', cls: 'S', w: 12, pts: [[758, 1496], [880, 1468], [985, 1440]], wave1: 'lower-tweedale-east' },
+    /* Real Ann Street: NORTH-SOUTH, east side, joining Lower
+       Tweedale at its north end (OSM (173,-44) on Lower Tweedale)
+       and running south to Deeplish Road — creating the
+       Deeplish Rd / Ann St junction the kill criteria route to. */
+    /* East bow at (1010,1560) keeps the centreline >40u from the
+       RT93-keyed Tweedale terrace at (967.53,1557.70) — closer and
+       the centreline correction pass would shift that building and
+       break its RT93 key. */
+    { name: 'Ann Street', cls: 'S', w: 12, pts: [[985, 1440], [1010, 1560], [990, 1680], [985, 1850], [960, 1955]], wave1: 'ann-north-south' },
+    /* Miall Street: real diagonal NE off the Milkstone bend
+       (OSM (248,97) -> (492,-81)). Here off the corridor at the
+       Deeplish St junction, climbing NE out of the block. */
+    { name: 'Miall Street', cls: 'S', w: 11, pts: [[710, 1445], [830, 1388], [950, 1332]], wave1: 'miall' },
+    /* Philip Street: real N-S street south off Deeplish Road
+       (OSM (351,305) -> (393,490)). */
+    { name: 'Philip Street', cls: 'S', w: 11, pts: [[900, 1962], [912, 2035], [920, 2105]], wave1: 'philip' },
+    /* Real Deeplish Street: a short east stub off Milkstone, south
+       of the Tweedale junction (OSM (198,239) -> (268,230), east
+       end on Milkstone). Here east off the corridor south of the
+       grid, crossing Philip Street. */
+    { name: 'Deeplish Street', cls: 'S', w: 11, pts: [[852, 2050], [960, 2038], [1030, 2032]], wave1: 'deeplish-east-stub' }
+  ];
+
+  /* ---- anchor registry (CONTRACTS §1: place:<slug>, door:<slug>) ----
+     Coordinates live here only; consumers store IDs. All values are
+     the shipped Wave 0 positions — nothing is moved. */
+  var ANCHORS = {
+    'place:fareeds': { x: 748.34, z: 1640.20, areaId: 'deeplish', kind: 'shop', evidence: 'RT93 FAREED key, Tweedale/Boundary corner footprint' },
+    'door:fareeds': { x: 742, z: 1611, areaId: 'deeplish', kind: 'door', evidence: 'FENCE walk-up anchor on Tweedale frontage' },
+    'place:safe-house': { x: 758, z: 1877, areaId: 'deeplish', kind: 'home', evidence: 'SAFE after R1 deeplish ride, Ann St north side' },
+    'place:chiko-spot': { x: 786, z: 1601, areaId: 'deeplish', kind: 'crew-spot', evidence: 'LEADER_DEFS chico (code spelling) Tweedale spot' },
+    'place:zeeshans': { x: 275.9, z: 1031, areaId: 'deeplish', kind: 'food', evidence: 'v2BuildZeeshans CX,CZ (50 Tweedale St)' },
+    'door:zeeshans': { x: 275.9, z: 1049, areaId: 'deeplish', kind: 'door', evidence: 'v2BuildZeeshans door CZ+D/2+7' },
+    'place:milkstone-north-junction': { x: 356, z: 1056, areaId: 'deeplish', kind: 'junction', evidence: 'real Tweedale St / Milkstone Rd junction (Zeeshan stub east end on corridor)' },
+    'place:deeplish-road-ann-junction': { x: 960, z: 1955, areaId: 'deeplish', kind: 'junction', evidence: 'Ann St (N-S) / Deeplish Road / Derby St junction created by this re-lay' },
+    'spot:deeplish:tweedale-street': { x: 828, z: 1597, areaId: 'deeplish', kind: 'drop-spot', evidence: 'SPOTS deeplish Tweedale row after R1 ride' },
+    'spot:deeplish:lower-tweedale-street': { x: 828, z: 1755, areaId: 'deeplish', kind: 'drop-spot', evidence: 'SPOTS deeplish Lower Tweedale row after R1 ride' },
+    'spot:deeplish:ann-street': { x: 818, z: 1915, areaId: 'deeplish', kind: 'drop-spot', evidence: 'SPOTS deeplish Ann row after R1 ride' },
+    'spot:deeplish:deeplish-street': { x: 868, z: 1455, areaId: 'deeplish', kind: 'drop-spot', evidence: 'SPOTS deeplish Deeplish St row after R1 ride' },
+    'spot:deeplish:milkstone-road': { x: 808, z: 1554, areaId: 'deeplish', kind: 'drop-spot', evidence: 'SPOTS deeplish Milkstone row after R1 ride' }
+  };
+
+  /* Kill-criteria A routing anchors (every pair must route). */
+  var KILL_ANCHORS = [
+    'place:fareeds', 'place:safe-house', 'place:chiko-spot',
+    'door:zeeshans', 'place:milkstone-north-junction',
+    'place:deeplish-road-ann-junction'
+  ];
+
+  /* Deeplish turf extension so Zeeshan's / the Milkstone north
+     junction resolve areaOf='deeplish' (Wave 0: null — the shipped
+     deeplish polygon starts at z=1389, Zeeshan's is at z=1049).
+     Applied deferred once AREA_POLY exists; appended last so no
+     earlier polygon is shadowed (checked: centre poly ends z=200,
+     kingsway rects are far east/south). */
+  var AREA_EXT = { id: 'deeplish', pts: [[120, 960], [430, 960], [430, 1180], [120, 1180]] };
+
+  /* Race checkpoint re-plot (deferred, once ROUTES exists).
+     Wave 0 Deeplish Grid Sprint checkpoints ([-150,1546] etc.) sit
+     ~800u west of the transplanted grid — off-road in Wave 0
+     already (pre-existing). Re-plotted onto re-laid centrelines:
+     Boundary/Tweedale -> Derby/Tweedale -> Ann east -> Boundary/Ann.
+     MANNY RUN start checkpoint gets the same first point; its other
+     checkpoints already sit on corridor vertices and are untouched. */
+  var RACE_FIX = {
+    'Deeplish Grid Sprint': [[695, 1590], [915, 1604], [940, 1918], [716, 1906], [695, 1590]],
+    'MANNY RUN-first': [695, 1590]
+  };
+
+  var CELL = 700; /* CONTRACTS §10 frozen cell size */
+
+  function cellKey(x, z) { return Math.floor(x / CELL) + ',' + Math.floor(z / CELL); }
+
+  /* Hysteresis: show at Chebyshev cell distance <=1 from focus cell,
+     hide at >=3, keep previous state at distance 2. */
+  function cellVisible(focusX, focusZ, key, wasVisible) {
+    var parts = key.split(',');
+    var dx = Math.abs((+parts[0]) - Math.floor(focusX / CELL));
+    var dz = Math.abs((+parts[1]) - Math.floor(focusZ / CELL));
+    var d = Math.max(dx, dz);
+    if (d <= 1) return true;
+    if (d >= 3) return false;
+    return !!wasVisible;
+  }
+
+  function clonePts(pts) { return pts.map(function (p) { return [p[0], p[1]]; }); }
+
+  /* Pure road-set transform (node-testable). Idempotent: adjusting
+     sets pts outright; adding skips streets already carrying this
+     module's wave1 tag. Returns a report; mutates `roads` in place
+     exactly as the game splice needs (ROADS identity preserved, so
+     NR40GPS/streetAt grid invalidation keys off length change). */
+  function applyToRoads(roads) {
+    var report = { adjusted: [], added: [], missing: [] };
+    ADJUST.forEach(function (adj) {
+      for (var i = 0; i < roads.length; i++) {
+        if (roads[i].name === adj.name) {
+          roads[i].pts = clonePts(adj.pts);
+          report.adjusted.push(adj.name);
+          return;
+        }
+      }
+      report.missing.push(adj.name);
+    });
+    ADD.forEach(function (add) {
+      var exists = roads.some(function (r) { return r.wave1 === add.wave1; });
+      if (exists) return;
+      roads.push({ name: add.name, cls: add.cls, w: add.w, pts: clonePts(add.pts), wave1: add.wave1 });
+      report.added.push(add.name + ' [' + add.wave1 + ']');
+    });
+    return report;
+  }
+
+  function enabled() {
+    try {
+      if (typeof localStorage !== 'undefined' &&
+          localStorage.getItem(KILL_KEY) === '0') return false;
+    } catch (e) { /* storage unavailable: default ON */ }
+    return true;
+  }
+
+  var state = {
+    version: 'wave1-district-1',
+    enabled: enabled(),
+    applied: false,
+    report: null,
+    areaExtApplied: false,
+    raceFixApplied: false,
+    dressing: { built: false, cells: [], meshes: 0, triangles: 0 }
+  };
+
+  /* ---- chunked ground/frontage dressing (700u cells, hysteresis) ----
+     Pavement aprons along the six added streets: one merged quad
+     mesh per 700u cell (<=6 cells, <=6 draw calls, <200 triangles),
+     built deferred AFTER R1_CHUNKS registration so this module is
+     the sole visibility owner (no fight with the 2900/3100u pass).
+     No collision, no save state. Aprons sit at y=0.32 with polygon
+     offset, clear of carriageway centre (rh+6 .. rh+13). */
+  function buildDressing() {
+    if (state.dressing.built) return true;
+    if (typeof THREE === 'undefined' || typeof scene === 'undefined' || !scene) return false;
+    try {
+      var byCell = {};
+      ADD.forEach(function (add) {
+        for (var i = 0; i < add.pts.length - 1; i++) {
+          var a = add.pts[i], b = add.pts[i + 1];
+          var dx = b[0] - a[0], dz = b[1] - a[1];
+          var len = Math.hypot(dx, dz) || 1;
+          var nx = -dz / len, nz = dx / len;
+          var key = cellKey((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+          var quads = byCell[key] || (byCell[key] = []);
+          [-1, 1].forEach(function (side) {
+            var inner = add.w + 6, outer = add.w + 13;
+            quads.push([
+              [a[0] + nx * side * inner, a[1] + nz * side * inner],
+              [b[0] + nx * side * inner, b[1] + nz * side * inner],
+              [b[0] + nx * side * outer, b[1] + nz * side * outer],
+              [a[0] + nx * side * outer, a[1] + nz * side * outer]
+            ]);
+          });
+        }
+      });
+      var mat = new THREE.MeshLambertMaterial({ color: 0x8a8d90 });
+      mat.polygonOffset = true; mat.polygonOffsetFactor = -1;
+      Object.keys(byCell).forEach(function (key) {
+        var pos = [];
+        byCell[key].forEach(function (q) {
+          [0, 1, 2, 0, 2, 3].forEach(function (idx) {
+            pos.push(q[idx][0], 0.32, q[idx][1]);
+          });
+        });
+        var geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.computeVertexNormals();
+        var mesh = new THREE.Mesh(geo, mat);
+        mesh.name = 'WAVE1_DISTRICT_CELL_' + key;
+        mesh.frustumCulled = false; /* cell visibility is the cull */
+        scene.add(mesh);
+        state.dressing.cells.push({ key: key, mesh: mesh });
+        state.dressing.meshes++;
+        state.dressing.triangles += pos.length / 9;
+      });
+      state.dressing.built = true;
+      /* 600ms cadence, matching the R1_CHUNKS pass. Focus guards:
+         player/footMode are defined later in the IIFE than the
+         splice point, hence typeof checks inside the callback. */
+      setInterval(function () {
+        var focus = null;
+        if (typeof footMode !== 'undefined' && footMode) focus = footMode;
+        else if (typeof player !== 'undefined' && player) focus = player;
+        if (!focus || !isFinite(focus.x) || !isFinite(focus.z)) return;
+        state.dressing.cells.forEach(function (cell) {
+          cell.mesh.visible = cellVisible(focus.x, focus.z, cell.key, cell.mesh.visible);
+        });
+      }, 600);
+      return true;
+    } catch (e) {
+      return false; /* dressing is cosmetic; never break boot */
+    }
+  }
+
+  /* Deferred fix-ups: AREA_POLY (L~12647) and ROUTES (L~10205) are
+     defined after the splice point, and dressing must post-date
+     R1_CHUNKS registration (L~15345) — all exist by first tick
+     after boot scripts run, but poll bounded (120 x 500ms) rather
+     than assume. Idempotent; stops when all three land. */
+  function deferredFixups() {
+    var tries = 0;
+    var timer = setInterval(function () {
+      tries++;
+      try {
+        if (!state.areaExtApplied && typeof AREA_POLY !== 'undefined' && AREA_POLY) {
+          var already = AREA_POLY.some(function (ap) {
+            return ap.id === 'deeplish' && ap.pts && ap.pts[0] &&
+              ap.pts[0][0] === AREA_EXT.pts[0][0] && ap.pts[0][1] === AREA_EXT.pts[0][1];
+          });
+          if (!already) AREA_POLY.push({ id: AREA_EXT.id, pts: clonePts(AREA_EXT.pts) });
+          state.areaExtApplied = true;
+        }
+        if (!state.raceFixApplied && typeof ROUTES !== 'undefined' && ROUTES) {
+          ROUTES.forEach(function (rt) {
+            if (rt.name === 'Deeplish Grid Sprint') rt.pts = clonePts(RACE_FIX['Deeplish Grid Sprint']);
+            if (rt.name === 'MANNY RUN' && rt.pts && rt.pts.length) rt.pts[0] = RACE_FIX['MANNY RUN-first'].slice();
+          });
+          state.raceFixApplied = true;
+        }
+        buildDressing();
+      } catch (e) { /* keep polling; bounded below */ }
+      if ((state.areaExtApplied && state.raceFixApplied && state.dressing.built) || tries >= 120) {
+        clearInterval(timer);
+      }
+    }, 500);
+  }
+
+  /* ---- boot (game splice path) ---- */
+  if (state.enabled && typeof ROADS !== 'undefined' && ROADS) {
+    try {
+      state.report = applyToRoads(ROADS);
+      state.applied = true;
+      if (typeof window !== 'undefined' && typeof setInterval !== 'undefined') deferredFixups();
+    } catch (e) {
+      state.applied = false;
+      state.error = String(e && e.message || e);
+    }
+  }
+
+  var api = {
+    version: state.version,
+    killKey: KILL_KEY,
+    anchors: ANCHORS,
+    killAnchors: KILL_ANCHORS.slice(),
+    adjust: ADJUST,
+    add: ADD,
+    areaExt: AREA_EXT,
+    raceFix: RACE_FIX,
+    cell: CELL,
+    cellKey: cellKey,
+    cellVisible: cellVisible,
+    applyToRoads: applyToRoads,
+    state: function () {
+      return {
+        version: state.version,
+        enabled: state.enabled,
+        applied: state.applied,
+        report: state.report,
+        areaExtApplied: state.areaExtApplied,
+        raceFixApplied: state.raceFixApplied,
+        dressing: {
+          built: state.dressing.built,
+          cells: state.dressing.cells.map(function (c) {
+            return { key: c.key, visible: c.mesh ? !!c.mesh.visible : null };
+          }),
+          meshes: state.dressing.meshes,
+          triangles: state.dressing.triangles
+        },
+        error: state.error || null
+      };
+    }
+  };
+
+  if (typeof window !== 'undefined') window.__NR_WAVE1_DISTRICT = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})();
 /* ================= v30.47 — HOME BASE · EARLY RESOLVER (Map Re-lay Build A) =================
    Spawn / safe-house choice (RELAY-PLAN §5). Spliced immediately after the
    R1 SAFE-ride above, BEFORE world build consumes SAFE (house mesh / ring /
@@ -48898,6 +49283,1335 @@ window.__NREconW0={
   }
 };
 })();}catch(e){try{window.__NREconW0={version:'w0-1',state:function(){return{enabled:false,error:String(e&&e.message||e)};}};}catch(x){}}
+/* ================= WAVE 1 LANE B — INSTANCED-BUILDING OCCLUSION FADE =================
+   Splice: raw JS inside the main IIFE, immediately BEFORE the exact whole
+   line (unique in Wave 0 index.html md5 ded22ddd, L48901):
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   At that point scene/camera/player/footMode/updateOcclusion all exist in
+   shipped order; this layer wraps the CURRENT updateOcclusion binding
+   (appended outermost on that seam — HQ: register in CONTRACTS §8) and
+   replaces nothing. G1 bMeshes fade is untouched.
+
+   WHAT WAS WRONG (plain words): updateOcclusion only knows bMeshes — the
+   individually-meshed G1 buildings. G3 infill (v30.17 corridor, v30.18/19
+   estate, nr24/nr25) is drawn as world-scale InstancedMesh sets that were
+   never registered anywhere, so an infill house between the chase camera
+   and the car stayed solid. Per-instance alpha would need shader work;
+   instead an occluding instance is swapped for a pooled transparent ghost
+   box at the same footprint (scale the instance to ~0, ghost opacity
+   graduates 0.92 -> 0.16, matching the G1 residual), and restored to its
+   EXACT recorded matrix when the sight-line clears. Collision
+   (buildings[]) is never read or written — a faded building still blocks.
+
+   IDENTIFICATION (sets are unnamed — see NOTES census): scene-level
+   InstancedMesh, frustumCulled=false, single non-vertex-colour Lambert
+   material, unit box/prism geometry; then per-instance shape test
+   (body: sx,sz>=14, sy>26, bottom<8 / cap: sx,sz>=14, bottom>=24,
+   top>=27) which admits body+shop+prism+flat+nr24/25 wall/roof (and the
+   G1 eaves board set, a bonus) and rejects hedge/field/plot/wall/
+   embankment/plinth instances sharing the same kits. NR12:house:* detail
+   sets are admitted by name with a relaxed shape test. Tree canopies
+   (IcosahedronGeometry), trunks (cylinder), lit windows/puddles (Basic),
+   NR34/NR91/NR58 (named) and per-cell terrace-kit sets (not scene-level)
+   are all excluded by the set-level tests.
+
+   BOUNDS: scan cadence 0.12 s (no faster than the slowest shipped
+   occlusion tick; shipped is 0.065 chase / 0.12 other), candidates only
+   from 128u grid cells under the camera->focus segment, hard cap 256
+   scanned per tick, at most 20 instances swapped at once (ghost pool 20,
+   created lazily, hidden when idle = 0 draw calls idle).
+   HYSTERESIS: enter on footprint+5 corridor, stay until clear of
+   footprint+11 for 2 consecutive scans, min dwell 0.5 s faded / 0.3 s
+   solid => per-instance flips <= ~1.25/s, inside the >2/s kill line.
+   KILL SWITCH: dale.wave1FadeEnabled.v1, default ON (!=='0'); flag-off
+   restores every swapped instance exactly and stops scanning.
+   HQ must register the key in CONTRACTS §2.1 + golden allowlist.
+   ===================================================================== */
+(function(){
+'use strict';
+var KEY='dale.wave1FadeEnabled.v1';
+var SCAN_MS=120, CELL=128, MAX_SCAN=256, MAX_SWAPPED=20;
+var ENTER_PAD=5, STAY_PAD=11, DWELL_FADED_MS=500, DWELL_SOLID_MS=300;
+
+function fin(v){return typeof v==='number'&&isFinite(v);}
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+
+/* ---- instance record: ONE name, `rec`, everywhere in this file ---- */
+function recFromMatrix(set,index,e,geoBox,detail){
+  var sx=Math.hypot(e[0],e[2]),sy=Math.abs(e[5]),sz=Math.hypot(e[8],e[10]);
+  if(!(sx>0.01&&sy>0.01&&sz>0.01))return null; /* zeroed by v2SweepBox/EV91: not ours */
+  var ry=Math.atan2(e[8],e[10]),c=Math.cos(ry),s=Math.sin(ry);
+  var gx=(geoBox.min.x+geoBox.max.x)/2,gy=(geoBox.min.y+geoBox.max.y)/2,gz=(geoBox.min.z+geoBox.max.z)/2;
+  var cx=e[12]+gx*sx*c+gz*sz*s, cy=e[13]+gy*sy, cz=e[14]-gx*sx*s+gz*sz*c;
+  var hx=(geoBox.max.x-geoBox.min.x)*sx/2, hy=(geoBox.max.y-geoBox.min.y)*sy/2, hz=(geoBox.max.z-geoBox.min.z)*sz/2;
+  var bottom=cy-hy, top=cy+hy;
+  var kind=null;
+  if(detail){ if(top>=14&&sx>=0.4&&sz>=0.4)kind='detail'; }
+  else if(sx>=14&&sz>=14&&sy>26&&bottom<8)kind='body';
+  else if(sx>=14&&sz>=14&&bottom>=24&&top>=27)kind='cap';
+  if(!kind)return null;
+  return {set:set,index:index,kind:kind,x:cx,z:cz,ry:ry,c:c,s:s,
+    hx:hx,hz:hz,bottom:bottom,top:top,cy:cy,
+    orig:Array.prototype.slice.call(e),zeroed:null,
+    mode:'solid',amt:0,want:false,clearScans:0,lastChange:-1e9,ghost:null};
+}
+function sameMatrix(a,b){for(var i=0;i<16;i++)if(Math.abs(a[i]-b[i])>1e-4)return false;return true;}
+
+function createFade(env){
+  var THREE=env.THREE, scene=env.scene;
+  var sets=[], recs=[], grid={}, active=[]; /* active: recs not fully solid */
+  var ghosts=[], discovered=false, lastScan=-1e9, lastRescan=-1e9;
+  var stats={sets:0,instances:0,faded:0,swaps:0,restores:0,flips:0,
+             candidatesScanned:0,scans:0,skippedForeign:0,errors:0};
+  var tmpM=null, tmpC=null;
+
+  function setEligible(o){
+    if(!o||!o.isInstancedMesh||!o.geometry||!o.material||Array.isArray(o.material))return null;
+    if(o.parent!==scene||o.frustumCulled!==false||!(o.count>0))return null;
+    var name=o.name||'';
+    if(/^NR(34|58|91)[: ]/.test(name))return null;
+    var mat=o.material;
+    if(!mat.isMeshLambertMaterial||mat.vertexColors)return null;
+    var geo=o.geometry, gt=geo.type||'';
+    var detail=/^NR12:house:/.test(name);
+    if(!detail){
+      var prism=(gt==='BufferGeometry'&&geo.attributes&&geo.attributes.position&&geo.attributes.position.count===18);
+      if(gt!=='BoxGeometry'&&!prism)return null;
+      if(!geo.boundingBox&&geo.computeBoundingBox)geo.computeBoundingBox();
+      var bb=geo.boundingBox;if(!bb)return null;
+      var gx=bb.max.x-bb.min.x,gy=bb.max.y-bb.min.y,gz=bb.max.z-bb.min.z;
+      if(gx<0.9||gx>1.1||gy<0.9||gy>1.1||gz<0.9||gz>1.1)return null;
+    }
+    return {mesh:o,detail:detail,name:name};
+  }
+
+  function discover(){
+    sets=[];recs=[];grid={};
+    if(!tmpM)tmpM=new THREE.Matrix4();
+    var found=[];
+    scene.traverse(function(o){var s=setEligible(o);if(s)found.push(s);});
+    found.forEach(function(s){
+      var geo=s.mesh.geometry;
+      if(!geo.boundingBox&&geo.computeBoundingBox)geo.computeBoundingBox();
+      var bb=geo.boundingBox;if(!bb)return;
+      var kept=0;
+      for(var i=0;i<s.mesh.count;i++){
+        s.mesh.getMatrixAt(i,tmpM);
+        var rec=recFromMatrix(s.mesh,i,tmpM.elements,bb,s.detail);
+        if(!rec)continue;
+        recs.push(rec);kept++;
+        var k=Math.floor(rec.x/CELL)+','+Math.floor(rec.z/CELL);
+        (grid[k]=grid[k]||[]).push(rec);
+      }
+      if(kept)sets.push({name:s.name||'(unnamed)',detail:s.detail,count:s.mesh.count,kept:kept});
+    });
+    stats.sets=sets.length;stats.instances=recs.length;
+    discovered=true;
+  }
+
+  function ghostFor(rec){
+    for(var i=0;i<ghosts.length;i++)if(!ghosts[i].visible)return ghosts[i];
+    if(ghosts.length>=MAX_SWAPPED)return null;
+    var g=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),
+      new THREE.MeshLambertMaterial({color:0x9a7d63,transparent:true,opacity:0.92,depthWrite:false}));
+    g.name='NRWAVE1_FADE_GHOST';g.frustumCulled=false;g.visible=false;
+    scene.add(g);ghosts.push(g);return g;
+  }
+  function paintGhost(rec){
+    var g=rec.ghost;if(!g)return;
+    var h=Math.max(1,rec.top);
+    g.position.set(rec.x,h/2,rec.z);
+    g.rotation.set(0,rec.ry,0);
+    g.scale.set(rec.hx*2,h,rec.hz*2);
+    if(rec.set.getColorAt&&rec.set.instanceColor){
+      if(!tmpC)tmpC=new THREE.Color();
+      try{rec.set.getColorAt(rec.index,tmpC);g.material.color.copy(tmpC);}catch(e){}
+    }else if(rec.set.material&&rec.set.material.color&&g.material.color.copy){
+      try{g.material.color.copy(rec.set.material.color);}catch(e){}
+    }
+    g.material.opacity=0.92-0.76*rec.amt; /* 0.92 -> 0.16, G1 residual */
+    g.visible=true;
+  }
+  function writeMatrix(rec,elements){
+    if(!tmpM)tmpM=new THREE.Matrix4();
+    tmpM.elements.set?tmpM.elements.set(elements):(tmpM.elements=elements.slice());
+    rec.set.setMatrixAt(rec.index,tmpM);
+    if(rec.set.instanceMatrix)rec.set.instanceMatrix.needsUpdate=true;
+  }
+  function currentMatrix(rec){
+    if(!tmpM)tmpM=new THREE.Matrix4();
+    rec.set.getMatrixAt(rec.index,tmpM);
+    return Array.prototype.slice.call(tmpM.elements);
+  }
+
+  function swapOut(rec,now){
+    /* Re-read: if another layer (EV91/RT93/v2 sweep) changed this instance
+       since census, it is theirs now — never fade or resurrect it. */
+    var cur=currentMatrix(rec);
+    if(!sameMatrix(cur,rec.orig)){stats.skippedForeign++;rec.mode='foreign';return false;}
+    var g=ghostFor(rec);if(!g)return false;
+    rec.ghost=g;
+    var z=rec.orig.slice();
+    z[0]*=0.001;z[1]*=0.001;z[2]*=0.001;z[4]*=0.001;z[5]*=0.001;z[6]*=0.001;
+    z[8]*=0.001;z[9]*=0.001;z[10]*=0.001;
+    rec.zeroed=z;
+    writeMatrix(rec,z);
+    rec.mode='fading';rec.lastChange=now;
+    if(active.indexOf(rec)<0)active.push(rec);
+    stats.swaps++;stats.flips++;
+    paintGhost(rec);
+    return true;
+  }
+  function swapBack(rec,now){
+    var cur=currentMatrix(rec);
+    if(rec.zeroed&&!sameMatrix(cur,rec.zeroed)){
+      /* Someone else rewrote it while faded: leave their matrix alone. */
+      stats.skippedForeign++;
+    }else{
+      writeMatrix(rec,rec.orig);
+    }
+    if(rec.ghost)rec.ghost.visible=false;
+    rec.ghost=null;rec.zeroed=null;rec.mode='solid';rec.amt=0;rec.want=false;
+    rec.clearScans=0;rec.lastChange=now;
+    stats.restores++;stats.flips++;
+  }
+  function restoreAll(now){
+    for(var i=active.length-1;i>=0;i--)swapBack(active[i],now);
+    active.length=0;stats.faded=0;
+  }
+
+  /* Segment vs rotated footprint (slab test in rec local frame).
+     Occludes if the XZ segment crosses footprint+pad before the focus
+     and the sight-line height over the crossing is below rec.top+3
+     (same top rule as nr29RayBlocked; bottom ignored so roof/cap/detail
+     instances fade with their body instead of floating solid). */
+  function occludes(rec,cam,foc,pad){
+    if(cam.y<rec.top+2&&Math.abs((cam.x-rec.x)*rec.c-(cam.z-rec.z)*rec.s)<rec.hx+pad
+       &&Math.abs((cam.x-rec.x)*rec.s+(cam.z-rec.z)*rec.c)<rec.hz+pad)return true;
+    var ox=cam.x-rec.x,oz=cam.z-rec.z,dx=foc.x-cam.x,dz=foc.z-cam.z;
+    var lox=ox*rec.c-oz*rec.s, loz=ox*rec.s+oz*rec.c;
+    var ldx=dx*rec.c-dz*rec.s, ldz=dx*rec.s+dz*rec.c;
+    var hx=rec.hx+pad,hz=rec.hz+pad,t0=0,t1=1,ta,tb,tmp;
+    if(Math.abs(ldx)<1e-9){if(lox<-hx||lox>hx)return false;}
+    else{ta=(-hx-lox)/ldx;tb=(hx-lox)/ldx;if(ta>tb){tmp=ta;ta=tb;tb=tmp;}
+      if(ta>t0)t0=ta;if(tb<t1)t1=tb;if(t0>t1)return false;}
+    if(Math.abs(ldz)<1e-9){if(loz<-hz||loz>hz)return false;}
+    else{ta=(-hz-loz)/ldz;tb=(hz-loz)/ldz;if(ta>tb){tmp=ta;ta=tb;tb=tmp;}
+      if(ta>t0)t0=ta;if(tb<t1)t1=tb;if(t0>t1)return false;}
+    if(t0>=0.98)return false; /* crossing at the focus itself */
+    var yA=cam.y+(foc.y-cam.y)*t0, yB=cam.y+(foc.y-cam.y)*Math.min(t1,1);
+    return Math.min(yA,yB)<rec.top+3;
+  }
+
+  function scan(now){
+    var cam=env.camera(), foc=env.focus();
+    if(!cam||!foc||!fin(cam.x)||!fin(foc.x))return;
+    stats.scans++;
+    var half=foc.half||10;
+    var minX=Math.min(cam.x,foc.x)-CELL,maxX=Math.max(cam.x,foc.x)+CELL;
+    var minZ=Math.min(cam.z,foc.z)-CELL,maxZ=Math.max(cam.z,foc.z)+CELL;
+    var cand=[],seen={};
+    for(var gx=Math.floor(minX/CELL);gx<=Math.floor(maxX/CELL);gx++)
+      for(var gz=Math.floor(minZ/CELL);gz<=Math.floor(maxZ/CELL);gz++){
+        var list=grid[gx+','+gz];if(!list)continue;
+        for(var i=0;i<list.length;i++){
+          var rec=list[i];
+          if(rec.mode==='foreign')continue;
+          var id=rec.set.uuid+'/'+rec.index;
+          if(seen[id])continue;seen[id]=1;
+          if(Math.abs(rec.x-foc.x)>420||Math.abs(rec.z-foc.z)>420)continue;
+          cand.push(rec);
+        }
+      }
+    if(cand.length>MAX_SCAN){
+      cand.sort(function(a,b){
+        return Math.hypot(a.x-foc.x,a.z-foc.z)-Math.hypot(b.x-foc.x,b.z-foc.z);});
+      cand.length=MAX_SCAN;
+    }
+    stats.candidatesScanned=cand.length;
+    var swapped=active.length;
+    /* nearest-to-focus occluders first when the swap cap bites */
+    cand.sort(function(a,b){
+      return Math.hypot(a.x-foc.x,a.z-foc.z)-Math.hypot(b.x-foc.x,b.z-foc.z);});
+    cand.forEach(function(rec){
+      if(rec.mode==='solid'){
+        rec.want=occludes(rec,cam,foc,ENTER_PAD+half*0.5);
+        if(rec.want&&swapped<MAX_SWAPPED&&now-rec.lastChange>=DWELL_SOLID_MS){
+          if(swapOut(rec,now))swapped++;
+        }
+      }else{
+        var still=occludes(rec,cam,foc,STAY_PAD+half*0.5);
+        rec.want=still;
+        rec.clearScans=still?0:rec.clearScans+1;
+      }
+    });
+    /* active recs outside the candidate box are clear by construction */
+    active.forEach(function(rec){
+      if(cand.indexOf(rec)<0){rec.want=false;rec.clearScans++;}
+    });
+  }
+
+  function tick(dt,now){
+    try{
+      if(!env.enabled()){ if(active.length)restoreAll(now); return; }
+      if(!discovered||(!recs.length&&now-lastRescan>5000)){
+        lastRescan=now;discover();
+      }
+      if(now-lastScan>=SCAN_MS){lastScan=now;scan(now);}
+      var faded=0;
+      for(var i=active.length-1;i>=0;i--){
+        var rec=active[i];
+        var target=rec.want?1:0;
+        if(target===0&&rec.clearScans<2)target=1;         /* hysteresis */
+        if(target===0&&now-rec.lastChange<DWELL_FADED_MS)target=1;
+        var rate=target>rec.amt?6:4;
+        rec.amt=clamp(rec.amt+clamp(target-rec.amt,-dt*rate,dt*rate),0,1);
+        if(rec.amt>=1)rec.mode='faded';
+        else if(rec.amt>0&&target===1)rec.mode='fading';
+        else if(rec.amt>0)rec.mode='restoring';
+        if(rec.amt<=0&&target===0){swapBack(rec,now);active.splice(i,1);continue;}
+        paintGhost(rec);
+        faded++;
+      }
+      stats.faded=faded;
+    }catch(e){stats.errors++;if(env.onError)env.onError(e);}
+  }
+
+  return {
+    tick:tick,
+    restoreAll:function(){restoreAll(env.now());},
+    discover:discover,
+    state:function(){
+      return {enabled:!!env.enabled(),sets:stats.sets,instances:stats.instances,
+        faded:stats.faded,swaps:stats.swaps,restores:stats.restores,
+        flips:stats.flips,candidatesScanned:stats.candidatesScanned,
+        scans:stats.scans,skippedForeign:stats.skippedForeign,errors:stats.errors,
+        ghosts:ghosts.length,setList:sets.slice()};
+    },
+    _recs:function(){return recs;}
+  };
+}
+
+/* ---- synthetic stub: in-game selfTest + node test share this shape ---- */
+function stubTHREE(){
+  function Matrix4(){this.elements=new Float64Array(16);}
+  function Color(){this.r=1;this.g=1;this.b=1;}
+  Color.prototype.copy=function(o){this.r=o.r;this.g=o.g;this.b=o.b;return this;};
+  function BoxGeometry(){
+    this.type='BoxGeometry';
+    this.boundingBox={min:{x:-0.5,y:-0.5,z:-0.5},max:{x:0.5,y:0.5,z:0.5}};
+  }
+  function MeshLambertMaterial(o){this.isMeshLambertMaterial=true;
+    this.color=new Color();this.transparent=!!(o&&o.transparent);
+    this.opacity=o&&o.opacity!==undefined?o.opacity:1;this.depthWrite=true;}
+  function Mesh(geo,mat){this.geometry=geo;this.material=mat;this.visible=true;
+    this.frustumCulled=true;this.name='';this.parent=null;
+    var p=this;this.position={x:0,y:0,z:0,set:function(x,y,z){p.position.x=x;p.position.y=y;p.position.z=z;}};
+    this.rotation={x:0,y:0,z:0,set:function(x,y,z){p.rotation.x=x;p.rotation.y=y;p.rotation.z=z;}};
+    this.scale={x:1,y:1,z:1,set:function(x,y,z){p.scale.x=x;p.scale.y=y;p.scale.z=z;}};}
+  function InstancedMesh(geo,mat,count){
+    this.isInstancedMesh=true;this.geometry=geo;this.material=mat;this.count=count;
+    this.frustumCulled=false;this.name='';this.parent=null;this.uuid='stub'+Math.random();
+    this.mats=[];for(var i=0;i<count;i++)this.mats.push(new Float64Array(16));
+    this.instanceMatrix={needsUpdate:false};this.instanceColor=null;}
+  InstancedMesh.prototype.getMatrixAt=function(i,m){m.elements.set(this.mats[i]);};
+  InstancedMesh.prototype.setMatrixAt=function(i,m){this.mats[i].set(m.elements);};
+  function compose(x,y,z,ry,sx,sy,sz){
+    var c=Math.cos(ry),s=Math.sin(ry),e=new Float64Array(16);
+    e[0]=c*sx;e[2]=-s*sx;e[5]=sy;e[8]=s*sz;e[10]=c*sz;e[12]=x;e[13]=y;e[14]=z;e[15]=1;
+    return e;
+  }
+  return {Matrix4:Matrix4,Color:Color,BoxGeometry:BoxGeometry,
+    MeshLambertMaterial:MeshLambertMaterial,Mesh:Mesh,
+    InstancedMesh:InstancedMesh,_compose:compose};
+}
+function stubScene(THREE){
+  var scene={children:[],
+    add:function(o){o.parent=scene;scene.children.push(o);},
+    traverse:function(fn){scene.children.slice().forEach(fn);}};
+  return scene;
+}
+
+function selfTest(){
+  var T=stubTHREE(), scene=stubScene(T), out={pass:false,checks:{}};
+  var body=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshLambertMaterial({}),3);
+  /* translated unit box like G3: centre y = h/2 via matrix position here */
+  body.mats[0].set(T._compose(0,20,100,0,34,40,46));      /* occluder */
+  body.mats[1].set(T._compose(500,20,100,0,34,40,46));    /* far away */
+  body.mats[2].set(T._compose(0,1.5,60,0,40,3,2));        /* hedge: rejected */
+  scene.add(body);
+  var orig0=Array.prototype.slice.call(body.mats[0]);
+  var cam={x:0,y:26,z:0}, foc={x:0,y:10,z:200,half:10}, on=true, now=0;
+  var fade=createFade({THREE:T,scene:scene,
+    camera:function(){return cam;},focus:function(){return foc;},
+    enabled:function(){return on;},now:function(){return now;}});
+  function run(ms){var end=now+ms;while(now<end){now+=16;fade.tick(0.016,now);}}
+  run(600);
+  var st=fade.state();
+  out.checks.census=(st.instances===2&&st.sets===1);
+  out.checks.faded=(st.faded===1&&st.swaps===1&&Math.abs(body.mats[0][0])<0.1);
+  out.checks.boundedScan=(st.candidatesScanned<=2);
+  /* flicker the sight-line: hysteresis must not flip-flop */
+  var flips0=st.flips;
+  for(var i=0;i<10;i++){foc.x=(i%2?90:0);run(130);}
+  foc.x=0;run(600);
+  out.checks.noFlipFlop=(fade.state().flips-flips0<=2&&fade.state().faded===1);
+  /* clear for good: exact restore */
+  foc.x=400;run(2000);
+  st=fade.state();
+  out.checks.restored=(st.faded===0&&st.restores>=1&&sameMatrix(body.mats[0],orig0));
+  /* occlude again, then flag off: immediate exact restore */
+  foc.x=0;run(800);
+  out.checks.refaded=(fade.state().faded===1);
+  on=false;run(100);
+  st=fade.state();
+  out.checks.flagOffRestores=(st.faded===0&&sameMatrix(body.mats[0],orig0));
+  out.state=st;
+  out.pass=Object.keys(out.checks).every(function(k){return out.checks[k];});
+  return out;
+}
+
+/* ---- game install (skipped under node) ---- */
+var api={version:'wave1-fade-1',createFade:createFade,selfTest:selfTest,
+         stubTHREE:stubTHREE,stubScene:stubScene,state:null};
+if(typeof module!=='undefined'&&module.exports)module.exports=api;
+
+if(typeof scene!=='undefined'&&typeof camera!=='undefined'&&
+   typeof updateOcclusion==='function'&&typeof THREE!=='undefined'){
+  var fade=createFade({
+    THREE:THREE,scene:scene,
+    camera:function(){return camera.position;},
+    focus:function(){
+      var f=(typeof footMode!=='undefined'&&footMode)?footMode:
+            (typeof player!=='undefined'?player:null);
+      if(!f)return null;
+      return {x:f.x,y:(typeof footMode!=='undefined'&&footMode)?7:10,z:f.z,
+              half:(typeof footMode!=='undefined'&&footMode)?4:10};
+    },
+    enabled:function(){
+      try{return localStorage.getItem(KEY)!=='0';}catch(e){return true;}
+    },
+    now:function(){return performance.now();},
+    onError:function(e){try{console.error('[NRWave1Fade]',e);}catch(x){}}
+  });
+  try{fade.discover();}catch(e){} /* census at boot, not first frame */
+  var origUpdateOcclusion=updateOcclusion, lastTickMs=0;
+  updateOcclusion=function(dt){
+    var r=origUpdateOcclusion.apply(this,arguments);
+    var now=performance.now();
+    var step=lastTickMs?clamp((now-lastTickMs)/1000,0,0.05):0.016;
+    lastTickMs=now;
+    if(typeof S==='undefined'||!S||S.playing)fade.tick(step,now);
+    else fade.restoreAll(); /* menu backdrop never shows a ghost */
+    return r;
+  };
+  api.state=fade.state;
+  api.restoreAll=fade.restoreAll;
+  window.__NRWave1Fade=api;
+}
+})();
+/* =====================================================================
+   NR WAVE 1 · LANE C — HERO INTERIOR: FAREED'S (corner shop, Deeplish)
+   Splice-ready standalone module. HQ splices this file verbatim inside
+   the main IIFE immediately BEFORE the unique anchor line
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   (Wave 0 index.html md5 ded22ddd: that line is L48901, the main IIFE
+   closes L48902). The module is its own IIFE closing over main scope;
+   it must NOT be spliced as a separate <script> (it needs main-scope
+   vars — see NOTES.md "Integration anchor + scope needs").
+
+   Design in one breath: Fareed's gets an authored walk-in interior
+   (counter, gondola shelving + stock, drinks fridge, freezer, till,
+   gantry, posters, back door, shopkeeper) in its own THREE.Scene on
+   the shared renderer — no loading screen. It reuses the shipped
+   NR98 interior shell (movement D-pad/WASD, avatar clone, dollhouse
+   camera, render) exactly the way NR11 venues do, swapping
+   NR98.room/NR98.solids, and wraps nr98Exit/nr98Frame so exits and
+   hints route to Fareed's instead of the safe house. The counter
+   interaction calls the EXISTING fence button handler — the fence
+   economy is not reimplemented here. Street behaviour (FENCE anchor,
+   fenceRing, fenceBtn <70u, doInteract chain) is untouched.
+
+   Parley rule: proximity shows a prompt button only; entry happens
+   only on a deliberate tap of that button. Never auto-pop.
+   Clock/heat: pause-as-interior (S.paused=true, the shipped NR98/
+   NR11 pattern) — world clock, heat and police freeze while inside.
+   Entry gate: the shipped nr11CanEnter() verbatim (blocks police
+   chase, custody, arrest, phone, combat, race, climb, vehicle anim,
+   open screens; on foot, roam only), plus door proximity.
+   Kill switch: dale.wave1InteriorEnabled.v1, default ON, '0' = off
+   (flag-off installs nothing: no prompt, no wraps, no intervals).
+   Saves: no new save keys, no S.ui writes; visited flag is
+   session-only. Reloading while inside = shipped day-restart model.
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var FLAG = 'dale.wave1InteriorEnabled.v1';
+  var VERSION = 'wave1-1';
+
+  /* ---------------- pure core (Node-testable, no DOM/THREE) ---------------- */
+
+  /* Authored door anchor door:fareeds, derived from the RT93 shop plot.
+     Plot centre (748.34,1640.20), footprint 34 x 46, rot 3.0671
+     (EV91_SET entry / RT93 FAREED const). Front face is local +z at
+     d/2, shop facade proud to d/2+1.8 (RT93 buildUnit). The painted
+     door in the shop-front texture sits at texture x 25..29 of 34
+     (RT93 paintShop), i.e. local x offset +10 from centre. Stand
+     point is 3.5u out from the door face on the pavement. */
+  var SHOP = { cx: 748.34, cz: 1640.20, w: 34, d: 46, rot: 3.0671038633759116 };
+  function deriveDoor(shop) {
+    var nx = Math.sin(shop.rot), nz = Math.cos(shop.rot);   /* front normal */
+    var tx = Math.cos(shop.rot), tz = -Math.sin(shop.rot);  /* along frontage */
+    var doorLocalX = 10;                                    /* texture x27 centre */
+    var faceDist = shop.d / 2 + 1.8;                        /* facade outer face */
+    var fx = shop.cx + nx * faceDist + tx * doorLocalX;
+    var fz = shop.cz + nz * faceDist + tz * doorLocalX;
+    return {
+      id: 'door:fareeds',
+      face: { x: fx, z: fz },
+      stand: { x: fx + nx * 3.5, z: fz + nz * 3.5 },
+      normal: { x: nx, z: nz },
+      promptRadius: 16
+    };
+  }
+  var DOOR = deriveDoor(SHOP);
+  var FENCE_ANCHOR = { x: 742, z: 1611 }; /* shipped walk-up anchor, for evidence */
+
+  /* Interior layout solids (AABB, centre + size). Playable bounds and
+     player radius mirror the shipped nr98Blocked exactly. */
+  var BOUNDS = { x: 13.2, z: 9.2, radius: 0.43 };
+  var SOLIDS = [
+    { x: 7.65, z: -5.55, w: 10.3, d: 1.3, label: 'counter' },
+    { x: 3.15, z: -4.8, w: 1.3, d: 2.8, label: 'counter-return-gate' },
+    { x: -4.5, z: -3.5, w: 7, d: 1.6, label: 'gondola-a' },
+    { x: -4.5, z: 1.5, w: 7, d: 1.6, label: 'gondola-b' },
+    { x: -12.4, z: -2, w: 1.2, d: 12, label: 'left-shelves' },
+    { x: -8.5, z: -8, w: 5, d: 1.6, label: 'freezer' },
+    { x: -2.5, z: -8.4, w: 4, d: 1.2, label: 'drinks-fridge' },
+    { x: 0.8, z: -8.2, w: 3, d: 1.4, label: 'stock-boxes' },
+    { x: 12.2, z: 0.5, w: 1.4, d: 5, label: 'magazine-rack' },
+    { x: 11.8, z: 7.6, w: 1.6, d: 1.4, label: 'basket-stack' },
+    { x: -11.5, z: 6.5, w: 2.6, d: 1.4, label: 'crisp-stand' },
+    { x: -0.2, z: 1.5, w: 1.1, d: 1.7, label: 'end-cap' },
+    { x: 5.6, z: 8.9, w: 0.7, d: 0.7, label: 'bin' }
+  ];
+  var SPAWN = { x: 8.5, z: 7.4, h: 0 };       /* just inside the front door */
+  var EXIT_POINT = { x: 8.5, z: 8.4, r: 2.1 };
+  var KEEPER_POS = { x: 8, z: -7.4 };         /* behind the counter */
+
+  function blocked(x, z, solids) {
+    if (!Number.isFinite(x + z) || Math.abs(x) > BOUNDS.x || Math.abs(z) > BOUNDS.z) return true;
+    var list = solids || SOLIDS;
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i];
+      var dx = Math.max(Math.abs(x - b.x) - b.w / 2, 0);
+      var dz = Math.max(Math.abs(z - b.z) - b.d / 2, 0);
+      if (dx * dx + dz * dz < BOUNDS.radius * BOUNDS.radius) return true;
+    }
+    return false;
+  }
+  /* Axis-separated slide, same semantics as shipped nr98Move. */
+  function moveSlide(x, z, dx, dz, solids) {
+    if (!blocked(x + dx, z, solids)) x += dx;
+    if (!blocked(x, z + dz, solids)) z += dz;
+    return [x, z];
+  }
+  function inCounterZone(x, z) {
+    /* In front of the main counter run, close enough to talk/trade. */
+    return x >= 3.4 && x <= 12.6 && z > -4.9 && z <= -3.1;
+  }
+  function inExitZone(x, z) {
+    return Math.hypot(x - EXIT_POINT.x, z - EXIT_POINT.z) <= EXIT_POINT.r;
+  }
+
+  /* Prompt gating. `canEnter` is the shipped nr11CanEnter() result in
+     game (chase/custody/phone/combat/race/foot-roam all live there);
+     tests stub it. Proximity alone never enters: it only shows. */
+  function promptGate(g) {
+    if (!g.enabled) return { show: false, reason: 'flag-off' };
+    if (!g.playing) return { show: false, reason: 'not-playing' };
+    if (g.inside) return { show: false, reason: 'inside' };
+    if (!g.canEnter) return { show: false, reason: 'venue-gate' };
+    if (!(g.dist <= DOOR.promptRadius)) return { show: false, reason: 'too-far' };
+    return { show: true, reason: 'near-door' };
+  }
+
+  /* Enter/exit state machine: street -> entering -> inside ->
+     exiting -> street. FORCE_EXIT/FAIL from entering/inside always
+     land on street (anti-soft-lock floor). */
+  function createMachine() {
+    var state = 'street', promptVisible = false;
+    function send(event, ctx) {
+      ctx = ctx || {};
+      if (event === 'PROMPT_SHOW' && state === 'street') { promptVisible = true; return { ok: true, state: state }; }
+      if (event === 'PROMPT_HIDE' && state === 'street') { promptVisible = false; return { ok: true, state: state }; }
+      if (event === 'ENTER') {
+        if (state !== 'street') return { ok: false, state: state, reason: 'not-street' };
+        if (!promptVisible && !ctx.deliberateTap) return { ok: false, state: state, reason: 'no-prompt' };
+        if (!ctx.canEnter) return { ok: false, state: state, reason: 'venue-gate' };
+        state = 'entering'; promptVisible = false; return { ok: true, state: state };
+      }
+      if (event === 'ENTERED' && state === 'entering') { state = 'inside'; return { ok: true, state: state }; }
+      if (event === 'EXIT' && state === 'inside') { state = 'exiting'; return { ok: true, state: state }; }
+      if (event === 'EXITED' && state === 'exiting') { state = 'street'; return { ok: true, state: state }; }
+      if ((event === 'FORCE_EXIT' || event === 'FAIL') && (state === 'inside' || state === 'entering' || state === 'exiting')) {
+        state = 'street'; promptVisible = false; return { ok: true, state: state };
+      }
+      return { ok: false, state: state, reason: 'bad-transition' };
+    }
+    return {
+      send: send,
+      get state() { return state; },
+      get promptVisible() { return promptVisible; }
+    };
+  }
+
+  /* Watchdog decision (pure). The frame-level shipped guard
+     (!playing || !paused -> nr98Exit) is the first line; this covers
+     room swaps, missing avatar/UI, NaN and out-of-bounds drift. */
+  function watchdogCheck(w) {
+    if (!w.inside) return { action: 'ok' };
+    if (!w.playing) return { action: 'force-exit', reason: 'not-playing' };
+    if (!w.paused) return { action: 'force-exit', reason: 'pause-broken' };
+    if (!w.shellActive) return { action: 'force-exit', reason: 'shell-inactive' };
+    if (!w.roomOk) return { action: 'force-exit', reason: 'room-swapped' };
+    if (!w.avatarOk) return { action: 'force-exit', reason: 'avatar-missing' };
+    if (!Number.isFinite(w.x + w.z)) return { action: 'force-exit', reason: 'nan-position' };
+    if (w.outMs > 1000) return { action: 'force-exit', reason: 'out-of-bounds' };
+    return { action: 'ok' };
+  }
+
+  /* Lighting from world hour + open state. Shop hours are the shipped
+     nr15VenueHours('shop') = 08:00-21:00; presentation only — the
+     existing fence trade has no hours gate and gains none here. */
+  var SHOP_HOURS = [8, 21];
+  function lightingFor(hour) {
+    var h = Number.isFinite(hour) ? hour : 12;
+    var open = h >= SHOP_HOURS[0] && h < SHOP_HOURS[1];
+    var day = Math.max(0, Math.min(1, 1 - Math.abs(h - 13) / 7)); /* 0 night .. 1 midday */
+    return {
+      open: open,
+      hemi: open ? 0.95 + 0.45 * day : 0.42,
+      dir: open ? 0.85 + 0.75 * day : 0.22,
+      fill: open ? 0.4 : 0.16,
+      glass: open ? 0x9db8bd : 0x2c3a42,   /* front glass tint */
+      sign: open ? 'OPEN' : 'CLOSED'
+    };
+  }
+
+  /* ---------------- self-test (pure; stubs only) ---------------- */
+  function selfTest() {
+    var checks = [], failures = [];
+    function ok(name, cond) { checks.push(name); if (!cond) failures.push(name); }
+    function near(a, b, eps) { return Math.abs(a - b) <= (eps || 0.05); }
+
+    /* door derivation */
+    ok('door id', DOOR.id === 'door:fareeds');
+    ok('door face coords', near(DOOR.face.x, 740.21, 0.1) && near(DOOR.face.z, 1614.72, 0.1));
+    ok('door stand coords', near(DOOR.stand.x, 740.47, 0.1) && near(DOOR.stand.z, 1611.23, 0.1));
+    ok('door stand near shipped FENCE anchor',
+      Math.hypot(DOOR.stand.x - FENCE_ANCHOR.x, DOOR.stand.z - FENCE_ANCHOR.z) < 2);
+    ok('door normal points north to Tweedale frontage', DOOR.normal.z < -0.99);
+
+    /* prompt gating matrix */
+    var base = { enabled: true, playing: true, inside: false, canEnter: true, dist: 5 };
+    ok('prompt shows near door on foot', promptGate(base).show === true);
+    ok('prompt hidden flag-off', promptGate(Object.assign({}, base, { enabled: false })).show === false);
+    ok('prompt hidden when venue gate blocks (chase etc.)',
+      promptGate(Object.assign({}, base, { canEnter: false })).show === false);
+    ok('prompt hidden too far', promptGate(Object.assign({}, base, { dist: 40 })).show === false);
+    ok('prompt hidden inside', promptGate(Object.assign({}, base, { inside: true })).show === false);
+    ok('prompt hidden not playing', promptGate(Object.assign({}, base, { playing: false })).show === false);
+
+    /* state machine */
+    var m = createMachine();
+    ok('enter without prompt refused', m.send('ENTER', { canEnter: true }).ok === false && m.state === 'street');
+    ok('prompt show', m.send('PROMPT_SHOW').ok === true);
+    ok('enter blocked by venue gate', m.send('ENTER', { canEnter: false }).ok === false && m.state === 'street');
+    ok('enter on deliberate tap', m.send('ENTER', { canEnter: true, deliberateTap: true }).ok === true && m.state === 'entering');
+    ok('double enter refused', m.send('ENTER', { canEnter: true, deliberateTap: true }).ok === false);
+    ok('entered', m.send('ENTERED').ok === true && m.state === 'inside');
+    ok('exit', m.send('EXIT').ok === true && m.state === 'exiting');
+    ok('exited to street', m.send('EXITED').ok === true && m.state === 'street');
+    m.send('PROMPT_SHOW'); m.send('ENTER', { canEnter: true, deliberateTap: true }); m.send('ENTERED');
+    ok('force exit from inside', m.send('FORCE_EXIT').ok === true && m.state === 'street');
+    m.send('PROMPT_SHOW'); m.send('ENTER', { canEnter: true, deliberateTap: true });
+    ok('fail during entering lands street', m.send('FAIL').ok === true && m.state === 'street');
+
+    /* collision + slide */
+    ok('spawn free', !blocked(SPAWN.x, SPAWN.z));
+    ok('counter zone free', !blocked(8, -3.9) && inCounterZone(8, -3.9));
+    ok('counter solid blocks', blocked(8, -5.55));
+    ok('gondola blocks', blocked(-4.5, -3.5) && blocked(-4.5, 1.5));
+    ok('fridge/freezer block', blocked(-2.5, -8.4) && blocked(-8.5, -8));
+    ok('walls bound', blocked(13.5, 0) && blocked(0, 9.5) && blocked(-13.5, 0));
+    ok('staff area sealed at counter right end', blocked(13.0, -5.55) && blocked(13.2, -5.55));
+    ok('keeper spot behind counter', KEEPER_POS.z < -6.2 && blocked(8, -5.55));
+    var slid = moveSlide(8, -4.4, 0.6, -0.6); /* diagonal into counter: x slides, z stops */
+    ok('slide along counter', slid[0] > 8 && near(slid[1], -4.4, 0.001));
+    var aisle = moveSlide(-4.5, -1, 0, 1.2);    /* aisle between gondolas is walkable */
+    ok('aisle walkable', aisle[1] > -1);
+    ok('exit zone at door', inExitZone(SPAWN.x, 8.2) && !inExitZone(8, -3.9));
+
+    /* watchdog */
+    var wbase = { inside: true, playing: true, paused: true, shellActive: true, roomOk: true, avatarOk: true, x: 8, z: 0, outMs: 0 };
+    ok('watchdog ok inside', watchdogCheck(wbase).action === 'ok');
+    ok('watchdog ok on street', watchdogCheck(Object.assign({}, wbase, { inside: false, paused: false })).action === 'ok');
+    ok('watchdog pause broken', watchdogCheck(Object.assign({}, wbase, { paused: false })).action === 'force-exit');
+    ok('watchdog room swapped', watchdogCheck(Object.assign({}, wbase, { roomOk: false })).action === 'force-exit');
+    ok('watchdog nan', watchdogCheck(Object.assign({}, wbase, { x: NaN })).action === 'force-exit');
+    ok('watchdog brief oob tolerated', watchdogCheck(Object.assign({}, wbase, { outMs: 400 })).action === 'ok');
+    ok('watchdog sustained oob exits', watchdogCheck(Object.assign({}, wbase, { outMs: 1500 })).action === 'force-exit');
+
+    /* lighting / open state */
+    var noon = lightingFor(13), night = lightingFor(23), early = lightingFor(7);
+    ok('open midday, brighter', noon.open === true && noon.sign === 'OPEN' && noon.hemi > night.hemi);
+    ok('closed late, dimmer', night.open === false && night.sign === 'CLOSED');
+    ok('closed before 8', early.open === false);
+
+    return { ok: failures.length === 0, checks: checks.length, failures: failures };
+  }
+
+  /* ---------------- runtime state ---------------- */
+  var enabled = true;
+  try {
+    if (typeof localStorage !== 'undefined') enabled = localStorage.getItem(FLAG) !== '0';
+  } catch (e) { enabled = true; }
+
+  var machine = createMachine();
+  var ST = {
+    error: null, room: null, house: null, promptBtn: null, keeper: null,
+    keeperParts: null, lights: null, signTex: null, signState: null,
+    glassMat: null, streetSnap: null, visitedSession: false,
+    entries: 0, exits: 0, fences: 0, lastExit: null, outSince: 0,
+    waveT: 0, hintCache: '', useCache: '', lastHour: -1, prewarmTried: false
+  };
+
+  function state() {
+    return {
+      version: VERSION, enabled: enabled, machine: machine.state,
+      promptVisible: machine.promptVisible,
+      door: { id: DOOR.id, face: DOOR.face, stand: DOOR.stand, promptRadius: DOOR.promptRadius },
+      roomBuilt: !!ST.room, entries: ST.entries, exits: ST.exits,
+      fencesRouted: ST.fences, lastExit: ST.lastExit,
+      visitedSession: ST.visitedSession, error: ST.error,
+      clockHeat: 'pause-as-interior (S.paused; world clock/heat/police freeze inside)'
+    };
+  }
+
+  var api = { version: VERSION, state: state, selfTest: selfTest, door: DOOR };
+  if (typeof window !== 'undefined') window.__NRWave1Interior = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      DOOR: DOOR, SOLIDS: SOLIDS, BOUNDS: BOUNDS, SPAWN: SPAWN,
+      deriveDoor: deriveDoor, blocked: blocked, moveSlide: moveSlide,
+      promptGate: promptGate, createMachine: createMachine,
+      watchdogCheck: watchdogCheck, lightingFor: lightingFor,
+      inCounterZone: inCounterZone, inExitZone: inExitZone,
+      selfTest: selfTest, state: state, FLAG: FLAG
+    };
+    return; /* Node: pure core only, no wiring */
+  }
+
+  /* ---------------- browser wiring (main-IIFE scope) ----------------
+     Scope needs (all verified in Wave 0 file, see NOTES.md):
+     THREE (global), renderer, scene, camera, S, player, footMode,
+     FENCE, fenceBtn, fencePrices, NR98, nr98Build, nr98UI, nr98Clear,
+     nr98Frame, nr98Exit, nr11CanEnter, nr15WorldHour, nr15VenueOpen,
+     daleNeutralInputs, toast, $ — plus guarded optionals
+     combatClearInputs, nr91Off, nr92Clear, nr95Clear, nr62Quiet,
+     updateHUD. There is no `clock` var; world time is S.clock. */
+  if (!enabled) return; /* flag-off: install nothing, Wave 0 behaviour */
+
+  function scopeOk() {
+    return typeof THREE !== 'undefined' && typeof renderer !== 'undefined' &&
+      typeof S !== 'undefined' && typeof player !== 'undefined' &&
+      typeof NR98 !== 'undefined' && typeof nr98Build === 'function' &&
+      typeof nr98Frame === 'function' && typeof nr98Exit === 'function' &&
+      typeof nr11CanEnter === 'function' && typeof $ === 'function';
+  }
+
+  function goodsLabel() {
+    try {
+      var p = fencePrices();
+      var total = S.goods.cigs * p.cigs + S.goods.alcohol * p.alcohol + S.goods.vapes * p.vapes;
+      return total > 0 ? 'Fence goods · £' + total : 'Fence goods';
+    } catch (e) { return 'Fence goods'; }
+  }
+  function worldHour() {
+    try { return nr15WorldHour(S.clock); } catch (e) { return 12; }
+  }
+  function isOpen() {
+    try { return nr15VenueOpen('shop', worldHour()); } catch (e) { return lightingFor(worldHour()).open; }
+  }
+
+  /* ---------- authored room build (lazy, cached for session) ---------- */
+  function canvasTex(w, h, draw) {
+    var c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    var t = new THREE.CanvasTexture(c);
+    if (THREE.sRGBEncoding) t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  function buildRoom() {
+    if (ST.room) return ST.room;
+    var room = new THREE.Scene();
+    room.background = new THREE.Color(0x1d2329);
+    var unitBox = new THREE.BoxGeometry(1, 1, 1);
+    var mats = {};
+    function mat(c) { return mats[c] || (mats[c] = new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 })); }
+    var batchables = [];
+    function box(w, h, d, x, y, z, c, parent) {
+      var o = new THREE.Mesh(unitBox, typeof c === 'number' ? mat(c) : c);
+      o.scale.set(w, h, d); o.position.set(x, y, z);
+      (parent || room).add(o);
+      if (!parent) batchables.push(o);
+      return o;
+    }
+
+    /* floor: worn lino tiles */
+    var floorTex = canvasTex(512, 384, function (g, W, H) {
+      var cols = ['#8f8a7c', '#7d7869', '#96907e', '#847e6e'];
+      for (var ty = 0; ty < 12; ty++) for (var tx = 0; tx < 16; tx++) {
+        g.fillStyle = cols[(tx + ty * 3) % 4];
+        g.fillRect(tx * 32 + 1, ty * 32 + 1, 30, 30);
+      }
+      g.fillStyle = 'rgba(60,52,40,.18)';
+      g.fillRect(0, H * 0.62, W, H * 0.1); /* worn path to the counter */
+    });
+    floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
+    var floor = new THREE.Mesh(unitBox, new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.9 }));
+    floor.scale.set(28, 0.3, 20); floor.position.set(0, -0.2, 0); room.add(floor);
+
+    /* shell: back + left full height, front/right cutaway skirting
+       (dollhouse camera convention, same as NR98/NR11 rooms) */
+    box(28, 4.2, 0.28, 0, 2.1, -10, 0xd8cfb8);
+    box(0.28, 4.2, 20, -14, 2.1, 0, 0xcabfa6);
+    box(28, 0.5, 0.3, 0, 0.25, 10, 0x5e1d16);       /* front stallriser */
+    box(0.3, 0.5, 20, 14, 0.25, 0, 0x6b6252);       /* right skirting */
+    box(28, 0.35, 0.4, 0, 4.05, -9.8, 0x5e1d16);    /* fascia strip inside */
+
+    /* front plate glass (low, camera-safe) + mullions + door frame */
+    ST.glassMat = new THREE.MeshStandardMaterial({ color: 0x9db8bd, roughness: 0.25, transparent: true, opacity: 0.55 });
+    var glass = new THREE.Mesh(unitBox, ST.glassMat);
+    glass.scale.set(16, 1.1, 0.08); glass.position.set(-4, 1.05, 10); room.add(glass);
+    for (var mx = -11; mx <= 3; mx += 3.5) box(0.14, 1.7, 0.14, mx, 1.1, 10, 0x26221f);
+    box(0.22, 2.9, 0.22, 6.9, 1.45, 10, 0x3a2320);  /* door posts */
+    box(0.22, 2.9, 0.22, 10.1, 1.45, 10, 0x3a2320);
+    box(3.4, 0.35, 0.24, 8.5, 2.95, 10, 0x3a2320);  /* door header */
+    box(3.2, 0.05, 1.8, 8.5, 0.03, 8.9, 0x33302c);  /* entrance mat */
+
+    /* OPEN/CLOSED sign in the glass, redrawn on state change */
+    var signCanvas = document.createElement('canvas'); signCanvas.width = 256; signCanvas.height = 128;
+    ST.signTex = new THREE.CanvasTexture(signCanvas);
+    if (THREE.sRGBEncoding) ST.signTex.encoding = THREE.sRGBEncoding;
+    ST.signCanvas = signCanvas;
+    var sign = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.95),
+      new THREE.MeshBasicMaterial({ map: ST.signTex, side: THREE.DoubleSide }));
+    sign.position.set(5.2, 1.5, 9.9); sign.rotation.y = Math.PI; room.add(sign);
+
+    /* fascia board over the gantry */
+    var fasciaTex = canvasTex(1024, 128, function (g, W, H) {
+      g.fillStyle = '#5f1d16'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#efe3c2'; g.font = '700 72px Arial, sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText("FAREED'S · TWEEDALE", W / 2, H / 2 + 2);
+    });
+    var fascia = new THREE.Mesh(new THREE.PlaneGeometry(11, 1.35),
+      new THREE.MeshBasicMaterial({ map: fasciaTex }));
+    fascia.position.set(7.65, 3.35, -9.82); room.add(fascia);
+
+    /* posters on the left wall */
+    var posterDefs = [
+      ['NO CREDIT', "DON'T ASK", '#e8e0cc', '#8c2b1d'],
+      ['FRESH BREAD', 'DAILY', '#dfe6d8', '#33523a'],
+      ['COMMUNITY', 'NOTICEBOARD', '#e6ddc8', '#2e4055']
+    ];
+    posterDefs.forEach(function (pd, i) {
+      var tex = canvasTex(256, 340, function (g, W, H) {
+        g.fillStyle = pd[2]; g.fillRect(0, 0, W, H);
+        g.fillStyle = pd[3]; g.fillRect(0, 0, W, 86);
+        g.fillStyle = '#f4efe2'; g.font = '700 40px Arial'; g.textAlign = 'center';
+        g.fillText(pd[0], W / 2, 56);
+        g.fillStyle = pd[3]; g.font = '700 34px Arial';
+        g.fillText(pd[1], W / 2, 170);
+        g.fillStyle = 'rgba(40,36,30,.55)';
+        for (var r = 0; r < 5; r++) g.fillRect(36, 205 + r * 24, W - 72, 7);
+      });
+      var poster = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 2.25),
+        new THREE.MeshBasicMaterial({ map: tex }));
+      poster.position.set(-13.82, 2.5, -4.5 + i * 4.2);
+      poster.rotation.y = Math.PI / 2; room.add(poster);
+    });
+
+    /* counter run + return gate + top slab + front panels */
+    box(10.3, 1.12, 1.3, 7.65, 0.56, -5.55, 0x4a3b2c);
+    box(10.6, 0.1, 1.55, 7.65, 1.17, -5.55, 0x2e2a26);
+    box(1.3, 1.12, 2.8, 3.15, 0.56, -4.8, 0x4a3b2c);
+    box(1.55, 0.1, 3.0, 3.15, 1.17, -4.8, 0x2e2a26);
+    for (var px = 3.4; px < 12.4; px += 1.5) box(1.25, 0.8, 0.06, px, 0.55, -4.87, 0x5d4a36);
+    /* glass sweet counter section on top, till, card reader, jars */
+    var sweetGlass = new THREE.Mesh(unitBox, ST.glassMat);
+    sweetGlass.scale.set(2.6, 0.55, 0.9); sweetGlass.position.set(5.2, 1.5, -5.6); room.add(sweetGlass);
+    box(2.6, 0.08, 0.95, 5.2, 1.82, -5.6, 0x2e2a26);
+    [4.35, 5.2, 6.05].forEach(function (sx, i) { box(0.7, 0.34, 0.65, sx, 1.4, -5.6, [0xc45a3a, 0xd8a83a, 0x7a4a8c][i]); });
+    box(0.85, 0.6, 0.7, 10.9, 1.52, -5.75, 0x23282e);          /* till body */
+    box(0.7, 0.5, 0.06, 10.9, 1.98, -5.95, 0x39444a);          /* till screen */
+    box(0.32, 0.42, 0.3, 11.9, 1.43, -5.35, 0x1d2126);         /* card reader */
+    box(0.2, 0.06, 0.2, 11.9, 1.67, -5.35, 0x7fd08a);          /* reader light */
+    [6.9, 7.6, 8.3].forEach(function (jx, i) {
+      box(0.5, 0.62, 0.5, jx, 1.53, -5.85, [0xc45a3a, 0xd8a83a, 0x7a9a4a][i]); /* sweet jars */
+      box(0.54, 0.08, 0.54, jx, 1.88, -5.85, 0x8a8f94);
+    });
+    box(0.9, 1.15, 0.65, 12.35, 0.58, -6.9, 0x37424a);         /* lottery terminal behind counter */
+
+    /* gantry shelving on back wall behind counter (cigs/spirits rows) */
+    box(10.3, 2.7, 0.14, 7.65, 1.85, -9.86, 0x3c342a);
+    for (var gy = 0; gy < 4; gy++) box(10.3, 0.08, 0.7, 7.65, 0.85 + gy * 0.62, -9.5, 0x8a7a5e);
+
+    /* back door (staff only, visual) in back wall behind counter */
+    box(1.7, 3.1, 0.1, 11.6, 1.55, -9.83, 0x37424a);
+    box(0.12, 0.12, 0.12, 10.95, 1.5, -9.74, 0xc9a44f);
+    var staffTex = canvasTex(256, 96, function (g, W, H) {
+      g.fillStyle = '#e8e0cc'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#8c2b1d'; g.font = '700 44px Arial'; g.textAlign = 'center';
+      g.fillText('STAFF ONLY', W / 2, 62);
+    });
+    var staffSign = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.56),
+      new THREE.MeshBasicMaterial({ map: staffTex }));
+    staffSign.position.set(11.6, 2.55, -9.76); room.add(staffSign);
+
+    /* gondola shelving (two runs) + left wall shelving */
+    function shelfRun(cx, cz, w, d, h) {
+      /* frame, not a solid slab: spine + boards + end uprights, so
+         instanced stock on the boards is actually visible */
+      box(w, h, 0.16, cx, h / 2, cz, 0x6b5d4a);
+      box(0.14, h, d, cx - w / 2 + 0.07, h / 2, cz, 0x54483a);
+      box(0.14, h, d, cx + w / 2 - 0.07, h / 2, cz, 0x54483a);
+      for (var s = 0; s < 3; s++) box(w, 0.07, d, cx, 0.35 + s * (h / 3), cz, 0xb4a18b);
+      box(w, 0.1, d, cx, h + 0.05, cz, 0x54483a);
+    }
+    shelfRun(-4.5, -3.5, 7, 1.6, 1.75);
+    shelfRun(-4.5, 1.5, 7, 1.6, 1.75);
+    /* left wall shelving: back panel + boards along z */
+    box(0.14, 2.5, 12, -12.9, 1.25, -2, 0x6b5d4a);
+    [0.42, 1.17, 1.92].forEach(function (by) { box(1.15, 0.07, 12, -12.35, by, -2, 0xb4a18b); });
+    box(1.15, 0.1, 12, -12.35, 2.55, -2, 0x54483a);
+    /* end-cap crisp display + bread rack */
+    box(1.1, 1.5, 1.7, -0.2, 0.75, 1.5, 0x8c2b1d);
+    box(2.6, 1.6, 1.4, -11.5, 0.8, 6.5, 0x7a6248);
+    [-12.3, -11.5, -10.7].forEach(function (lx) { box(0.62, 0.34, 0.9, lx, 1.78, 6.5, 0xd8b47a); }); /* bread loaves */
+
+    /* chest freezer + drinks fridge + stock boxes */
+    box(5, 1.05, 1.6, -8.5, 0.53, -8, 0xd8dde0);
+    box(5.05, 0.12, 1.65, -8.5, 1.1, -8, 0x9db8bd);
+    box(4, 2.9, 0.14, -2.5, 1.45, -8.93, 0xdfe8ea);            /* fridge lit back */
+    box(0.16, 2.9, 1.2, -4.42, 1.45, -8.4, 0x2e3a42);
+    box(0.16, 2.9, 1.2, -0.58, 1.45, -8.4, 0x2e3a42);
+    box(4, 0.18, 1.2, -2.5, 2.86, -8.4, 0x2e3a42);
+    box(4, 0.3, 1.2, -2.5, 0.15, -8.4, 0x2e3a42);
+    [0.48, 1.18, 1.88].forEach(function (fy) { box(3.7, 0.06, 0.9, -2.5, fy, -8.25, 0xb8c4c8); });
+    var fridgeGlass = new THREE.Mesh(unitBox, ST.glassMat);
+    fridgeGlass.scale.set(3.7, 2.4, 0.08); fridgeGlass.position.set(-2.5, 1.55, -7.76); room.add(fridgeGlass);
+    box(3.8, 0.16, 0.1, -2.5, 2.95, -7.76, 0xbfe6ef);          /* fridge light strip */
+    box(0.08, 2.4, 0.1, -2.5, 1.55, -7.74, 0x1d2126);
+    [[0.1, 0.45], [1.5, 0.45], [0.8, 1.3]].forEach(function (bp, i) {
+      box(1.25, 0.85, 1.1, bp[0], bp[1], -8.2, [0x9a7c55, 0x8a6c48, 0xa8895e][i]);
+    });
+
+    /* magazine rack (right), basket stack + bin by the door */
+    box(1.4, 1.7, 5, 12.2, 0.85, 0.5, 0x54483a);
+    var magCols = [0xc45a3a, 0x3a6a8c, 0xd8a83a, 0x7a4a8c, 0x4a8c5a, 0xb83a4a];
+    for (var mi = 0; mi < 6; mi++) box(0.08, 0.62, 0.6, 11.46, 1.25, -1.6 + mi * 0.85, magCols[mi]);
+    box(1.5, 0.9, 1.3, 11.8, 0.45, 7.6, 0x8c2b1d);
+    box(1.6, 0.1, 1.4, 11.8, 0.95, 7.6, 0x6e2115);
+    box(0.7, 1.0, 0.7, 5.6, 0.5, 8.9, 0x3c4a42);
+
+    /* stock: instanced packets on gondolas/left shelves/gantry,
+       instanced bottles in the fridge — one draw call each */
+    var packetPos = [], bottlePos = [];
+    function stockRow(x0, x1, y, z, step) {
+      for (var x = x0; x <= x1; x += step) packetPos.push([x, y, z]);
+    }
+    [-3.5, 1.5].forEach(function (gz) {
+      [0.62, 1.2, 1.78].forEach(function (sy) {
+        stockRow(-7.7, -1.3, sy, gz - 0.55, 0.52);
+        stockRow(-7.7, -1.3, sy, gz + 0.55, 0.52);
+      });
+    });
+    [0.7, 1.45, 2.2].forEach(function (sy) {
+      for (var lz = -7.6; lz <= 3.6; lz += 0.52) packetPos.push([-12.05, sy, lz]);
+    });
+    [1.12, 1.74, 2.36, 2.98].forEach(function (sy) { stockRow(2.9, 12.4, sy, -9.45, 0.46); });
+    [0.75, 1.45, 2.15].forEach(function (sy) {
+      for (var bx = -4.15; bx <= -0.85; bx += 0.42) bottlePos.push([bx, sy, -8.05]);
+    });
+    var palette = [0xc45a3a, 0xd8a83a, 0x4a7a9a, 0x7a9a4a, 0xb83a4a, 0xe0d6c0, 0x5a4a8c, 0x3a8c7a];
+    var packets = new THREE.InstancedMesh(unitBox,
+      new THREE.MeshStandardMaterial({ roughness: 0.8 }), packetPos.length);
+    var m4 = new THREE.Matrix4(), col = new THREE.Color();
+    packetPos.forEach(function (p, i) {
+      m4.makeScale(0.36, 0.48, 0.2); m4.setPosition(p[0], p[1], p[2]);
+      packets.setMatrixAt(i, m4);
+      packets.setColorAt(i, col.setHex(palette[(i * 7 + Math.floor(p[1] * 10)) % palette.length]));
+    });
+    packets.instanceMatrix.needsUpdate = true;
+    if (packets.instanceColor) packets.instanceColor.needsUpdate = true;
+    packets.frustumCulled = false; room.add(packets);
+    var bottles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.11, 0.11, 0.52, 7),
+      new THREE.MeshStandardMaterial({ roughness: 0.35 }), bottlePos.length);
+    bottlePos.forEach(function (p, i) {
+      m4.identity(); m4.setPosition(p[0], p[1], p[2]);
+      bottles.setMatrixAt(i, m4);
+      bottles.setColorAt(i, col.setHex(palette[(i * 3 + 1) % palette.length]));
+    });
+    bottles.instanceMatrix.needsUpdate = true;
+    if (bottles.instanceColor) bottles.instanceColor.needsUpdate = true;
+    bottles.frustumCulled = false; room.add(bottles);
+
+    /* shopkeeper behind the counter (authored box keeper, apron+cap) */
+    var keeper = new THREE.Group();
+    keeper.position.set(KEEPER_POS.x, 0, KEEPER_POS.z);
+    function kbox(w, h, d, x, y, z, c, parent) { return box(w, h, d, x, y, z, c, parent || keeper); }
+    kbox(0.34, 0.85, 0.3, -0.2, 0.43, 0, 0x2c2f36);            /* legs */
+    kbox(0.34, 0.85, 0.3, 0.2, 0.43, 0, 0x2c2f36);
+    kbox(0.78, 0.85, 0.44, 0, 1.28, 0, 0x39505e);              /* torso shirt */
+    kbox(0.7, 0.95, 0.06, 0, 1.18, 0.25, 0xe4ddca);            /* apron front */
+    kbox(0.7, 0.1, 0.06, 0, 1.62, 0.25, 0x8c2b1d);             /* apron stripe */
+    var head = new THREE.Group(); head.position.set(0, 1.86, 0); keeper.add(head);
+    kbox(0.46, 0.52, 0.46, 0, 0.2, 0, 0xa8765a, head);         /* head */
+    kbox(0.48, 0.3, 0.1, 0, -0.02, 0.2, 0x2a2320, head);       /* beard */
+    kbox(0.52, 0.16, 0.52, 0, 0.52, 0, 0x5e1d16, head);        /* cap */
+    kbox(0.5, 0.06, 0.34, 0, 0.46, 0.4, 0x5e1d16, head);       /* cap peak */
+    var armL = new THREE.Group(), armR = new THREE.Group();
+    armL.position.set(-0.48, 1.62, 0); armR.position.set(0.48, 1.62, 0);
+    keeper.add(armL); keeper.add(armR);
+    kbox(0.24, 0.62, 0.26, 0, -0.28, 0.1, 0x39505e, armL);
+    kbox(0.24, 0.62, 0.26, 0, -0.28, 0.1, 0x39505e, armR);
+    kbox(0.2, 0.2, 0.2, 0, -0.62, 0.22, 0xa8765a, armL);       /* hands on counter */
+    kbox(0.2, 0.2, 0.2, 0, -0.62, 0.22, 0xa8765a, armR);
+    armL.rotation.x = -0.55; armR.rotation.x = -0.55;
+    room.add(keeper);
+    ST.keeper = keeper;
+    ST.keeperParts = { head: head, armL: armL, armR: armR };
+
+    /* lighting rig (driven by world hour in applyLighting) */
+    var hemi = new THREE.HemisphereLight(0xe9edec, 0x635342, 1.2); room.add(hemi);
+    var dir = new THREE.DirectionalLight(0xffe6c7, 1.4); dir.position.set(-8, 14, 6); room.add(dir);
+    var fill = new THREE.DirectionalLight(0xc6e2ff, 0.4); fill.position.set(9, 8, 14); room.add(fill);
+    ST.lights = { hemi: hemi, dir: dir, fill: fill };
+
+    /* batch static boxes by material: one instanced draw per finish */
+    var groups = new Map();
+    batchables.forEach(function (o) {
+      var a = groups.get(o.material) || []; a.push(o); groups.set(o.material, a);
+    });
+    groups.forEach(function (a, material) {
+      if (a.length < 2) return;
+      var batch = new THREE.InstancedMesh(unitBox, material, a.length);
+      a.forEach(function (o, i) { o.updateMatrix(); batch.setMatrixAt(i, o.matrix); room.remove(o); });
+      batch.instanceMatrix.needsUpdate = true;
+      batch.frustumCulled = false; room.add(batch);
+    });
+
+    ST.room = room;
+    return room;
+  }
+
+  function drawSign(open) {
+    if (!ST.signCanvas || ST.signState === open) return;
+    ST.signState = open;
+    var g = ST.signCanvas.getContext('2d');
+    g.fillStyle = open ? '#173d24' : '#3d1717'; g.fillRect(0, 0, 256, 128);
+    g.strokeStyle = '#efe3c2'; g.lineWidth = 6; g.strokeRect(6, 6, 244, 116);
+    g.fillStyle = '#efe3c2'; g.font = '700 58px Arial'; g.textAlign = 'center';
+    g.fillText(open ? 'OPEN' : 'CLOSED', 128, 84);
+    ST.signTex.needsUpdate = true;
+  }
+  function applyLighting(force) {
+    if (!ST.lights) return;
+    var hour = worldHour();
+    if (!force && Math.abs(hour - ST.lastHour) < 0.02) return;
+    ST.lastHour = hour;
+    var L = lightingFor(hour);
+    ST.lights.hemi.intensity = L.hemi;
+    ST.lights.dir.intensity = L.dir;
+    ST.lights.fill.intensity = L.fill;
+    if (ST.glassMat) ST.glassMat.color.setHex(L.glass);
+    drawSign(L.open);
+  }
+
+  /* ---------- enter / exit / counter ---------- */
+  function setHeader(name, sub, back) {
+    var e = NR98.ui; if (!e) return;
+    e.querySelector('.nr98Head strong').textContent = name;
+    e.querySelector('.nr98Head span').textContent = sub;
+    e.querySelector('#nr98Back').textContent = back;
+  }
+  function inside() { return machine.state === 'inside' || machine.state === 'entering'; }
+
+  function enterFareeds() {
+    if (!inside() && machine.state !== 'street') return false;
+    var dist = footMode ? Math.hypot(footMode.x - DOOR.stand.x, footMode.z - DOOR.stand.z) : 1e9;
+    var gate = promptGate({
+      enabled: enabled, playing: !!(S && S.playing), inside: inside(),
+      canEnter: nr11CanEnter() && !NR98.active, dist: dist
+    });
+    if (!gate.show) return false;
+    var step = machine.send('ENTER', { canEnter: true, deliberateTap: true });
+    if (!step.ok) return false;
+    try {
+      buildRoom();
+      nr98Build();                       /* ensures avatar + camera exist */
+      if (!NR98.ui) nr98UI();
+      ST.streetSnap = {
+        foot: footMode, fx: footMode.x, fz: footMode.z,
+        px: player.x, pz: player.z,
+        h: player.fig ? player.fig.rotation.y : 0
+      };
+      ST.house = { room: NR98.room, solids: NR98.solids };
+      ST.room.add(NR98.avatar);
+      NR98.room = ST.room; NR98.solids = SOLIDS;
+      NR98.x = SPAWN.x; NR98.z = SPAWN.z; NR98.h = SPAWN.h; NR98.phase = 0;
+      NR98.nr131Refresh = true;
+      NR98.active = true; S.paused = true;
+      nr98Clear(); daleNeutralInputs();
+      if (typeof combatClearInputs === 'function') combatClearInputs();
+      if (typeof nr91Off === 'function') nr91Off();
+      if (typeof nr92Clear === 'function') nr92Clear();
+      if (typeof nr95Clear === 'function') nr95Clear();
+      if (typeof nr62Quiet === 'function') nr62Quiet();
+      document.body.classList.add('nr98-inside');
+      NR98.ui.hidden = false;
+      setHeader("FAREED'S", 'TWEEDALE · INTERIOR', '← Back to street');
+      NR98.ui.querySelector('#nr98Back').onclick = function () { exitFareeds('back'); };
+      NR98.ui.querySelector('#nr98Use').onclick = useAction;
+      if (ST.promptBtn) ST.promptBtn.style.display = 'none';
+      if (typeof fenceBtn !== 'undefined' && fenceBtn) fenceBtn.style.display = 'none';
+      ST.hintCache = ''; ST.useCache = ''; ST.outSince = 0;
+      applyLighting(true);
+      machine.send('ENTERED');
+      ST.entries++; ST.visitedSession = true;
+      try { NR98.ui.querySelector('#nr98Back').focus(); } catch (e) {}
+      return true;
+    } catch (err) {
+      ST.error = String((err && err.message) || err);
+      rollback('enter-failed');
+      return false;
+    }
+  }
+
+  function rollback(reason) {
+    try {
+      if (ST.house) {
+        if (NR98.avatar) ST.house.room.add(NR98.avatar);
+        NR98.room = ST.house.room; NR98.solids = ST.house.solids;
+      }
+      NR98.active = false;
+      if (NR98.ui) NR98.ui.hidden = true;
+      document.body.classList.remove('nr98-inside');
+      if (S && S.playing) S.paused = false;
+    } catch (e) { /* street state is the floor; never throw out */ }
+    ST.house = null;
+    machine.send('FAIL');
+    ST.lastExit = reason;
+  }
+
+  function exitFareeds(reason) {
+    if (!inside()) return false;
+    machine.send('EXIT');
+    try {
+      if (ST.house) {
+        if (NR98.avatar) ST.house.room.add(NR98.avatar);
+        NR98.room = ST.house.room; NR98.solids = ST.house.solids;
+      }
+      NR98.active = false; nr98Clear();
+      document.body.classList.remove('nr98-inside');
+      if (NR98.ui) {
+        NR98.ui.hidden = true;
+        /* restore shipped handlers (wrapped exit delegates correctly
+           for safe-house and NR11 venue use after us) */
+        NR98.ui.querySelector('#nr98Back').onclick = wrappedExit;
+        NR98.ui.querySelector('#nr98Use').onclick = wrappedExit;
+      }
+      setHeader('SAFE HOUSE', 'DEEPLISH · INTERIOR', '← House menu');
+      daleNeutralInputs();
+      /* exact street position restore (world avatar never moved;
+         re-assert the snapshot in case anything nudged it) */
+      var snap = ST.streetSnap;
+      if (snap && footMode && footMode === snap.foot) {
+        footMode.x = snap.fx; footMode.z = snap.fz;
+        player.x = snap.px; player.z = snap.pz;
+        if (player.fig) { player.fig.position.set(snap.fx, 0, snap.fz); player.fig.rotation.y = snap.h; }
+      }
+      if (S && S.playing) S.paused = false;
+      if (typeof updateHUD === 'function') updateHUD();
+    } catch (err) {
+      ST.error = String((err && err.message) || err);
+      try { NR98.active = false; if (S && S.playing) S.paused = false; } catch (e) {}
+    }
+    ST.house = null; ST.streetSnap = null;
+    machine.send('EXITED');
+    if (machine.state !== 'street') machine.send('FORCE_EXIT');
+    ST.exits++; ST.lastExit = reason || 'exit';
+    scanPrompt();
+    return true;
+  }
+
+  function useAction() {
+    if (machine.state !== 'inside') return;
+    if (inCounterZone(NR98.x, NR98.z)) {
+      /* Route to the EXISTING fence behaviour: the shipped fenceBtn
+         handler (prices, goods, cash, toast, sfx, HUD). No economy
+         is reimplemented in this module. */
+      if (typeof fenceBtn !== 'undefined' && fenceBtn && typeof fenceBtn.onclick === 'function') {
+        fenceBtn.onclick();
+        ST.fences++; ST.waveT = 1.2;
+        ST.hintCache = ''; /* refresh goods label */
+      } else if (typeof toast === 'function') {
+        toast('Fareed is not trading right now');
+      }
+      return;
+    }
+    if (inExitZone(NR98.x, NR98.z)) exitFareeds('door');
+  }
+
+  /* ---------- per-frame interior dressing (after shipped frame) ---------- */
+  function interiorTick(dt) {
+    if (machine.state !== 'inside') return;
+    var q = NR98;
+    applyLighting(false);
+    /* keeper idle: bob, watch the player, wave after a fence */
+    if (ST.keeper && ST.keeperParts) {
+      var t = performance.now() / 1000;
+      ST.keeper.position.y = Math.sin(t * 1.6) * 0.02;
+      var look = Math.max(-0.6, Math.min(0.6, Math.atan2(q.x - KEEPER_POS.x, Math.abs(q.z - KEEPER_POS.z) + 2)));
+      ST.keeperParts.head.rotation.y += (look - ST.keeperParts.head.rotation.y) * Math.min(1, dt * 6);
+      if (ST.waveT > 0) {
+        ST.waveT -= dt;
+        ST.keeperParts.armR.rotation.x = -2.4 + Math.sin(t * 10) * 0.35;
+      } else {
+        ST.keeperParts.armR.rotation.x += (-0.55 - ST.keeperParts.armR.rotation.x) * Math.min(1, dt * 6);
+      }
+    }
+    /* hint + Use button (overwrites safe-house hint from shipped
+       frame in the same rAF tick, before paint — no flicker) */
+    var counter = inCounterZone(q.x, q.z), door = inExitZone(q.x, q.z);
+    var hint = counter
+      ? "Fareed: Alright mate. Bring us what you've got, no questions."
+      : door ? 'Entrance · back to Tweedale Street'
+      : isOpen() ? "Fareed's · counter's at the back"
+      : "Fareed's · shutter's down, but he's still in";
+    var useLabel = counter ? goodsLabel() : door ? 'Back to street' : '';
+    if (q.ui) {
+      var hintEl = q.ui.querySelector('#nr98Hint');
+      var useEl = q.ui.querySelector('#nr98Use');
+      if (hintEl && ST.hintCache !== hint) { hintEl.textContent = hint; ST.hintCache = hint; }
+      var useKey = useLabel + '|' + (counter || door);
+      if (useEl && ST.useCache !== useKey) {
+        useEl.hidden = !(counter || door);
+        if (useLabel) useEl.textContent = useLabel;
+        ST.useCache = useKey;
+      }
+    }
+    /* out-of-bounds drift timer for the watchdog */
+    if (Math.abs(q.x) > BOUNDS.x + 0.5 || Math.abs(q.z) > BOUNDS.z + 0.5) {
+      if (!ST.outSince) ST.outSince = performance.now();
+    } else ST.outSince = 0;
+  }
+
+  /* ---------- wraps (registered for HQ in NOTES.md, CONTRACTS §8) ---------- */
+  var origExit = nr98Exit, origFrame = nr98Frame;
+  function wrappedExit() {
+    if (inside()) return exitFareeds('shell-exit');
+    return origExit();
+  }
+  function wrappedFrame(dt) {
+    origFrame(dt);
+    if (machine.state === 'inside') {
+      try { interiorTick(Math.min(0.05, Math.max(0, dt || 0))); }
+      catch (err) { ST.error = String((err && err.message) || err); exitFareeds('frame-error'); }
+    }
+  }
+
+  /* ---------- prompt scan + watchdog (250ms, NR11 cadence) ---------- */
+  function scanPrompt() {
+    try {
+      if (inside()) {
+        var w = watchdogCheck({
+          inside: true, playing: !!(S && S.playing), paused: !!(S && S.paused),
+          shellActive: !!NR98.active, roomOk: NR98.room === ST.room,
+          avatarOk: !!(NR98.avatar && NR98.avatar.parent === ST.room),
+          x: NR98.x, z: NR98.z,
+          outMs: ST.outSince ? performance.now() - ST.outSince : 0
+        });
+        if (w.action === 'force-exit') exitFareeds('watchdog:' + w.reason);
+        return;
+      }
+      if (!ST.promptBtn) return;
+      var dist = (S && S.playing && footMode)
+        ? Math.hypot(footMode.x - DOOR.stand.x, footMode.z - DOOR.stand.z) : 1e9;
+      var gate = promptGate({
+        enabled: enabled, playing: !!(S && S.playing), inside: false,
+        canEnter: nr11CanEnter() && !NR98.active, dist: dist
+      });
+      if (gate.show) {
+        var label = "Enter Fareed's · " + (isOpen() ? 'Open' : 'Closed') + ' 08:00–21:00';
+        if (ST.promptBtn.textContent !== label) ST.promptBtn.textContent = label;
+        if (ST.promptBtn.style.display !== 'block') ST.promptBtn.style.display = 'block';
+        machine.send('PROMPT_SHOW');
+        if (!ST.room && !ST.prewarmTried) {
+          ST.prewarmTried = true;
+          var warm = function () { try { buildRoom(); } catch (e) { ST.error = String((e && e.message) || e); } };
+          if (window.requestIdleCallback) window.requestIdleCallback(warm, { timeout: 800 });
+          else setTimeout(warm, 300);
+        }
+      } else {
+        if (ST.promptBtn.style.display !== 'none') ST.promptBtn.style.display = 'none';
+        machine.send('PROMPT_HIDE');
+      }
+    } catch (err) {
+      ST.error = String((err && err.message) || err);
+      if (inside()) exitFareeds('scan-error');
+    }
+  }
+
+  /* ---------- init ---------- */
+  try {
+    if (!scopeOk()) {
+      ST.error = 'main-scope vars missing; interior not installed';
+      return;
+    }
+    var side = $('sideBtns');
+    if (side) {
+      var b = document.createElement('button');
+      b.id = 'nrWave1FareedsBtn'; b.className = 'btn gold';
+      b.style.cssText = 'display:none;max-width:200px;font-size:13px;white-space:normal';
+      b.textContent = "Enter Fareed's";
+      b.onclick = function () { enterFareeds(); }; /* deliberate tap only */
+      side.appendChild(b);
+      ST.promptBtn = b;
+    }
+    if (!nr98Exit.__nrWave1Wrapped) { wrappedExit.__nrWave1Wrapped = true; nr98Exit = wrappedExit; }
+    if (!nr98Frame.__nrWave1Wrapped) { wrappedFrame.__nrWave1Wrapped = true; nr98Frame = wrappedFrame; }
+    /* E key inside = Use action (counter/door), not the shipped
+       E=exit. Registered at boot, capture phase, before any NR98 UI
+       exists, so it wins over the shell key handler while inside;
+       Esc still falls through to the shell -> wrapped exit. */
+    window.addEventListener('keydown', function (ev) {
+      if (machine.state !== 'inside') return;
+      if (ev.key && ev.key.toLowerCase() === 'e') {
+        ev.preventDefault(); ev.stopImmediatePropagation();
+        useAction();
+      }
+    }, true);
+    setInterval(scanPrompt, 250);
+  } catch (err) {
+    ST.error = String((err && err.message) || err);
+  }
+})();
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
