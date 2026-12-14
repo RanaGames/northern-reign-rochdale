@@ -18278,6 +18278,7 @@ if(typeof SEATS!=='undefined'&&SEATS.panamera==null){SEATS.panamera=2;}
   try{if(window.__R76&&__R76.saveSection){var r76d=__R76.saveSection();if(r76d)sec.relationships={version:1,data:r76d};}}catch(e){}
   try{if(window.__MI94&&__MI94.saveSection){var mi94d=__MI94.saveSection();if(mi94d)sec.missions={version:1,data:mi94d};}}catch(e){}
   try{if(window.__NRPoliceKnow&&__NRPoliceKnow.saveSection){var pkd=__NRPoliceKnow.saveSection();if(pkd)sec.police={version:1,data:pkd};}}catch(e){}
+  try{if(window.__NRMissionEngine&&__NRMissionEngine.saveSection){var med=__NRMissionEngine.saveSection();if(med)sec.missionEngine={version:2,data:med};}}catch(e){}
   /* carry over sections this build does not manage (forward compatibility:
      a later stage's section survives this build's re-saves verbatim) */
   try{
@@ -61383,6 +61384,3024 @@ if(typeof module!=='undefined'&&module.exports){
 }
 })();
 /* ================= /WAVE 3 LANE E POLICE KNOWLEDGE (__NRPoliceKnow) ================= */
+/* =====================================================================
+   NORTHERN REIGN TEST-BUILD — WAVE 4 ECONOMY LEDGER + BUSINESS REGISTRY
+   (__NREconTx)  Baseline md5 6fa18b51 (Wave 3 candidate), read-only.
+
+   CONTRACT (CONTRACTS.md section 3): 14-15 decides what is owed, 13
+   settles. econTx(kind, amount, meta) is the single settlement entry.
+   Frozen request shape {id, kind, decidedBy, cash} is validated through
+   window.__NRContracts.validateTxRequest when present (it loads in a
+   later script block, so lookup is lazy, per transaction); a local copy
+   of the frozen TX_KINDS is the fallback when contracts are absent/off.
+
+   DUAL-WRITE, LEGACY IS TRUTH: S.cash stays the only balance. Two modes
+   through one internal settle():
+   - direct  econTx(kind, amount, meta): applies amount to S.cash once,
+     then mirrors a bounded ledger entry. For new callers.
+   - observed (wraps below): the shipped path already moved S.cash
+     (crew cut, boost, token discount and all); the wrap measures the
+     NET delta and mirrors it. It never moves cash again, so there is
+     no double-pay and no double-boost with the Wave 0 economy layer.
+   Flag-off (dale.econTxEnabled.v1 === '0', or __NREconTx.off()):
+   wraps pass through untouched; direct econTx still applies the cash
+   amount (legacy-exact outcome for a caller relying on it) but writes
+   no ledger and no storage. Saves stay valid either way.
+
+   ROUTED (observed mirror, outermost wraps): completeJob (drop-pay),
+   jobDone (job-pay / mission-reward), jobDoneDebt (job-pay /
+   mission-reward), clothes-shop buys + car-lot buys/services/fines
+   (shop-buy / repair / fee / fine) via renderScreens/renderCarFiles
+   button rebinds. Everything else that mutates S.cash directly is
+   inventoried debt, listed in NOTES.md — not silently claimed routed.
+
+   LEDGER: bounded ring (120) persisted in its own key
+   dale.econTxLedger.v1 {v:1, seq, entries:[{id,kind,cash,bal,day,src}]}
+   written synchronously per entry (small); the main save is debounced
+   (800 ms) through __SAVE35.saveNow when that seam exists. Entry id is
+   the idempotency key: a duplicate id inside the ring is refused with
+   no cash movement. Bounds: finite amount, |amount| <= 1000000, direct
+   settlement may not take S.cash below 0 unless meta.allowNegative
+   (seizure/fine style); observed entries record legacy truth as-is.
+
+   BUSINESS REGISTRY: per-kind defaults + named overrides + runtime
+   NR22.places enumeration. Pricing/hours/services appear ONLY where a
+   functional transaction exists in the baseline; everything else is
+   marked functional:false / markerOnly:true. No stock counts are
+   invented: stock is null ('none-modelled') everywhere, because the
+   baseline models no per-business stock. Fuel is OUT (owner default):
+   petrol sites are kiosk-shop/services only, pumps marker-only.
+   Ownable business is CUT: nothing here sells or owns a business.
+   NO balance number is changed anywhere in this module; every price
+   below is copied from the baseline line cited in NOTES.md. Tier-A
+   menus (clothes/lot/Fareed) have no shipped hours, so hours:null =
+   legacy always-open; this registry does not impose new hours.
+
+   SPLICE: raw JS inside the main closure, immediately BEFORE the
+   unique column-0 anchor line:
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   That is after every shipped wrap of completeJob/jobDone/jobDoneDebt/
+   renderScreens/renderCarFiles, so these wraps are outermost and see
+   final net cash. Later layers wrapping the same seams must chain.
+   ===================================================================== */
+try{(function(){
+'use strict';
+var KILL_KEY='dale.econTxEnabled.v1';
+var LEDGER_KEY='dale.econTxLedger.v1';
+var RING_MAX=120, AMOUNT_MAX=1000000, SAVE_DEBOUNCE_MS=800;
+var TX_KINDS=['mission-reward','job-pay','drop-pay','race-stake','race-payout',
+  'shop-buy','shop-sell','supplier-buy','fence-sell','fine','fee','stash',
+  'repair','food','investment','gift','seizure'];
+var ET={version:'w4-1',enabled:true,errors:0,error:null,wraps:{},
+  counts:{direct:0,observed:0,rejected:0,duplicates:0,flagOff:0,persisted:0},
+  seq:0,entries:[],saveTimer:null,loaded:false};
+try{if(typeof localStorage!=='undefined'&&localStorage.getItem(KILL_KEY)==='0')ET.enabled=false;}catch(e){}
+function etErr(e){ET.errors++;ET.error=String(e&&e.message||e);}
+function has(name){try{return eval('typeof '+name)!=='undefined';}catch(e){return false;}}
+function cashNow(){return (typeof S!=='undefined'&&S&&typeof S.cash==='number'&&isFinite(S.cash))?S.cash:null;}
+function dayNow(){return (typeof S!=='undefined'&&S&&typeof S.day==='number')?S.day:0;}
+function cleanStr(v,max){return (typeof v==='string')?v.slice(0,max||48):'';}
+
+/* ---------- bounded persisted ledger (own dale.* key) ---------- */
+function loadLedger(){
+  if(ET.loaded)return;ET.loaded=true;
+  try{
+    if(typeof localStorage==='undefined')return;
+    var raw=localStorage.getItem(LEDGER_KEY);if(!raw)return;
+    var o=JSON.parse(raw);if(!o||o.v!==1||!Array.isArray(o.entries))return;
+    ET.seq=(typeof o.seq==='number'&&isFinite(o.seq)&&o.seq>=0)?Math.floor(o.seq):0;
+    ET.entries=o.entries.filter(function(en){
+      return en&&typeof en.id==='string'&&TX_KINDS.indexOf(en.kind)>=0&&
+        typeof en.cash==='number'&&isFinite(en.cash);
+    }).slice(-RING_MAX);
+  }catch(e){etErr(e);}
+}
+function persist(){
+  try{
+    if(typeof localStorage==='undefined')return false;
+    localStorage.setItem(LEDGER_KEY,JSON.stringify({v:1,seq:ET.seq,entries:ET.entries}));
+    ET.counts.persisted++;return true;
+  }catch(e){etErr(e);return false;}
+}
+function scheduleSave(){
+  try{
+    if(typeof setTimeout!=='function')return;
+    if(ET.saveTimer!==null&&typeof clearTimeout==='function')clearTimeout(ET.saveTimer);
+    ET.saveTimer=setTimeout(function(){
+      ET.saveTimer=null;
+      try{if(window.__SAVE35&&typeof window.__SAVE35.saveNow==='function')window.__SAVE35.saveNow();}catch(e){etErr(e);}
+    },SAVE_DEBOUNCE_MS);
+  }catch(e){etErr(e);}
+}
+function flush(){persist();
+  try{if(ET.saveTimer!==null&&typeof clearTimeout==='function')clearTimeout(ET.saveTimer);}catch(e){}
+  ET.saveTimer=null;
+  try{if(window.__SAVE35&&typeof window.__SAVE35.saveNow==='function')return !!window.__SAVE35.saveNow();}catch(e){etErr(e);}
+  return false;
+}
+
+/* ---------- single settlement entry ---------- */
+function validate(req){
+  try{
+    var c=(typeof window!=='undefined')?window.__NRContracts:null;
+    if(c&&typeof c.validateTxRequest==='function'){
+      var r=c.validateTxRequest(req);
+      if(r&&typeof r.ok==='boolean')return r;
+    }
+  }catch(e){etErr(e);}
+  var errs=[];
+  if(!req||typeof req!=='object')errs.push('tx request must be an object');
+  else{
+    if(typeof req.id!=='string'||!req.id)errs.push('tx.id required (idempotency key)');
+    if(TX_KINDS.indexOf(req.kind)<0)errs.push('tx.kind unknown: '+req.kind);
+    if(typeof req.decidedBy!=='string'||!req.decidedBy)errs.push('tx.decidedBy required');
+    if(typeof req.cash!=='number'||!isFinite(req.cash))errs.push('tx.cash must be a finite number');
+  }
+  return {ok:errs.length===0,errors:errs};
+}
+function settle(kind,amount,meta,observed){
+  meta=(meta&&typeof meta==='object')?meta:{};
+  var bal=cashNow();
+  if(bal===null){ET.counts.rejected++;return {ok:false,errors:['S.cash unavailable']};}
+  if(typeof amount!=='number'||!isFinite(amount)||amount===0||Math.abs(amount)>AMOUNT_MAX){
+    ET.counts.rejected++;return {ok:false,errors:['amount out of bounds: '+amount]};}
+  if(!ET.enabled){
+    ET.counts.flagOff++;
+    if(!observed){S.cash=bal+amount;bal=S.cash;} /* legacy-exact cash, no ledger */
+    return {ok:true,flagOff:true,cash:amount,balance:bal};
+  }
+  loadLedger();
+  var id=cleanStr(meta.id,80)||('tx:'+(ET.seq+1)+':'+kind);
+  var req={id:id,kind:kind,decidedBy:cleanStr(meta.decidedBy,48)||(observed?'legacy-path':'econTx'),cash:amount};
+  var v=validate(req);
+  if(!v.ok){ET.counts.rejected++;return {ok:false,errors:v.errors};}
+  for(var i=0;i<ET.entries.length;i++){
+    if(ET.entries[i].id===id){ET.counts.duplicates++;return {ok:false,duplicate:true,id:id,balance:bal};}
+  }
+  if(!observed){
+    if(bal+amount<0&&!meta.allowNegative){
+      ET.counts.rejected++;return {ok:false,errors:['insufficient cash']}; }
+    S.cash=bal+amount;bal=S.cash;
+  }
+  ET.seq++;
+  var entry={id:id,kind:kind,cash:amount,bal:bal,day:dayNow(),
+    src:cleanStr(meta.src,48)||(observed?'observed':'direct')};
+  var note=cleanStr(meta.note,64);if(note)entry.note=note;
+  ET.entries.push(entry);
+  if(ET.entries.length>RING_MAX)ET.entries.splice(0,ET.entries.length-RING_MAX);
+  if(observed)ET.counts.observed++;else ET.counts.direct++;
+  persist();scheduleSave();
+  return {ok:true,id:id,kind:kind,cash:amount,balance:bal,observed:!!observed};
+}
+function econTx(kind,amount,meta){if(kind&&typeof kind==='object'){meta=kind;amount=(typeof kind.cash==='number'?kind.cash:kind.amount);kind=kind.kind;}
+  try{return settle(kind,amount,meta,false);}
+  catch(e){etErr(e);return {ok:false,errors:[String(e&&e.message||e)]};}
+}
+function recordObserved(kind,amount,meta){
+  try{return settle(kind,amount,meta,true);}
+  catch(e){etErr(e);return {ok:false,errors:[String(e&&e.message||e)]};}
+}
+
+/* ---------- observed-mirror wraps (net delta, never re-apply) ---------- */
+function snap(){
+  if(typeof S==='undefined'||!S)return null;
+  return {cash:(typeof S.cash==='number')?S.cash:0,
+    drops:S.drops||0,side:S.sideDone||0,
+    jobs:(S.jobsToday&&S.jobsToday.length)||0};
+}
+function lastJobLine(before){
+  try{
+    if(S.jobsToday&&S.jobsToday.length>before.jobs)
+      return String(S.jobsToday[S.jobsToday.length-1]||'');
+  }catch(e){}
+  return '';
+}
+function wrapReward(name,kindFor){
+  if(!has(name))return;
+  var orig=eval(name);
+  if(typeof orig!=='function'||orig.__nrEconTxWrapped)return;
+  var wrapped=function(){
+    if(!ET.enabled)return orig.apply(this,arguments);
+    var before=snap();
+    var r=orig.apply(this,arguments);
+    try{
+      if(before&&typeof S!=='undefined'&&S){
+        var delta=(typeof S.cash==='number'?S.cash:0)-before.cash;
+        var kind=kindFor(before,delta,arguments);
+        if(kind&&delta!==0)recordObserved(kind,delta,{src:name,note:lastJobLine(before)});
+      }
+    }catch(e){etErr(e);}
+    return r;
+  };
+  wrapped.__nrEconTxWrapped=true;
+  eval(name+'=wrapped');
+  ET.wraps[name]=true;
+}
+wrapReward('completeJob',function(before){
+  return (S.drops>before.drops)?'drop-pay':null;
+});
+function jobKind(before){
+  var line=lastJobLine(before);
+  if(line.indexOf('Mission:')===0)return 'mission-reward';
+  if(S.sideDone>before.side)return 'job-pay';
+  return null;
+}
+wrapReward('jobDone',jobKind);
+wrapReward('jobDoneDebt',jobKind);
+
+/* shop / lot buttons: handlers are (re)assigned on every render by the
+   shipped code, so wrap the assigned onclick after each render. The
+   handler itself still does the buying; we only mirror its net delta. */
+var BTN_KINDS={'data-buy':'shop-buy','data-car':'shop-buy','data-repair':'repair',
+  'data-tow':'repair','data-ins':'fee','data-dodgy':'fee','data-tax':'fee',
+  'data-mot':'fee','data-plate':'fee','data-release':'fee','data-payfine':'fine'};
+function wrapButtons(rootId){
+  try{
+    if(typeof $!=='function')return;
+    var root=$(rootId);if(!root||!root.querySelectorAll)return;
+    Object.keys(BTN_KINDS).forEach(function(attr){
+      root.querySelectorAll('['+attr+']').forEach(function(btn){
+        var orig=btn.onclick;
+        if(typeof orig!=='function'||orig.__nrEconTxWrapped)return;
+        var kind=BTN_KINDS[attr],item=btn.getAttribute(attr);
+        var wrapped=function(ev){
+          if(!ET.enabled)return orig.call(this,ev);
+          var before=cashNow();
+          var r=orig.call(this,ev);
+          try{
+            var after=cashNow();
+            if(before!==null&&after!==null&&after!==before)
+              recordObserved(kind,after-before,{src:rootId,note:attr+':'+item});
+          }catch(e){etErr(e);}
+          return r;
+        };
+        wrapped.__nrEconTxWrapped=true;
+        btn.onclick=wrapped;
+      });
+    });
+  }catch(e){etErr(e);}
+}
+function wrapRender(name,after){
+  if(!has(name))return;
+  var orig=eval(name);
+  if(typeof orig!=='function'||orig.__nrEconTxWrapped)return;
+  var wrapped=function(){
+    var r=orig.apply(this,arguments);
+    if(ET.enabled){try{after(arguments[0]);}catch(e){etErr(e);}}
+    return r;
+  };
+  wrapped.__nrEconTxWrapped=true;
+  eval(name+'=wrapped');
+  ET.wraps[name]=true;
+}
+wrapRender('renderScreens',function(w){
+  if(w==='shop')wrapButtons('shopList');
+  if(w==='lot')wrapButtons('lotList');
+});
+wrapRender('renderCarFiles',function(){wrapButtons('lotList');});
+
+/* ---------- business registry (honest functional vs marker-only) ---------- */
+/* Venue menus/hours copied from baseline NR126_MENUS / nr15VenueHours. */
+var VENUE_MENUS={
+  market:[['Refreshment',12,8],['Lunch deal',25,18]],
+  shop:[['Refreshment',12,8],['Snack and drink',22,16]],
+  takeaway:[['Refreshment',12,8],['Hot meal',32,26]],
+  pub:[['Soft drink',12,8],['Pub meal',30,24]]};
+var KIND_DEFS={
+  'shop':{hours:[8,21],functional:true,menu:'shop',services:['refreshment','snack']},
+  'market':{hours:[7,22],functional:true,menu:'market',services:['refreshment','lunch-deal']},
+  'takeaway':{hours:[8,23],functional:true,menu:'takeaway',services:['refreshment','hot-meal']},
+  'pub':{hours:[12,24],functional:true,menu:'pub',services:['soft-drink','pub-meal']},
+  'barber':{hours:[9,19],functional:false,markerOnly:true,services:[],
+    note:'enter/talk only in baseline; no haircut transaction exists'},
+  'public':{hours:[9,17],functional:false,markerOnly:true,services:[],
+    note:'non-commercial venue; no transaction exists'},
+  'garage':{hours:null,functional:true,services:[
+    {id:'repair',price:'3 per damage %'},{id:'tow-and-fix',price:320},
+    {id:'insurance-7d',price:120},{id:'dodgy-cover-7d',price:40,repGate:10},
+    {id:'tax-120d',price:60},{id:'mot-120d',price:55},
+    {id:'plates',price:600},{id:'impound-release',price:'stored fee'},
+    {id:'pay-fines',price:'outstanding fines'}],
+    note:'used-car lot menu; legacy always-open (no shipped hours)'},
+  'petrol-services':{hours:[7,22],functional:'kiosk-only',menu:'market',
+    fuel:false,pumps:'marker-only',services:['kiosk-refreshment','kiosk-lunch-deal'],
+    note:'fuel OUT: forecourt pumps sell nothing; kiosk trades as market venue'},
+  'fence':{hours:null,functional:true,buys:{cigs:3,alcohol:8,vapes:4},
+    services:['fence-sell'],note:'legacy always-open walk-up; interior label 08-21 does not gate trade'},
+  'supplier':{hours:null,functional:true,prices:{crack:12,heroin:16,cigs:4,alcohol:9,vapes:5},
+    services:['supplier-buy'],note:'phone STOCK menu; legacy infinite stock, any hour'}};
+var NAMED=[
+  {id:'place:clothes-shop',name:'Clothes Shop',kind:'shop',hours:null,
+   menu:null,services:['clothes-buy'],catalogue:'CLOTHES (baseline table, token -25% wrap)',
+   anchor:{x:118,z:-108},note:'Tier-A menu; legacy always-open, venue shop hours do not apply'},
+  {id:'place:used-car-lot',name:'Used Car Lot',kind:'garage',
+   catalogue:'CARS (baseline table)',anchor:{x:-2455,z:5280}},
+  {id:'place:fareeds',name:"Fareed's",kind:'fence',anchor:{x:742,z:1611}},
+  {id:'place:phone-supplier',name:'Phone supplier (STOCK)',kind:'supplier'},
+  {id:'place:asda-petrol',name:'Asda petrol station',kind:'petrol-services',placeKey:'asda'},
+  {id:'place:tesco-petrol',name:'Tesco petrol station',kind:'petrol-services',placeKey:'v2_tesco'},
+  {id:'place:zeeshans',name:"Zeeshan's",kind:'takeaway',placeKey:'v2_zeeshans',
+   menuOverride:[['Fish & chips',12,8],['Large fish & chips',32,26]]},
+  {id:'place:chunky-chicken',name:'Chunky Chicken',kind:'takeaway',placeKey:'chunky'},
+  {id:'place:ambala',name:'Ambala',kind:'takeaway',placeKey:'nr24_ambala'},
+  {id:'place:white-lion',name:'White Lion Hotel',kind:'pub',placeKey:'nr24_white'},
+  {id:'place:hajis',name:"Haji's Superstore",kind:'market',placeKey:'haji'},
+  {id:'place:h-barbers',name:"H's Barbers",kind:'barber',placeKey:'barber'}];
+function slug(s){return String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');}
+function buildEntry(base){
+  var def=KIND_DEFS[base.kind]||KIND_DEFS.shop;
+  var e={id:base.id,name:base.name,kind:base.kind,
+    functional:(base.functional!==undefined)?base.functional:def.functional,
+    markerOnly:!!(base.markerOnly||def.markerOnly),
+    hours:(base.hours!==undefined)?base.hours:(def.hours?def.hours.slice():null),
+    services:(base.services||def.services||[]).slice(),
+    stock:null,stockModel:'none-modelled'};
+  var menuKey=(base.menu!==undefined)?base.menu:def.menu;
+  if(base.menuOverride)e.menu=base.menuOverride.map(function(m){return m.slice();});
+  else if(menuKey&&VENUE_MENUS[menuKey]&&e.functional)
+    e.menu=VENUE_MENUS[menuKey].map(function(m){return m.slice();});
+  if(def.buys)e.buys=Object.assign({},def.buys);
+  if(def.prices)e.prices=Object.assign({},def.prices);
+  if(def.fuel!==undefined){e.fuel=def.fuel;e.pumps=def.pumps;}
+  if(base.catalogue)e.catalogue=base.catalogue;
+  if(base.anchor)e.anchor={x:base.anchor.x,z:base.anchor.z};
+  if(base.placeKey)e.placeKey=base.placeKey;
+  var note=base.note||def.note;if(note)e.note=note;
+  if(e.hours===null)e.alwaysOpen=true;
+  return e;
+}
+function businesses(){
+  var out=NAMED.map(buildEntry);
+  var seen={};
+  out.forEach(function(e){if(e.placeKey)seen[e.placeKey]=true;seen[slug(e.name)]=true;});
+  try{
+    if(typeof NR22!=='undefined'&&NR22&&NR22.places){
+      Object.keys(NR22.places).forEach(function(key){
+        if(seen[key])return;
+        var p=NR22.places[key];if(!p||!p.name||seen[slug(p.name)])return;
+        var raw=(p.fascia&&p.fascia.kind)||'shop';
+        var kind=(raw==='food')?'takeaway':raw;
+        if(!KIND_DEFS[kind])kind='shop';
+        var e=buildEntry({id:'place:'+slug(p.name),name:p.name,kind:kind,placeKey:key});
+        if(typeof p.x==='number'&&typeof p.z==='number')e.anchor={x:p.x,z:p.z};
+        out.push(e);seen[key]=true;seen[slug(p.name)]=true;
+      });
+    }
+  }catch(err){etErr(err);}
+  return out;
+}
+function business(id){
+  var list=businesses();
+  for(var i=0;i<list.length;i++)if(list[i].id===id||list[i].placeKey===id)return list[i];
+  return null;
+}
+function currentHour(){
+  try{if(has('nr15WorldHour')&&typeof S!=='undefined'&&S)return nr15WorldHour(S.clock);}catch(e){}
+  return 12;
+}
+function isOpen(entryOrId,hour){
+  var e=(entryOrId&&typeof entryOrId==='object')?entryOrId:null;
+  if(!e&&typeof entryOrId==='string'){
+    e=business(entryOrId)||(KIND_DEFS[entryOrId]?buildEntry({id:'kind:'+entryOrId,name:entryOrId,kind:entryOrId}):null);
+  }
+  if(!e)return false;
+  if(!e.hours)return true; /* legacy always-open Tier-A / phone */
+  var h=(typeof hour==='number'&&isFinite(hour))?hour:currentHour();
+  var open=e.hours[0],close=e.hours[1];
+  if(close<=open)return h>=open||h<close; /* overnight shape, unused in baseline */
+  return h>=open&&h<close;
+}
+function hoursLabel(entryOrId){
+  var e=(entryOrId&&typeof entryOrId==='object')?entryOrId:null;
+  if(!e&&typeof entryOrId==='string')e=business(entryOrId)||(KIND_DEFS[entryOrId]?buildEntry({id:'kind:'+entryOrId,name:entryOrId,kind:entryOrId}):null);
+  if(!e)return '';
+  if(!e.hours)return 'Open (legacy, no hours)';
+  function hh(n){return (n<10?'0':'')+n+':00';}
+  return hh(e.hours[0])+'-'+hh(e.hours[1]%24===0&&e.hours[1]!==0?24:e.hours[1]);
+}
+
+loadLedger();
+var api={version:ET.version,killKey:KILL_KEY,ledgerKey:LEDGER_KEY,kinds:TX_KINDS.slice(),
+  econTx:econTx,tx:econTx,record:recordObserved,flush:flush,
+  ledger:function(){loadLedger();return ET.entries.map(function(en){return Object.assign({},en);});},
+  businesses:businesses,business:business,isOpen:isOpen,hoursLabel:hoursLabel,
+  kindDefs:function(){return JSON.parse(JSON.stringify(KIND_DEFS));},
+  off:function(){ET.enabled=false;},
+  state:function(){
+    var list=businesses();
+    return {version:ET.version,enabled:ET.enabled,errors:ET.errors,error:ET.error,
+      wraps:Object.assign({},ET.wraps),counts:Object.assign({},ET.counts),
+      ledgerSize:ET.entries.length,ringMax:RING_MAX,seq:ET.seq,
+      balance:cashNow(),businesses:list.length,
+      functional:list.filter(function(e){return !!e.functional;}).length,
+      markerOnly:list.filter(function(e){return e.markerOnly;}).length};
+  }};
+if(typeof window!=='undefined'){window.__NREconTx=api;window.econTx=econTx;}
+})();
+}catch(e){try{window.__NREconTx={version:'w4-1',state:function(){return{enabled:false,error:String(e&&e.message||e)};}};}catch(x){}}
+/* Wave 4 Lane A: unified mission engine (__NRMissionEngine).
+   Migrated drivers: courier + fraud (legacy sideJob verbs, wrapped).
+   Line phone: interface/deferred only, never wrapped (migrates last).
+   Splice: raw JS inside main closure before gameReady anchor, AFTER
+   __NRJobsTrust + __NREconW0 so offer sync sees the final sideOffer.
+   Kill switch: dale.missionEngineEnabled.v1, default ON, '0' inert.
+   No DOM, no modal, parley untouched. One figure-var name: none used. */
+(function () {
+'use strict';
+var root = typeof window !== 'undefined' ? window :
+  (typeof globalThis !== 'undefined' ? globalThis : this);
+if (root.__NRMissionEngine) return;
+var KILL = 'dale.missionEngineEnabled.v1';
+var HIST_MAX = 40, RECENT_MAX = 40, GEN_COOLDOWN_S = 45;
+var E = { enabled: true, errors: 0, error: null, wraps: {}, seq: 0,
+  offered: null, active: null, loaded: false, settled: {},
+  data: null };
+function err(e) { E.errors++; E.error = String(e && e.message || e); }
+function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function num(v, d) { return (typeof v === 'number' && isFinite(v)) ? v : d; }
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function clone(v) { try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; } }
+function store() {
+  try { if (typeof localStorage !== 'undefined') return localStorage; } catch (e) {}
+  return root.localStorage || null;
+}
+function on() {
+  if (!E.enabled) return false;
+  try { var s = store(); if (s && s.getItem(KILL) === '0') return false; } catch (e) {}
+  return true;
+}
+function setEnabled(v) {
+  E.enabled = !!v;
+  try { var s = store(); if (s) s.setItem(KILL, v ? '1' : '0'); } catch (e) {}
+  return on();
+}
+function hS() { try { return (typeof S !== 'undefined' && S) ? S : null; } catch (e) { return null; } }
+function hSideJob() { try { return (typeof sideJob !== 'undefined') ? sideJob : null; } catch (e) { return null; } }
+function hSideOffer() { try { return (typeof sideOffer !== 'undefined') ? sideOffer : null; } catch (e) { return null; } }
+function day() { var s = hS(); return s ? Math.floor(num(s.day, 0)) : 0; }
+function saveNow() { try { if (root.__SAVE35 && root.__SAVE35.saveNow) root.__SAVE35.saveNow(); } catch (e) {} }
+
+/* ---- type registry: mission types as data ---- */
+var TYPES = {
+  courier: { id: 'courier', title: 'No-Questions Courier', source: 'side',
+    migrated: true, driver: 'legacy-sidejob', concurrency: 'primary',
+    baseCash: 110, formula: '110 + 1 per second left (max +120)',
+    stages: [
+      { id: 'pickup', checkpoint: true, objectives: [{ kind: 'collect', label: 'Pick up the package' }] },
+      { id: 'drop', checkpoint: true, objectives: [{ kind: 'deliver', label: 'Drop the package' }] }],
+    abandonCost: { cash: 0, rep: 0, note: 'No pay, side-job slot not used' },
+    failCost: { cash: 0, rep: 0, note: 'No pay' }, protectRadius: 90 },
+  fraud: { id: 'fraud', title: 'Fraud Circuit', source: 'side',
+    migrated: true, driver: 'legacy-sidejob', concurrency: 'primary',
+    baseCash: 230, formula: '230 clean, 150 if any shop burns; +25 pending Heat',
+    stages: [
+      { id: 'shop1', checkpoint: true, objectives: [{ kind: 'interact', label: 'Work shop 1 of 3' }] },
+      { id: 'shop2', checkpoint: true, objectives: [{ kind: 'interact', label: 'Work shop 2 of 3' }] },
+      { id: 'shop3', checkpoint: true, objectives: [{ kind: 'interact', label: 'Work shop 3 of 3' }] }],
+    abandonCost: { cash: 0, rep: 0, note: 'No pay, side-job slot not used' },
+    failCost: { cash: 0, rep: 0, note: 'No pay' }, protectRadius: 90 },
+  line_drop: { id: 'line_drop', title: 'The Line drop', source: 'line',
+    migrated: false, driver: 'deferred-line-phone', concurrency: 'primary',
+    baseCash: 0, formula: 'Shipped makeCall maths, untouched',
+    stages: [{ id: 'deliver', checkpoint: false,
+      objectives: [{ kind: 'deliver', label: 'Active delivery' }] }],
+    abandonCost: { cash: 0, rep: 1, note: 'JobsTrust owns this today' },
+    failCost: { cash: 0, rep: 2, note: 'Shipped failJob' }, protectRadius: 90 },
+  debt: { id: 'debt', title: 'Debt Collection', source: 'side', migrated: false,
+    driver: 'legacy-unmigrated', concurrency: 'primary', baseCash: 90,
+    formula: '90', stages: [{ id: 'talk', checkpoint: false,
+      objectives: [{ kind: 'talk', label: 'Talk to him (prompt only)' }] }],
+    abandonCost: { cash: 0, rep: 0 }, failCost: { cash: 0, rep: 0 }, protectRadius: 90 },
+  swipe: { id: 'swipe', title: 'Store Swiping', source: 'side', migrated: false,
+    driver: 'legacy-unmigrated', concurrency: 'primary', baseCash: 0,
+    formula: '0 cash, loot is stock',
+    stages: [{ id: 'grab', checkpoint: false, objectives: [{ kind: 'collect', label: 'Grab stock' }] }],
+    abandonCost: { cash: 0, rep: 0 }, failCost: { cash: 0, rep: 0 }, protectRadius: 90 },
+  chop: { id: 'chop', title: 'Chop Shop Drop', source: 'side', migrated: false,
+    driver: 'legacy-unmigrated', concurrency: 'primary', baseCash: 280,
+    formula: '280 - 4 per % damage, floor 60',
+    stages: [
+      { id: 'pickup', checkpoint: true, objectives: [{ kind: 'collect', label: 'Take the hot car' }] },
+      { id: 'drop', checkpoint: true, objectives: [{ kind: 'deliver', label: 'Deliver to lock-up' }] }],
+    abandonCost: { cash: 0, rep: 0 }, failCost: { cash: 0, rep: 0 }, protectRadius: 90 },
+  chain: { id: 'chain', title: 'Authored chain (Kuzzo pilot)', source: 'chain',
+    migrated: false, driver: '__MI94', concurrency: 'primary', baseCash: 0,
+    formula: 'Per-def pay in MI_DEFS',
+    stages: [{ id: 'mission', checkpoint: true, objectives: [{ kind: 'goto', label: 'Mission' }] }],
+    abandonCost: { cash: 0, rep: 0, note: 'No abandon API in __MI94 yet' },
+    failCost: { cash: 0, rep: 0, note: 'Re-offered, no loss' }, protectRadius: 110 }
+};
+function registerType(def) {
+  if (!isObj(def) || typeof def.id !== 'string' || !def.id) return { ok: false, why: 'bad-def' };
+  if (/panda/i.test(def.id)) return { ok: false, why: 'denied' };
+  if (TYPES[def.id]) return { ok: false, why: 'exists' };
+  TYPES[def.id] = { id: def.id, title: String(def.title || def.id),
+    source: String(def.source || 'generated'), migrated: !!def.migrated,
+    driver: String(def.driver || 'native'),
+    concurrency: def.concurrency === 'passive' ? 'passive' : 'primary',
+    baseCash: Math.max(0, Math.floor(num(def.baseCash, 0))),
+    formula: String(def.formula || ''),
+    stages: Array.isArray(def.stages) && def.stages.length ? clone(def.stages) :
+      [{ id: 'main', checkpoint: true, objectives: [{ kind: 'goto', label: String(def.title || def.id) }] }],
+    abandonCost: isObj(def.abandonCost) ? clone(def.abandonCost) : { cash: 0, rep: 0 },
+    failCost: isObj(def.failCost) ? clone(def.failCost) : { cash: 0, rep: 0 },
+    protectRadius: clamp(num(def.protectRadius, 90), 10, 400) };
+  return { ok: true, id: def.id };
+}
+
+/* ---- persisted state: S.ui.missionEngine mirror + saveSection() ---- */
+function freshData() {
+  return { v: 2, seq: 0, genCtr: 0, lastGenKey: '', lastGenAt: -1e9,
+    recent: [], history: [], checkpoint: null,
+    counts: { offered: 0, accepted: 0, completed: 0, failed: 0,
+      abandoned: 0, passed: 0, expired: 0, generated: 0 } };
+}
+function sanitize(raw) {
+  var out = freshData();
+  if (!isObj(raw) || raw.v !== 2) return out;
+  out.seq = Math.max(0, Math.floor(num(raw.seq, 0)));
+  out.genCtr = Math.max(0, Math.floor(num(raw.genCtr, 0)));
+  if (typeof raw.lastGenKey === 'string') out.lastGenKey = raw.lastGenKey.slice(0, 80);
+  out.lastGenAt = num(raw.lastGenAt, -1e9);
+  if (Array.isArray(raw.recent)) raw.recent.slice(-RECENT_MAX).forEach(function (r) {
+    if (isObj(r) && TYPES[r.type]) out.recent.push({ type: r.type,
+      areaId: typeof r.areaId === 'string' ? r.areaId.slice(0, 32) : '',
+      day: Math.floor(num(r.day, 0)) });
+  });
+  if (Array.isArray(raw.history)) raw.history.slice(-HIST_MAX).forEach(function (r) {
+    if (isObj(r) && TYPES[r.type] && typeof r.outcome === 'string')
+      out.history.push({ id: String(r.id || '').slice(0, 48), type: r.type,
+        outcome: r.outcome.slice(0, 16), day: Math.floor(num(r.day, 0)),
+        cash: Math.floor(num(r.cash, 0)) });
+  });
+  if (isObj(raw.checkpoint) && TYPES[raw.checkpoint.type])
+    out.checkpoint = { type: raw.checkpoint.type,
+      stageIdx: clamp(Math.floor(num(raw.checkpoint.stageIdx, 0)), 0, 9),
+      day: Math.floor(num(raw.checkpoint.day, 0)) };
+  if (isObj(raw.counts)) Object.keys(out.counts).forEach(function (k) {
+    out.counts[k] = Math.max(0, Math.floor(num(raw.counts[k], 0)));
+  });
+  return out;
+}
+function ensureLoaded() {
+  if (E.loaded) return E.data;
+  E.loaded = true; E.data = freshData();
+  try {
+    var s = hS();
+    if (s && isObj(s.ui) && isObj(s.ui.missionEngine)) {
+      E.data = sanitize(s.ui.missionEngine);
+    } else {
+      var st = store(), raw = st ? st.getItem('dale.save.v1') : null;
+      if (raw) {
+        var p = JSON.parse(raw);
+        var sec = p && p.state && p.state.sections ? p.state.sections.missionEngine : null;
+        if (sec && isObj(sec.data)) E.data = sanitize(sec.data);
+        else if (p && p.state && isObj(p.state.ui) && isObj(p.state.ui.missionEngine))
+          E.data = sanitize(p.state.ui.missionEngine);
+      }
+    }
+  } catch (e) { err(e); E.data = freshData(); }
+  E.seq = E.data.seq;
+  return E.data;
+}
+function persist(flush) {
+  if (!on()) return;
+  var d = ensureLoaded(); d.seq = E.seq;
+  try {
+    var s = hS();
+    if (s) { s.ui = isObj(s.ui) ? s.ui : {}; s.ui.missionEngine = clone(d); }
+  } catch (e) { err(e); }
+  if (flush) saveNow();
+}
+function saveSection() {
+  if (!on()) return null; /* flag-off: stored section carried verbatim */
+  return clone(ensureLoaded());
+}
+
+/* ---- instances + lifecycle ---- */
+function nextId(type) { E.seq++; return 'me:' + type + ':' + day() + ':' + E.seq; }
+function bundleFor(type, sj) {
+  var cash = 0, pendingHeat = 0;
+  if (type === 'courier') cash = 110 + Math.max(0, Math.round(num(sj && sj.timeLeft, 0)));
+  else if (type === 'fraud') { cash = (sj && num(sj.burned, 0) > 0) ? 150 : 230; pendingHeat = 25; }
+  else cash = TYPES[type] ? TYPES[type].baseCash : 0;
+  return { cash: cash, rep: 0, standing: [], tension: [], heat: 0,
+    pendingHeat: pendingHeat, stock: {}, tokens: [], unlock: null,
+    perk: null, loyalty: 0 };
+}
+function makeInst(type, legacy, params) {
+  var def = TYPES[type];
+  return { id: nextId(type), type: type, title: def.title, state: 'offered',
+    stageIdx: 0, checkpointStage: 0, legacy: !!legacy,
+    offeredDay: day(), startedDay: 0, areaId: (params && params.areaId) || '',
+    objective: (params && params.objective) || null,
+    reward: bundleFor(type, params && params.sj),
+    abandonCost: clone(def.abandonCost), failCost: clone(def.failCost),
+    settledBy: null, outcome: null };
+}
+function record(inst, outcome, cash) {
+  var d = ensureLoaded();
+  d.history.push({ id: inst.id, type: inst.type, outcome: outcome,
+    day: day(), cash: Math.floor(num(cash, 0)) });
+  if (d.history.length > HIST_MAX) d.history = d.history.slice(-HIST_MAX);
+  if (d.counts[outcome] !== undefined) d.counts[outcome]++;
+  if (outcome !== 'accepted') d.checkpoint = null;
+}
+function finish(inst, outcome, cash) {
+  inst.state = outcome; inst.outcome = outcome;
+  if (E.active === inst) E.active = null;
+  if (E.offered === inst) E.offered = null;
+  record(inst, outcome, cash); persist(true);
+  return { ok: true, id: inst.id, type: inst.type, outcome: outcome, cash: cash || 0 };
+}
+function objectiveOf(inst) {
+  if (!inst) return null;
+  var sj = inst.legacy ? hSideJob() : null, pt = null, detail = '';
+  if (sj && sj.type === inst.type && !sj.__mi) {
+    if (inst.type === 'courier') {
+      pt = sj.phase === 'drop' ? sj.b : sj.a;
+      detail = sj.phase === 'drop' ? 'Drop the package' : 'Pick up the package';
+    } else if (inst.type === 'fraud' && Array.isArray(sj.stops)) {
+      pt = sj.stops[clamp(Math.floor(num(sj.idx, 0)), 0, sj.stops.length - 1)];
+      detail = 'Shop ' + (clamp(Math.floor(num(sj.idx, 0)), 0, 2) + 1) + ' of 3' +
+        (pt && pt.name ? ': ' + pt.name : '');
+    }
+  }
+  if (!pt && isObj(inst.objective)) { pt = inst.objective; detail = inst.objective.detail || ''; }
+  if (!pt || !isFinite(num(pt.x, NaN)) || !isFinite(num(pt.z, NaN))) return null;
+  var out = { x: pt.x, z: pt.z, label: 'Active job', kind: 'side-job',
+    detail: detail, missionId: inst.id, type: inst.type, stageIdx: inst.stageIdx };
+  var areaId = pt.area || inst.areaId;
+  if (typeof areaId === 'string' && areaId) out.anchorId = areaId;
+  return out;
+}
+function reconcile() {
+  if (!on()) return;
+  try {
+    var sj = hSideJob(), so = hSideOffer(), s = hS();
+    if (E.offered && E.offered.legacy &&
+        (!so || so.type !== E.offered.type)) {
+      var off = E.offered; E.offered = null;
+      off.state = 'passed'; off.outcome = 'passed'; record(off, 'passed', 0); persist(false);
+    }
+    if (E.active && E.active.legacy && (!sj || sj.__mi || sj.type !== E.active.type)) {
+      var act = E.active, outcome = 'expired', last = '';
+      if (s && Array.isArray(s.jobsToday) && s.jobsToday.length)
+        last = String(s.jobsToday[s.jobsToday.length - 1]);
+      if (/\(abandoned\)/.test(last)) outcome = 'abandoned';
+      else if (/\(failed\)/.test(last)) outcome = 'failed';
+      else if (act.startedDay && day() > act.startedDay) outcome = 'expired';
+      else if (sj && sj.type !== act.type) outcome = 'expired';
+      else return; /* sideJob briefly null mid-transition: wait */
+      finish(act, outcome, 0);
+    }
+  } catch (e) { err(e); }
+}
+function syncStage() {
+  var inst = E.active, sj = hSideJob();
+  if (!inst || !inst.legacy || !sj || sj.__mi || sj.type !== inst.type) return;
+  var stage = inst.stageIdx;
+  if (inst.type === 'courier') stage = sj.phase === 'drop' ? 1 : 0;
+  else if (inst.type === 'fraud') stage = clamp(Math.floor(num(sj.idx, 0)), 0, 2);
+  if (stage !== inst.stageIdx) {
+    inst.stageIdx = stage; inst.checkpointStage = stage;
+    ensureLoaded().checkpoint = { type: inst.type, stageIdx: stage, day: day() };
+    persist(true);
+  }
+  inst.reward = bundleFor(inst.type, sj);
+}
+
+/* ---- settlement: engine decides, econ lane settles ---- */
+function econFn() {
+  if (typeof root.econTx === 'function') return root.econTx;
+  if (root.__NREconomy && typeof root.__NREconomy.econTx === 'function')
+    return root.__NREconomy.econTx;
+  return null;
+}
+function settleBundle(inst, bundle, legacyFn) {
+  var id = inst.id + ':settle';
+  if (E.settled[id]) return { ok: true, mode: 'already-settled', cash: bundle.cash };
+  var fn = econFn();
+  if (fn) {
+    try {
+      var r = fn({ id: id, kind: 'job-pay', decidedBy: 'missions',
+        cash: bundle.cash, rep: bundle.rep || 0, heat: bundle.heat || 0,
+        pendingHeat: bundle.pendingHeat || 0,
+        meta: { missionId: inst.id, type: inst.type, bundle: clone(bundle) } });
+      if (r === true || (isObj(r) && r.ok)) {
+        E.settled[id] = 1; inst.settledBy = 'econTx';
+        return { ok: true, mode: 'econTx', cash: bundle.cash };
+      }
+    } catch (e) { err(e); /* contract: throw = not settled, fall back */ }
+  }
+  if (typeof legacyFn === 'function') {
+    legacyFn(bundle.cash);
+    E.settled[id] = 1; inst.settledBy = 'legacy';
+    return { ok: true, mode: 'legacy', cash: bundle.cash };
+  }
+  return { ok: false, why: 'no-settlement-path' };
+}
+
+/* ---- public lifecycle (native/generated + legacy guards) ---- */
+function offerType(type, params) {
+  if (!on()) return { ok: false, why: 'off' };
+  if (!TYPES[type]) return { ok: false, why: 'unknown-type' };
+  reconcile();
+  if (TYPES[type].concurrency === 'primary' && E.active)
+    return { ok: false, why: 'primary-active' };
+  if (E.offered) return { ok: false, why: 'offer-pending' };
+  E.offered = makeInst(type, false, params || {});
+  ensureLoaded().counts.offered++; persist(false);
+  return { ok: true, instance: clone(E.offered) };
+}
+function accept(id) {
+  if (!on()) return { ok: false, why: 'off' };
+  reconcile();
+  if (!E.offered || (id && E.offered.id !== id)) return { ok: false, why: 'no-offer' };
+  if (E.offered.legacy) return { ok: false, why: 'legacy-accept-via-phone' };
+  if (E.active) return { ok: false, why: 'primary-active' };
+  E.active = E.offered; E.offered = null;
+  E.active.state = 'active'; E.active.startedDay = day();
+  ensureLoaded().counts.accepted++;
+  ensureLoaded().checkpoint = { type: E.active.type, stageIdx: 0, day: day() };
+  persist(false);
+  return { ok: true, instance: clone(E.active) };
+}
+function checkpoint(id, stageIdx, objective) {
+  if (!on() || !E.active || (id && E.active.id !== id)) return { ok: false, why: 'no-active' };
+  E.active.stageIdx = clamp(Math.floor(num(stageIdx, E.active.stageIdx)), 0, 9);
+  E.active.checkpointStage = E.active.stageIdx;
+  if (isObj(objective)) E.active.objective = clone(objective);
+  ensureLoaded().checkpoint = { type: E.active.type,
+    stageIdx: E.active.stageIdx, day: day() };
+  persist(true);
+  return { ok: true, stageIdx: E.active.stageIdx };
+}
+function complete(id, opts) {
+  if (!on()) return { ok: false, why: 'off' };
+  reconcile();
+  var inst = E.active;
+  if (!inst || (id && inst.id !== id)) return { ok: false, why: 'no-active' };
+  if (inst.legacy) return { ok: false, why: 'legacy-gate-settles' };
+  var bundle = (opts && isObj(opts.bundle)) ? opts.bundle : inst.reward;
+  var r = settleBundle(inst, bundle, opts && opts.legacyFn);
+  if (!r.ok) return r;
+  var out = finish(inst, 'completed', bundle.cash);
+  out.mode = r.mode; return out;
+}
+function fail(id, why) {
+  if (!on()) return { ok: false, why: 'off' };
+  reconcile();
+  var inst = E.active;
+  if (!inst || (id && inst.id !== id)) return { ok: false, why: 'no-active' };
+  if (inst.legacy) return { ok: false, why: 'legacy-gate-settles' };
+  return finish(inst, 'failed', 0);
+}
+function abandon(id) {
+  if (!on()) return { ok: false, why: 'off' };
+  reconcile();
+  var inst = E.active;
+  if (!inst || (id && inst.id !== id)) return { ok: false, why: 'no-active' };
+  if (inst.legacy) {
+    var jt = root.__NRJobsTrust;
+    if (jt && typeof jt.abandonActive === 'function') {
+      var r = jt.abandonActive();
+      if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'jobs-trust-refused' };
+      return finish(inst, 'abandoned', 0);
+    }
+    var sj = hSideJob();
+    if (!sj || sj.__mi || sj.type !== inst.type) return { ok: false, why: 'not-legacy-active' };
+    try { sideJob = null; } catch (e) { err(e); return { ok: false, why: 'clear-failed' }; }
+    try { if (typeof clearPin === 'function') clearPin(); } catch (e) {}
+    try { if (typeof hideProg === 'function') hideProg(); } catch (e) {}
+    var s = hS();
+    if (s && Array.isArray(s.jobsToday))
+      s.jobsToday.push(TYPES[inst.type].title + ' (abandoned)');
+    try { nextJobT = 18; } catch (e) {}
+    return finish(inst, 'abandoned', 0);
+  }
+  return finish(inst, 'abandoned', 0);
+}
+function pass(id) {
+  if (!on()) return { ok: false, why: 'off' };
+  reconcile();
+  var inst = E.offered;
+  if (!inst || (id && inst.id !== id)) return { ok: false, why: 'no-offer' };
+  if (inst.legacy) {
+    var jt = root.__NRJobsTrust;
+    if (jt && typeof jt.passOffer === 'function') {
+      var r = jt.passOffer();
+      if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'jobs-trust-refused' };
+    } else {
+      try { sideOffer = null; nextJobT = 18; } catch (e) { err(e); }
+    }
+  }
+  return finish(inst, 'passed', 0);
+}
+
+/* ---- contextual generation basics (advisory, deterministic) ---- */
+function hashSeed(v) {
+  var s = String(v), h = 2166136261;
+  for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function rng(seed) {
+  var a = hashSeed(seed);
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function generate(ctx, opts) {
+  if (!on()) return null;
+  ctx = isObj(ctx) ? ctx : {}; opts = isObj(opts) ? opts : {};
+  reconcile();
+  var d = ensureLoaded(), s = hS();
+  var sideDone = num(ctx.sideDone, s ? num(s.sideDone, 0) : 0);
+  if (E.active || sideDone >= 3) return null;
+  var heat = clamp(num(ctx.heat, s ? num(s.heat, 0) : 0), 0, 100);
+  var rep = Math.max(0, num(ctx.rep, s ? num(s.rep, 0) : 0));
+  var tension = clamp(num(ctx.tension, 0), 0, 100);
+  var hour = (typeof ctx.hour === 'number') ? clamp(ctx.hour, 0, 23) : null;
+  var areaId = typeof ctx.areaId === 'string' ? ctx.areaId : '';
+  var recent = d.recent.slice(-5);
+  var lastType = recent.length ? recent[recent.length - 1].type : null;
+  var seed = (ctx.seed !== undefined ? ctx.seed :
+    ('d' + (ctx.day !== undefined ? ctx.day : day()) + ':' + d.genCtr + ':' + areaId));
+  var rand = rng(seed), cands = [];
+  ['courier', 'fraud'].forEach(function (type) {
+    var score = 50, reasons = ['base'];
+    if (type === 'fraud' && heat >= 75) return; /* stealth ineligible when hot */
+    if (type === 'courier') {
+      if (heat >= 50) { score += 18; reasons.push('heat-high:quick-job'); }
+      if (tension >= 55) { score += 10; reasons.push('tension-high:in-and-out'); }
+      if (rep < 15) { score += 8; reasons.push('rep-low:low-risk'); }
+      if (hour !== null && (hour >= 22 || hour < 5)) { score += 12; reasons.push('night'); }
+    } else {
+      if (heat < 30) { score += 14; reasons.push('heat-low:stealth-ok'); }
+      if (rep >= 25) { score += 10; reasons.push('rep:trusted'); }
+      if (hour !== null && hour >= 9 && hour <= 17) { score += 8; reasons.push('shops-open'); }
+      if (tension >= 55) { score -= 12; reasons.push('tension-high:avoid'); }
+    }
+    var repeats = recent.filter(function (r) { return r.type === type; }).length;
+    score -= repeats * 15;
+    if (repeats) reasons.push('anti-repetition:-' + (repeats * 15));
+    if (type === lastType) { score -= 40; reasons.push('anti-repetition:last-type'); }
+    if (areaId && recent.length && recent[recent.length - 1].areaId === areaId &&
+        lastType === type) { score -= 20; reasons.push('anti-repetition:same-area'); }
+    score += Math.floor(rand() * 10);
+    cands.push({ type: type, score: score, reasons: reasons });
+  });
+  if (!cands.length) return null;
+  cands.sort(function (a, b) { return b.score - a.score; });
+  var pick = cands[0];
+  var out = { type: pick.type, title: TYPES[pick.type].title, score: pick.score,
+    reasons: pick.reasons, areaId: areaId, seed: String(seed),
+    reward: bundleFor(pick.type, null), abandonCost: clone(TYPES[pick.type].abandonCost),
+    failCost: clone(TYPES[pick.type].failCost), committed: false };
+  if (opts.commit) {
+    var now = num(ctx.now, NaN), key = areaId + ':' + String(seed);
+    if (key === d.lastGenKey) return null; /* same seed: no spam */
+    if (isFinite(now) && now - d.lastGenAt < GEN_COOLDOWN_S) return null;
+    d.lastGenKey = key; if (isFinite(now)) d.lastGenAt = now;
+    d.genCtr++; d.counts.generated++;
+    d.recent.push({ type: pick.type, areaId: areaId, day: day() });
+    if (d.recent.length > RECENT_MAX) d.recent = d.recent.slice(-RECENT_MAX);
+    out.committed = true; persist(false);
+  }
+  return out;
+}
+
+/* ---- Line interface: read-only snapshot, deferred ---- */
+function lineInterface() {
+  var snap = { migrated: false, deferred: true,
+    reason: 'Line phone migrates last: makeCall/completeJob wrap stack + ' +
+      'single nextCallBoost consumer in economy layer; engine never wraps it',
+    boostConsumer: 'economy', ringing: false, active: false, boostPending: false };
+  try { snap.ringing = (typeof ringing !== 'undefined' && !!ringing); } catch (e) {}
+  try { snap.active = (typeof job !== 'undefined' && !!job); } catch (e) {}
+  try { var s = hS(); snap.boostPending = !!(s && num(s.nextCallBoost, 0) > 1); } catch (e) {}
+  return snap;
+}
+function protectedState() {
+  reconcile();
+  var inst = E.active;
+  if (!inst) return { active: false, type: null, missionId: null, anchor: null, radius: 0 };
+  var obj = objectiveOf(inst);
+  return { active: true, type: inst.type, missionId: inst.id,
+    anchor: obj ? { x: obj.x, z: obj.z } : null,
+    radius: TYPES[inst.type].protectRadius,
+    label: obj ? obj.label : 'Active job',
+    note: 'Events must not spawn blockers/escalation inside radius or steal pin' };
+}
+function protectCheck(x, z, pad) {
+  var p = protectedState();
+  if (!p.active || !p.anchor || !isFinite(num(x, NaN)) || !isFinite(num(z, NaN))) return false;
+  return Math.hypot(x - p.anchor.x, z - p.anchor.z) <= p.radius + Math.max(0, num(pad, 0));
+}
+function pubInst(inst) { return inst ? clone(inst) : null; }
+function state() {
+  var d = ensureLoaded(); reconcile();
+  return { version: 'wave4-1', enabled: on(), killKey: KILL,
+    migrated: ['courier', 'fraud'],
+    deferred: Object.keys(TYPES).filter(function (k) { return !TYPES[k].migrated; }),
+    offered: pubInst(E.offered), active: pubInst(E.active),
+    protected: protectedState(),
+    objective: E.active ? objectiveOf(E.active) : null,
+    checkpoint: clone(d.checkpoint), counts: clone(d.counts),
+    recent: clone(d.recent), history: clone(d.history),
+    line: lineInterface(),
+    settlement: { econTxPresent: !!econFn(),
+      mode: econFn() ? 'native:econTx, legacy:legacy-gate' : 'legacy-gate',
+      directEcon: !!(root.__NRMissionEngineEconDirect && econFn() &&
+        econFn().missionSettles) },
+    save: { mirror: 'S.ui.missionEngine', section: 'sections.missionEngine v2',
+      sectionReady: true },
+    wraps: clone(E.wraps), errors: E.errors, error: E.error };
+}
+
+/* ---- legacy wraps: courier + fraud only, __mi never claimed ---- */
+function has(name) { try { return eval('typeof ' + name) !== 'undefined'; } catch (e) { return false; } }
+function isMigratedLive(sj) {
+  return !!(sj && !sj.__mi && TYPES[sj.type] && TYPES[sj.type].migrated);
+}
+try {
+  if (has('makeJobOffer') && !makeJobOffer.__nrMeWrapped) {
+    var origMakeJobOffer = makeJobOffer;
+    var wrapMakeJobOffer = function () {
+      var r = origMakeJobOffer.apply(this, arguments);
+      try {
+        if (on()) {
+          reconcile();
+          var so = hSideOffer();
+          if (so && TYPES[so.type] && TYPES[so.type].migrated && !E.active) {
+            if (!E.offered || E.offered.type !== so.type || !E.offered.legacy) {
+              E.offered = makeInst(so.type, true, {});
+              ensureLoaded().counts.offered++;
+              var d = ensureLoaded();
+              d.recent.push({ type: so.type, areaId: '', day: day() });
+              if (d.recent.length > RECENT_MAX) d.recent = d.recent.slice(-RECENT_MAX);
+              persist(false);
+            }
+          }
+        }
+      } catch (e) { err(e); }
+      return r;
+    };
+    wrapMakeJobOffer.__nrMeWrapped = true;
+    makeJobOffer = wrapMakeJobOffer; E.wraps.makeJobOffer = true;
+  }
+} catch (e) { err(e); }
+try {
+  if (has('acceptJob') && !acceptJob.__nrMeWrapped) {
+    var origAcceptJob = acceptJob;
+    var wrapAcceptJob = function () {
+      var offeredType = hSideOffer() ? hSideOffer().type : null;
+      var r = origAcceptJob.apply(this, arguments);
+      try {
+        if (on()) {
+          var sj = hSideJob();
+          if (isMigratedLive(sj) && sj.type === offeredType) {
+            var inst = (E.offered && E.offered.legacy && E.offered.type === sj.type) ?
+              E.offered : makeInst(sj.type, true, {});
+            E.offered = null; E.active = inst;
+            inst.state = 'active'; inst.startedDay = day(); inst.stageIdx = 0;
+            inst.reward = bundleFor(sj.type, sj);
+            ensureLoaded().counts.accepted++;
+            ensureLoaded().checkpoint = { type: sj.type, stageIdx: 0, day: day() };
+            persist(false);
+          }
+        }
+      } catch (e) { err(e); }
+      return r;
+    };
+    wrapAcceptJob.__nrMeWrapped = true;
+    acceptJob = wrapAcceptJob; E.wraps.acceptJob = true;
+  }
+} catch (e) { err(e); }
+try {
+  if (has('updateSideJobs') && !updateSideJobs.__nrMeWrapped) {
+    var origUpdateSideJobs = updateSideJobs;
+    var wrapUpdateSideJobs = function (dt) {
+      var r = origUpdateSideJobs.apply(this, arguments);
+      try { if (on()) { syncStage(); reconcile(); } } catch (e) { err(e); }
+      return r;
+    };
+    wrapUpdateSideJobs.__nrMeWrapped = true;
+    updateSideJobs = wrapUpdateSideJobs; E.wraps.updateSideJobs = true;
+  }
+} catch (e) { err(e); }
+try {
+  if (has('jobDone') && !jobDone.__nrMeWrapped) {
+    var origJobDone = jobDone;
+    var wrapJobDone = function (text, pay) {
+      var sj = hSideJob();
+      if (!on() || !isMigratedLive(sj)) return origJobDone.apply(this, arguments);
+      var inst = (E.active && E.active.legacy && E.active.type === sj.type) ?
+        E.active : makeInst(sj.type, true, { sj: sj });
+      if (!E.active) { inst.state = 'active'; inst.startedDay = day(); E.active = inst; }
+      var bundle = bundleFor(sj.type, sj); inst.reward = bundle;
+      var direct = !!(root.__NRMissionEngineEconDirect && econFn() &&
+        econFn().missionSettles);
+      var r;
+      if (direct) {
+        var sr = settleBundle(inst, bundle, null);
+        if (!sr.ok) return origJobDone.call(this, text, bundle.cash);
+        r = origJobDone.call(this, text, 0);
+        try {
+          var s = hS();
+          if (s && Array.isArray(s.jobsToday) && s.jobsToday.length) {
+            var i = s.jobsToday.length - 1;
+            if (/\+£0$/.test(String(s.jobsToday[i])))
+              s.jobsToday[i] = String(s.jobsToday[i]).replace(/\+£0$/, '+£' + bundle.cash);
+          }
+        } catch (e) {}
+      } else {
+        /* Legacy gate settles exactly once (JobsTrust quote + econ cut
+           inside). Calling econTx here too would double-pay. */
+        inst.settledBy = econFn() ? 'legacy-gate' : 'legacy';
+        r = origJobDone.call(this, text, bundle.cash);
+      }
+      try { finish(inst, 'completed', bundle.cash); } catch (e) { err(e); }
+      return r;
+    };
+    wrapJobDone.__nrMeWrapped = true;
+    jobDone = wrapJobDone; E.wraps.jobDone = true;
+  }
+} catch (e) { err(e); }
+try {
+  if (has('jobFail') && !jobFail.__nrMeWrapped) {
+    var origJobFail = jobFail;
+    var wrapJobFail = function (text) {
+      var sj = hSideJob();
+      var inst = (on() && isMigratedLive(sj) && E.active &&
+        E.active.legacy && E.active.type === sj.type) ? E.active : null;
+      var r = origJobFail.apply(this, arguments);
+      try { if (inst) finish(inst, 'failed', 0); } catch (e) { err(e); }
+      return r;
+    };
+    wrapJobFail.__nrMeWrapped = true;
+    jobFail = wrapJobFail; E.wraps.jobFail = true;
+  }
+} catch (e) { err(e); }
+try {
+  if (has('startDay') && !startDay.__nrMeWrapped) {
+    var origStartDay = startDay;
+    var wrapStartDay = function () {
+      var act = on() ? E.active : null, off = on() ? E.offered : null;
+      var r = origStartDay.apply(this, arguments);
+      try {
+        if (act && act.legacy && E.active === act && !hSideJob())
+          finish(act, 'expired', 0);
+        if (off && off.legacy && E.offered === off && !hSideOffer())
+          finish(off, 'expired', 0);
+      } catch (e) { err(e); }
+      return r;
+    };
+    wrapStartDay.__nrMeWrapped = true;
+    startDay = wrapStartDay; E.wraps.startDay = true;
+  }
+} catch (e) { err(e); }
+
+root.__NRMissionEngine = {
+  version: 'wave4-1', on: function () { return setEnabled(true); },
+  off: function () { return setEnabled(false); }, isOn: on,
+  state: state, types: function () { return clone(TYPES); },
+  registerType: registerType, offer: offerType, accept: accept,
+  checkpoint: checkpoint, complete: complete, fail: fail,
+  abandon: abandon, pass: pass, generate: generate,
+  objective: function () { reconcile(); return E.active ? objectiveOf(E.active) : null; },
+  protectedState: protectedState, protectCheck: protectCheck,
+  settleBundle: settleBundle, saveSection: saveSection,
+  sanitize: sanitize, lineInterface: lineInterface,
+  bundleFor: bundleFor,
+  selfTest: function () {
+    var checks = [
+      { name: 'migrated-two', ok: TYPES.courier.migrated && TYPES.fraud.migrated },
+      { name: 'line-deferred', ok: !TYPES.line_drop.migrated },
+      { name: 'courier-quote', ok: bundleFor('courier', { timeLeft: 30 }).cash === 140 },
+      { name: 'fraud-quote', ok: bundleFor('fraud', { burned: 1 }).cash === 150 &&
+        bundleFor('fraud', { burned: 0 }).cash === 230 }
+    ];
+    return { ok: checks.every(function (c) { return c.ok; }), checks: checks };
+  }
+};
+if (typeof module !== 'undefined' && module && module.exports) {
+  module.exports = root.__NRMissionEngine;
+}
+})();
+/* NR WAVE 4 LANE C - TRAFFIC ROUTING + SHARED AI DRIVER (module.js)
+   Baseline READ-ONLY index.html md5 6fa18b51fcc380071d078bbe19004b0d.
+   CONTRACTS s12, audit/11-vehicles, PLAN Wave 4. Full notes: NOTES.md.
+   window.__NRTraffic: route graph from ROADS+nrLocalRoads using the
+   NR40GPS topology rules verified in code (nr40BuildGraph L12935:
+   cls R excluded, segments split at intersections, endpoint joins
+   <=8u, invalidation on array identity/length). NR40GPS is not the
+   graph source: its edges are bare node pairs (L12950), no road/
+   class/half-width, so lane/closure/class data cannot come from it.
+   routeTo(driver,target) + update(dt): shared driver for traffic/
+   police/events, British left lane (shipped 11u, L11886), junction
+   slow (baseline corner factor), obstacle brake cap 125 (nr51),
+   pull 95 / brake 300 (L11865), continuous steering, no snaps, no
+   despawn (canDespawn only answers, >700u sight rule L11876).
+   Anti-loop: node-visit reroute, stall/no-progress watchdogs,
+   Dijkstra visited cap. Budget: 2 searches/frame, 4 decisions/
+   frame round-robin, 24 active drivers; counters in state().
+   Ambient hook (ONE path): nr36NextRoad (L10224, called L11876) -
+   original first; only if it declines, plain ambient drivers may
+   continue onto a connected A/B road under nr36-strict guards plus
+   gap<=3u / dot>=0.65 continuity. Sharp turns still U-turn as
+   shipped (documented limit). Player chassis/controls/owner-tuned
+   speeds untouched: never reads player/CARS/DRIVE_TUNE.
+   SPLICE: inside main IIFE before last gameReady line (L61386);
+   not a separate script block (closure bindings). Integrator calls
+   update(dt) per frame for routed drivers. Kill switch
+   dale.trafficEnabled.v1='0' = inert no-op; off() unwraps. No new
+   save keys; storage read only, never written.
+   Census in NOTES.md. One vehicle name here: driver.
+*/
+(function () {
+  'use strict';
+
+  var nrTrKillKey = 'dale.trafficEnabled.v1';
+  var nrTrMaxDrivers = 24;
+  var nrTrSearchPerFrame = 2;
+  var nrTrDecidePerFrame = 4;
+  var nrTrVisitedCap = 12000;
+  var nrTrSnapMaxGap = 250;
+  var nrTrArriveR = 26;
+  var nrTrSightR = 700;
+  var nrTrPull = 95, nrTrBrake = 300, nrTrObstacleBrake = 125;
+
+  function nrTrFinite(v) { return typeof v === 'number' && isFinite(v); }
+  function nrTrClamp(v, a, b) {
+    v = Number(v);
+    return isFinite(v) ? Math.max(a, Math.min(b, v)) : a;
+  }
+  function nrTrDist(ax, az, bx, bz) {
+    var dx = ax - bx, dz = az - bz;
+    return Math.sqrt(dx * dx + dz * dz);
+  }
+
+  function nrTrLaneFor(half) {
+    if (!nrTrFinite(half) || half < 9) return 0;
+    return Math.min(11, half * 0.45);
+  }
+  function nrTrClassFactor(cls) {
+    return cls === 'A' ? 1 : (cls === 'B' ? 0.72 : 0.55);
+  }
+  function nrTrHalf(road) {
+    if (road && nrTrFinite(road.w)) return road.w;
+    return road && road.cls === 'A' ? 30 :
+      (road && road.cls === 'B' ? 24 : 15);
+  }
+
+  function nrTrCreate(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var counters = {
+      graphBuilds: 0, graphFails: 0, routes: 0, routeFails: 0,
+      searches: 0, queuedRoutes: 0, urgentSearches: 0,
+      decisions: 0, frames: 0, arrivals: 0, reroutes: 0,
+      loopReroutes: 0, stallReroutes: 0, stalls: 0,
+      loopGuardTrips: 0, ambientContinuations: 0, ambientDeclined: 0,
+      hookErrors: 0, driverCapRejects: 0, blockedEdges: 0
+    };
+    var graph = null, graphCheckedAt = -1e9;
+    var stamp = null;
+    var blocked = new Set();
+    var plans = new Map();
+    var queue = [];
+    var searchesThisFrame = 0;
+    var decideCursor = 0;
+    var ambientHistory = new WeakMap();
+
+    function now() {
+      return typeof host.now === 'function' ? host.now() : Date.now();
+    }
+    function roadSets() {
+      var main = null, local = null;
+      try { main = typeof host.roads === 'function' ? host.roads() : null; }
+      catch (e) { main = null; }
+      try {
+        local = typeof host.localRoads === 'function' ?
+          host.localRoads() : null;
+      } catch (e) { local = null; }
+      return {
+        main: Array.isArray(main) ? main : [],
+        local: Array.isArray(local) ? local : []
+      };
+    }
+
+    function fingerprint(sets) {
+      var pts = 0, i, r;
+      for (i = 0; i < sets.main.length; i++) {
+        r = sets.main[i]; if (r && r.pts) pts += r.pts.length;
+      }
+      for (i = 0; i < sets.local.length; i++) {
+        r = sets.local[i]; if (r && r.pts) pts += r.pts.length;
+      }
+      return { main: sets.main, local: sets.local,
+        n: sets.main.length, m: sets.local.length, pts: pts };
+    }
+    function stampStale(sets) {
+      if (!stamp) return true;
+      var f = fingerprint(sets);
+      return f.main !== stamp.main || f.local !== stamp.local ||
+        f.n !== stamp.n || f.m !== stamp.m || f.pts !== stamp.pts;
+    }
+
+    function buildGraph(sets) {
+      var roads = sets.main.concat(sets.local);
+      var nodes = [], keys = new Map(), segments = [], joins = [];
+      function node(x, z) {
+        var k = Math.round(x * 1000) + ',' + Math.round(z * 1000);
+        if (keys.has(k)) return keys.get(k);
+        if (nodes.length >= 20000) throw new Error('node cap');
+        var id = nodes.length;
+        nodes.push({ x: x, z: z, links: [] });
+        keys.set(k, id);
+        return id;
+      }
+      roads.forEach(function (road, ri) {
+        if (!road || road.cls === 'R' || !Array.isArray(road.pts)) return;
+        for (var i = 1; i < road.pts.length; i++) {
+          var a = road.pts[i - 1], b = road.pts[i];
+          if (!a || !b || !nrTrFinite(a[0]) || !nrTrFinite(a[1]) ||
+              !nrTrFinite(b[0]) || !nrTrFinite(b[1])) continue;
+          if (nrTrDist(a[0], a[1], b[0], b[1]) < 0.001) continue;
+          segments.push({
+            a: node(a[0], a[1]), b: node(b[0], b[1]), road: road,
+            ri: ri, si: i - 1, split: [[0, null], [1, null]],
+            endA: i === 1, endB: i === road.pts.length - 1
+          });
+          var seg = segments[segments.length - 1];
+          seg.split[0][1] = seg.a; seg.split[1][1] = seg.b;
+        }
+      });
+      if (segments.length > 20000) throw new Error('segment cap');
+      function cross(ax, az, bx, bz) { return ax * bz - az * bx; }
+      function touch(e, f) {
+        var a = nodes[e.a], b = nodes[e.b],
+            c = nodes[f.a], d = nodes[f.b];
+        var rx = b.x - a.x, rz = b.z - a.z,
+            sx = d.x - c.x, sz = d.z - c.z;
+        var den = cross(rx, rz, sx, sz),
+            qx = c.x - a.x, qz = c.z - a.z;
+        if (Math.abs(den) > 1e-8) {
+          var t = cross(qx, qz, sx, sz) / den,
+              u = cross(qx, qz, rx, rz) / den;
+          if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+            var k = node(a.x + t * rx, a.z + t * rz);
+            e.split.push([t, k]); f.split.push([u, k]);
+            return;
+          }
+        }
+        if (e.road === f.road) return;
+
+        function join(src, dst, at) {
+          var p = nodes[at === 0 ? src.a : src.b],
+              m = nodes[dst.a], n = nodes[dst.b];
+          var vx = n.x - m.x, vz = n.z - m.z,
+              len2 = vx * vx + vz * vz;
+          if (!len2) return;
+          var t = ((p.x - m.x) * vx + (p.z - m.z) * vz) / len2;
+          if (t < 0 || t > 1) return;
+          var px = m.x + t * vx, pz = m.z + t * vz;
+          if (nrTrDist(p.x, p.z, px, pz) > 8) return;
+          var k = node(px, pz);
+          dst.split.push([t, k]);
+          joins.push({ a: at === 0 ? src.a : src.b, b: k,
+            road: src.road, ri: src.ri, si: src.si });
+        }
+        if (e.endA) join(e, f, 0);
+        if (e.endB) join(e, f, 1);
+        if (f.endA) join(f, e, 0);
+        if (f.endB) join(f, e, 1);
+        [[e.endA, e.a], [e.endB, e.b]].forEach(function (u) {
+          if (!u[0]) return;
+          [[f.endA, f.a], [f.endB, f.b]].forEach(function (v) {
+            if (!v[0]) return;
+            var p = nodes[u[1]], q = nodes[v[1]];
+            if (nrTrDist(p.x, p.z, q.x, q.z) <= 8) {
+              joins.push({ a: u[1], b: v[1], road: e.road,
+                ri: e.ri, si: e.si });
+            }
+          });
+        });
+      }
+
+      var cell = 200, buckets = new Map(), seenPair = new Set();
+      segments.forEach(function (seg, idx) {
+        var a = nodes[seg.a], b = nodes[seg.b];
+        var x0 = Math.floor((Math.min(a.x, b.x) - 8) / cell),
+            x1 = Math.floor((Math.max(a.x, b.x) + 8) / cell),
+            z0 = Math.floor((Math.min(a.z, b.z) - 8) / cell),
+            z1 = Math.floor((Math.max(a.z, b.z) + 8) / cell);
+        if ((x1 - x0 + 1) * (z1 - z0 + 1) > 2000) {
+          throw new Error('bounds cap');
+        }
+        for (var x = x0; x <= x1; x++) for (var z = z0; z <= z1; z++) {
+          var key = x + ',' + z, list = buckets.get(key);
+          if (!list) { list = []; buckets.set(key, list); }
+          for (var j = 0; j < list.length; j++) {
+            var other = list[j], pk = other < idx ?
+              other + ':' + idx : idx + ':' + other;
+            if (seenPair.has(pk)) continue;
+            seenPair.add(pk);
+            touch(segments[other], seg);
+          }
+          list.push(idx);
+        }
+      });
+      var edges = [], edgeByPair = new Map();
+      function addEdge(a, b, road, ri, si, sub) {
+        if (a === b) return;
+        var len = nrTrDist(nodes[a].x, nodes[a].z,
+          nodes[b].x, nodes[b].z);
+        if (len < 0.001) return;
+        var pk = a < b ? a + ':' + b : b + ':' + a;
+        var existing = edgeByPair.get(pk);
+        if (existing) {
+          if (nrTrHalf(road) > existing.half) {
+            existing.road = road; existing.cls = road.cls || 'S';
+            existing.half = nrTrHalf(road);
+            existing.name = road.name || existing.name;
+          }
+          return;
+        }
+        var edge = {
+          id: ri + ':' + si + ':' + sub, a: a, b: b, road: road,
+          name: (road && road.name) || '', cls: (road && road.cls) || 'S',
+          half: nrTrHalf(road), len: len
+        };
+        edgeByPair.set(pk, edge);
+        edges.push(edge);
+        nodes[a].links.push({ to: b, len: len, edge: edge });
+        nodes[b].links.push({ to: a, len: len, edge: edge });
+      }
+      segments.forEach(function (seg) {
+        seg.split.sort(function (p, q) { return p[0] - q[0]; });
+        var last = -1, sub = 0;
+        seg.split.forEach(function (sp) {
+          if (last >= 0 && last !== sp[1]) {
+            addEdge(last, sp[1], seg.road, seg.ri, seg.si, sub++);
+          }
+          last = sp[1];
+        });
+      });
+      joins.forEach(function (j, i) {
+        addEdge(j.a, j.b, j.road, j.ri, j.si, 900 + i);
+      });
+      return { nodes: nodes, edges: edges };
+    }
+    function ensureGraph() {
+      if (!enabled) return null;
+      if (graph && now() - graphCheckedAt < 1000) return graph;
+      var sets = roadSets();
+      graphCheckedAt = now();
+      if (graph && !stampStale(sets)) return graph;
+      try {
+        graph = buildGraph(sets);
+        stamp = fingerprint(sets);
+        counters.graphBuilds++;
+      } catch (e) {
+        graph = null; stamp = null; counters.graphFails++;
+      }
+      return graph;
+    }
+
+    function snap(x, z) {
+      var g = ensureGraph();
+      if (!g || !nrTrFinite(x) || !nrTrFinite(z)) return null;
+      var best = null, bestD2 = Infinity;
+      for (var i = 0; i < g.edges.length; i++) {
+        var e = g.edges[i], a = g.nodes[e.a], b = g.nodes[e.b];
+        var dx = b.x - a.x, dz = b.z - a.z, len2 = dx * dx + dz * dz;
+        if (!len2) continue;
+        var t = nrTrClamp(((x - a.x) * dx + (z - a.z) * dz) / len2, 0, 1);
+        var px = a.x + t * dx, pz = a.z + t * dz;
+        var d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = { x: px, z: pz, a: e.a, b: e.b, t: t, edge: e,
+            edgeId: e.id, name: e.name, cls: e.cls, half: e.half,
+            len: e.len, gap: Math.sqrt(d2) };
+        }
+      }
+      return best && best.gap <= nrTrSnapMaxGap ? best : null;
+    }
+    function route(from, to, opts) {
+      opts = opts || {};
+      var g = ensureGraph();
+      if (!g || !from || !to || !nrTrFinite(from.x) ||
+          !nrTrFinite(from.z) || !nrTrFinite(to.x) ||
+          !nrTrFinite(to.z)) return null;
+      var sa = snap(from.x, from.z), sb = snap(to.x, to.z);
+      if (!sa || !sb) { counters.routeFails++; return null; }
+      counters.searches++;
+      var bannedNodes = opts.banNodes || null;
+      function edgeUsable(e) { return !blocked.has(e.id); }
+      if (sa.edge === sb.edge && edgeUsable(sa.edge)) {
+        return finishRoute(g, [sa, sb], [sa.edge],
+          Math.abs(sa.t - sb.t) * sa.len, to);
+      }
+      var n = g.nodes.length;
+      var dist = new Float64Array(n), prev = new Int32Array(n),
+          prevEdge = new Array(n);
+      dist.fill(Infinity); prev.fill(-1);
+      var heap = [];
+      function push(id, c) {
+        var item = [id, c], i = heap.length;
+        heap.push(item);
+        while (i) {
+          var p = (i - 1) >> 1;
+          if (heap[p][1] <= c) break;
+          heap[i] = heap[p]; i = p;
+        }
+        heap[i] = item;
+      }
+      function pop() {
+        var v = heap[0], last = heap.pop();
+        if (heap.length) {
+          var i = 0;
+          while (i * 2 + 1 < heap.length) {
+            var j = i * 2 + 1;
+            if (j + 1 < heap.length && heap[j + 1][1] < heap[j][1]) j++;
+            if (heap[j][1] >= last[1]) break;
+            heap[i] = heap[j]; i = j;
+          }
+          heap[i] = last;
+        }
+        return v;
+      }
+      function seed(id, c) {
+        if (bannedNodes && bannedNodes.has(id)) return;
+        if (c < dist[id]) { dist[id] = c; push(id, c); }
+      }
+      seed(sa.a, sa.t * sa.len);
+      seed(sa.b, (1 - sa.t) * sa.len);
+      var best = Infinity, end = -1, visits = 0;
+      while (heap.length) {
+        if (++visits > nrTrVisitedCap) {
+          counters.loopGuardTrips++;
+          counters.routeFails++;
+          return null;
+        }
+        var q = pop(), id = q[0], d = q[1];
+        if (d !== dist[id]) continue;
+        if (d >= best) break;
+        var extra = id === sb.a ? sb.t * sb.len :
+          (id === sb.b ? (1 - sb.t) * sb.len : Infinity);
+        if (d + extra < best) { best = d + extra; end = id; }
+        var links = g.nodes[id].links;
+        for (var j = 0; j < links.length; j++) {
+          var link = links[j];
+          if (!edgeUsable(link.edge)) continue;
+          if (bannedNodes && bannedNodes.has(link.to)) continue;
+          var c = d + link.len;
+          if (c < dist[link.to]) {
+            dist[link.to] = c; prev[link.to] = id;
+            prevEdge[link.to] = link.edge;
+            push(link.to, c);
+          }
+        }
+      }
+      if (end < 0) { counters.routeFails++; return null; }
+      var nodePath = [], edgePath = [], guard = 0;
+      for (var cur = end; cur >= 0 && guard++ <= n; cur = prev[cur]) {
+        nodePath.push(cur);
+        if (prevEdge[cur]) edgePath.push(prevEdge[cur]);
+      }
+      nodePath.reverse(); edgePath.reverse();
+      var points = [sa];
+      nodePath.forEach(function (nid) {
+        points.push({ x: g.nodes[nid].x, z: g.nodes[nid].z, node: nid });
+      });
+      points.push(sb);
+      var legs = [sa.edge].concat(edgePath, [sb.edge]);
+      return finishRoute(g, points, legs, best, to);
+    }
+
+    function finishRoute(g, points, legs, distance, to) {
+      var pts = [];
+      for (var i = 0; i < points.length; i++) {
+        var p = points[i];
+        var legIn = legs[Math.min(i, legs.length - 1)] || null;
+        var legOut = legs[Math.min(i + 1, legs.length - 1)] || legIn;
+        var prevP = points[Math.max(0, i - 1)],
+            nextP = points[Math.min(points.length - 1, i + 1)];
+        var fx = nextP.x - prevP.x, fz = nextP.z - prevP.z;
+        var fl = Math.sqrt(fx * fx + fz * fz) || 1;
+        fx /= fl; fz /= fl;
+        var half = Math.min(legIn ? legIn.half : 15,
+          legOut ? legOut.half : 15);
+        var lane = nrTrLaneFor(half);
+        var turn = 0;
+        if (i > 0 && i < points.length - 1) {
+          var ax = p.x - prevP.x, az = p.z - prevP.z,
+              bx = nextP.x - p.x, bz = nextP.z - p.z;
+          var al = Math.sqrt(ax * ax + az * az) || 1,
+              bl = Math.sqrt(bx * bx + bz * bz) || 1;
+          turn = Math.acos(nrTrClamp(
+            (ax * bx + az * bz) / (al * bl), -1, 1));
+        }
+        pts.push({
+          x: p.x + fz * lane, z: p.z - fx * lane,
+          cx: p.x, cz: p.z, lane: lane, half: half,
+          cls: legOut ? legOut.cls : 'S',
+          node: nrTrFinite(p.node) ? p.node : -1, turn: turn
+        });
+      }
+
+      pts = pts.filter(function (p, i) {
+        return i === 0 || nrTrDist(p.x, p.z,
+          pts[i - 1].x, pts[i - 1].z) > 2;
+      });
+      pts.push({ x: to.x, z: to.z, cx: to.x, cz: to.z, lane: 0,
+        half: 15, cls: 'S', node: -1, turn: 0, final: true });
+      counters.routes++;
+      return { points: pts, distance: distance,
+        edgeIds: legs.map(function (e) { return e ? e.id : null; }) };
+    }
+    function segmentsInCell(cellId) {
+      var g = ensureGraph();
+      if (!g || typeof cellId !== 'string') return [];
+      var parts = cellId.split(','), ix = Number(parts[0]),
+          iz = Number(parts[1]);
+      if (!nrTrFinite(ix) || !nrTrFinite(iz)) return [];
+      return g.edges.filter(function (e) {
+        var a = g.nodes[e.a], b = g.nodes[e.b];
+        return Math.floor(((a.x + b.x) / 2) / 256) === ix &&
+          Math.floor(((a.z + b.z) / 2) / 256) === iz;
+      }).map(function (e) { return e.id; });
+    }
+
+    function planFor(driver) { return plans.get(driver) || null; }
+    function routeTo(driver, target, opts) {
+      opts = opts || {};
+      if (!enabled || !driver || !target ||
+          !nrTrFinite(driver.x) || !nrTrFinite(driver.z) ||
+          !nrTrFinite(target.x) || !nrTrFinite(target.z)) {
+        return { ok: false, reason: enabled ? 'bad-args' : 'disabled' };
+      }
+      if (!plans.has(driver) && plans.size >= nrTrMaxDrivers) {
+        counters.driverCapRejects++;
+        return { ok: false, reason: 'driver-cap' };
+      }
+      var urgent = !!opts.urgent;
+      if (!urgent && searchesThisFrame >= nrTrSearchPerFrame) {
+        queue.push({ driver: driver, target: target, opts: opts });
+        plans.set(driver, { state: 'queued', target: target,
+          opts: opts, want: 0, pts: null, i: 0 });
+        counters.queuedRoutes++;
+        return { ok: true, queued: true, state: 'queued' };
+      }
+      if (urgent) counters.urgentSearches++;
+      searchesThisFrame++;
+      return startRoute(driver, target, opts, null);
+    }
+    function startRoute(driver, target, opts, banNodes) {
+      var r = route(driver, target, { banNodes: banNodes });
+      if (!r) {
+        plans.set(driver, { state: 'no-route', target: target,
+          opts: opts, want: 0, pts: null, i: 0 });
+        return { ok: false, reason: 'no-route' };
+      }
+      var plan = {
+        state: 'driving', target: { x: target.x, z: target.z },
+        opts: opts, pts: r.points, distance: r.distance, i: 0,
+        want: 0, heldByObstacle: false, visits: new Map(),
+        stallT: 0, reroutes: 0, bestDist: Infinity, progressT: 0,
+        banned: banNodes || new Set(), arrivedFired: false,
+        kind: opts.kind || 'traffic'
+      };
+
+      while (plan.i < plan.pts.length - 1 &&
+             nrTrDist(driver.x, driver.z,
+               plan.pts[plan.i].x, plan.pts[plan.i].z) < 14) plan.i++;
+      plans.set(driver, plan);
+      return { ok: true, state: 'driving', distance: r.distance,
+        waypoints: r.points.length };
+    }
+    function reroute(driver, plan, why) {
+      if (plan.reroutes >= 2) {
+        plan.state = 'stalled'; plan.want = 0;
+        counters.stalls++;
+        return false;
+      }
+      plan.reroutes++;
+      counters.reroutes++;
+      if (why === 'loop') counters.loopReroutes++;
+      if (why === 'stall') counters.stallReroutes++;
+      var banned = new Set(plan.banned);
+      plan.visits.forEach(function (count, nid) {
+        if (count >= 3) banned.add(nid);
+      });
+      var keep = plan.reroutes, visits = plan.visits;
+      var res = startRoute(driver, plan.target, plan.opts, banned);
+      var fresh = plans.get(driver);
+      if (fresh && fresh.state === 'driving') {
+        fresh.reroutes = keep; fresh.visits = visits;
+        return true;
+      }
+      if (fresh) fresh.state = 'stalled';
+      counters.stalls++;
+      return false;
+    }
+    function decide(driver, plan, obstacles) {
+      counters.decisions++;
+      var cruise = nrTrFinite(driver.speed) ? driver.speed : 90;
+      var pt = plan.pts[plan.i];
+      var want = cruise * nrTrClassFactor(pt.cls);
+
+      for (var k = plan.i; k < Math.min(plan.pts.length, plan.i + 3); k++) {
+        var ahead = plan.pts[k];
+        if (!ahead.turn) continue;
+        var cap = cruise * nrTrClamp(1 - ahead.turn * 1.15, 0.42, 1);
+        var d = nrTrDist(driver.x, driver.z, ahead.x, ahead.z);
+        want = Math.min(want,
+          Math.sqrt(cap * cap + 180 * Math.max(0, d - 10)));
+      }
+
+      var last = plan.pts[plan.pts.length - 1];
+      var dLast = nrTrDist(driver.x, driver.z, last.x, last.z);
+      if (plan.i >= plan.pts.length - 2) {
+        want = Math.min(want,
+          Math.sqrt(2 * nrTrObstacleBrake * Math.max(0, dLast - 6)));
+      }
+
+      plan.heldByObstacle = false;
+      var fx = nrTrFinite(driver.hdx) ? driver.hdx : 1,
+          fz = nrTrFinite(driver.hdz) ? driver.hdz : 0;
+      var list = obstacles;
+      if (!list && typeof host.obstacles === 'function') {
+        try { list = host.obstacles(driver); } catch (e) { list = null; }
+      }
+      if (Array.isArray(list)) {
+        for (var i = 0; i < list.length; i++) {
+          var o = list[i];
+          if (!o || o === driver || !nrTrFinite(o.x) ||
+              !nrTrFinite(o.z)) continue;
+          var dx = o.x - driver.x, dz = o.z - driver.z;
+          var along = dx * fx + dz * fz;
+          var lat = Math.abs(dx * fz - dz * fx);
+          var corridor = 17 + (nrTrFinite(o.r) ? o.r : 0);
+          if (along <= 0 || along > 190 || lat >= corridor) continue;
+          var gap = Math.max(0, along - 34 -
+            (nrTrFinite(o.r) ? o.r : 0));
+          var capO = Math.sqrt(2 * nrTrObstacleBrake * gap);
+          if (capO < want) {
+            want = capO;
+            if (capO < 12) plan.heldByObstacle = true;
+          }
+        }
+      }
+      plan.want = Math.max(0, want);
+    }
+    function integrate(driver, plan, dt) {
+      var pt = plan.pts[plan.i];
+      var dx = pt.x - driver.x, dz = pt.z - driver.z;
+      var d = Math.sqrt(dx * dx + dz * dz);
+      var spd = nrTrFinite(driver.spd) ? driver.spd : 0;
+      if (d < Math.max(16, spd * 0.35) || (d < 40 && spd > 1 &&
+          dx * (driver.hdx || 0) + dz * (driver.hdz || 0) < 0)) {
+        if (pt.node >= 0) {
+          var count = (plan.visits.get(pt.node) || 0) + 1;
+          plan.visits.set(pt.node, count);
+          if (count >= 3 && plan.i < plan.pts.length - 2) {
+            reroute(driver, plan, 'loop');
+            return;
+          }
+        }
+        if (plan.i < plan.pts.length - 1) {
+          plan.i++;
+          pt = plan.pts[plan.i];
+          dx = pt.x - driver.x; dz = pt.z - driver.z;
+          d = Math.sqrt(dx * dx + dz * dz) || 1;
+        }
+      }
+      var last = plan.pts[plan.pts.length - 1];
+      var dTarget = nrTrDist(driver.x, driver.z, last.x, last.z);
+      if (dTarget <= nrTrArriveR && plan.i >= plan.pts.length - 2) {
+        plan.state = 'arrived'; plan.want = 0;
+        driver.spd = Math.max(0, spd - nrTrBrake * dt);
+        if (!plan.arrivedFired) {
+          plan.arrivedFired = true;
+          counters.arrivals++;
+          if (plan.opts && typeof plan.opts.onArrive === 'function') {
+            try { plan.opts.onArrive(driver); } catch (e) {  }
+          }
+        }
+        return;
+      }
+
+      var hx = nrTrFinite(driver.hdx) ? driver.hdx : dx / (d || 1);
+      var hz = nrTrFinite(driver.hdz) ? driver.hdz : dz / (d || 1);
+      var hl = Math.sqrt(hx * hx + hz * hz) || 1;
+      hx /= hl; hz /= hl;
+      var wantHx = dx / (d || 1), wantHz = dz / (d || 1);
+      var cross = hx * wantHz - hz * wantHx;
+      var dot = nrTrClamp(hx * wantHx + hz * wantHz, -1, 1);
+      var angle = Math.atan2(cross, dot);
+      var maxTurn = nrTrClamp(120 / Math.max(50, spd), 0.9, 2.4) * dt;
+      var turn = nrTrClamp(angle, -maxTurn, maxTurn);
+      var cos = Math.cos(turn), sin = Math.sin(turn);
+      driver.hdx = hx * cos - hz * sin;
+      driver.hdz = hx * sin + hz * cos;
+      var cruise = nrTrFinite(driver.speed) ? driver.speed : 90;
+      var wantNow = Math.min(plan.want,
+        cruise * nrTrClamp(1.15 - Math.abs(angle), 0.3, 1));
+      var rate = wantNow < spd ? nrTrBrake : nrTrPull;
+      spd += nrTrClamp(wantNow - spd, -rate * dt, rate * dt);
+      if (spd < 0) spd = 0;
+      driver.spd = spd;
+      driver.x += driver.hdx * spd * dt;
+      driver.z += driver.hdz * spd * dt;
+
+      if (plan.want > 12 && spd < 3 && !plan.heldByObstacle) {
+        plan.stallT += dt;
+        if (plan.stallT > 4) {
+          plan.stallT = 0;
+          reroute(driver, plan, 'stall');
+          return;
+        }
+      } else plan.stallT = 0;
+      if (dTarget < plan.bestDist - 20) {
+        plan.bestDist = dTarget; plan.progressT = 0;
+      } else if (spd > 8 && !plan.heldByObstacle) {
+        plan.progressT += dt;
+        if (plan.progressT > 25) {
+          plan.progressT = 0; plan.bestDist = Infinity;
+          reroute(driver, plan, 'loop');
+        }
+      }
+    }
+    function update(dt, opts) {
+      opts = opts || {};
+      counters.frames++;
+      searchesThisFrame = 0;
+      if (!enabled || !nrTrFinite(dt) || dt <= 0) return 0;
+      dt = Math.min(dt, 0.1);
+
+      while (queue.length && searchesThisFrame < nrTrSearchPerFrame) {
+        var job = queue.shift();
+        searchesThisFrame++;
+        startRoute(job.driver, job.target, job.opts, null);
+      }
+      var drivers = Array.from(plans.keys());
+      var driving = drivers.filter(function (driver) {
+        var plan = plans.get(driver);
+        return plan && plan.state === 'driving';
+      });
+
+      var decided = 0;
+      for (var s = 0; s < driving.length &&
+           decided < nrTrDecidePerFrame; s++) {
+        var driver = driving[(decideCursor + s) % driving.length];
+        decide(driver, plans.get(driver), opts.obstacles);
+        decided++;
+      }
+      if (driving.length) {
+        decideCursor = (decideCursor + Math.max(1, decided)) %
+          driving.length;
+      }
+      driving.forEach(function (driver) {
+        var plan = plans.get(driver);
+        if (plan && plan.state === 'driving') {
+          if (!nrTrFinite(plan.want) || plan.want === 0 &&
+              !plan.decidedOnce) {
+            decide(driver, plan, opts.obstacles);
+          }
+          plan.decidedOnce = true;
+          integrate(driver, plan, dt);
+        }
+      });
+      return driving.length;
+    }
+
+    function roadLength(road) {
+      var len = 0;
+      for (var i = 1; i < road.pts.length; i++) {
+        len += nrTrDist(road.pts[i - 1][0], road.pts[i - 1][1],
+          road.pts[i][0], road.pts[i][1]);
+      }
+      return len;
+    }
+    function lanePoint(road, t, dir) {
+
+      var total = roadLength(road) || 1, d = nrTrClamp(t, 0, 1) * total;
+      for (var i = 1; i < road.pts.length; i++) {
+        var a = road.pts[i - 1], b = road.pts[i];
+        var len = nrTrDist(a[0], a[1], b[0], b[1]);
+        if (!len) continue;
+        if (d <= len || i === road.pts.length - 1) {
+          var f = nrTrClamp(d / len, 0, 1);
+          var dx = (b[0] - a[0]) / len, dz = (b[1] - a[1]) / len;
+          var lane = nrTrLaneFor(nrTrHalf(road));
+          return {
+            x: a[0] + (b[0] - a[0]) * f + dz * dir * lane,
+            z: a[1] + (b[1] - a[1]) * f - dx * dir * lane,
+            dx: dx * dir, dz: dz * dir, lane: lane
+          };
+        }
+        d -= len;
+      }
+      var last = road.pts[road.pts.length - 1];
+      return { x: last[0], z: last[1], dx: dir, dz: 0, lane: 0 };
+    }
+    function ambientContinue(driver, end) {
+      if (!enabled || !driver || !driver.road) return false;
+      if (driver.nr44Service || driver.nr36Stop || driver.nr36Crew ||
+          driver.leaderCar || driver.chaseT > 0 ||
+          driver.crashT > 0 || driver.turn) return false;
+      var sets = roadSets();
+      var from = lanePoint(driver.road, end, driver.dir);
+      var history = ambientHistory.get(driver) || [];
+      var best = null;
+      sets.main.forEach(function (road) {
+        if (road === driver.road || !road.pts || road.pts.length < 2) {
+          return;
+        }
+        if (!(road.cls === 'A' || road.cls === 'B')) return;
+        if (nrTrHalf(road) < 20 || roadLength(road) < 95) return;
+        for (var j = 0; j < 2; j++) {
+          var dir = j ? -1 : 1;
+          var p = lanePoint(road, j, dir);
+          var gap = nrTrDist(from.x, from.z, p.x, p.z);
+          var dot = from.dx * p.dx + from.dz * p.dz;
+          if (gap > 3 || dot < 0.65) continue;
+          if (typeof host.footBlocked === 'function') {
+            try { if (host.footBlocked(p.x, p.z)) continue; }
+            catch (e) { continue; }
+          }
+          var recent = history.indexOf(road) >= 0;
+          var score = gap - dot * 4 + (recent ? 100 : 0);
+          if (!best || score < best.score) {
+            best = { road: road, t: j, dir: dir, score: score,
+              gap: gap, recent: recent };
+          }
+        }
+      });
+      if (!best || best.recent && history.length > 1) {
+        counters.ambientDeclined++;
+        return false;
+      }
+      history.push(driver.road);
+      if (history.length > 4) history.shift();
+      ambientHistory.set(driver, history);
+      driver.road = best.road;
+      driver.t = best.t;
+      driver.dir = best.dir;
+      driver.rlen = roadLength(best.road);
+      driver._rlenRoad = best.road;
+      if (nrTrFinite(driver.spd)) driver.spd = Math.min(driver.spd, 45);
+      counters.ambientContinuations++;
+      return true;
+    }
+
+    function state() {
+      var byState = {};
+      plans.forEach(function (plan) {
+        byState[plan.state] = (byState[plan.state] || 0) + 1;
+      });
+      return {
+        enabled: enabled,
+        graph: graph ? { nodes: graph.nodes.length,
+          edges: graph.edges.length } : null,
+        activeDrivers: plans.size, driverCap: nrTrMaxDrivers,
+        queued: queue.length, byState: byState,
+        searchPerFrame: nrTrSearchPerFrame,
+        decidePerFrame: nrTrDecidePerFrame,
+        blockedEdges: Array.from(blocked),
+        counters: Object.assign({}, counters)
+      };
+    }
+    return {
+      enabled: enabled,
+      snap: snap, nearestSegment: snap, route: route,
+      segmentsInCell: segmentsInCell,
+      invalidate: function () { graph = null; stamp = null; },
+      blockEdge: function (id) {
+        blocked.add(id); counters.blockedEdges = blocked.size;
+        return blocked.size;
+      },
+      unblockEdge: function (id) {
+        blocked.delete(id); counters.blockedEdges = blocked.size;
+        return blocked.size;
+      },
+      clearBlocks: function () {
+        blocked.clear(); counters.blockedEdges = 0;
+      },
+      routeTo: routeTo, update: update,
+      plan: function (driver) {
+        var plan = planFor(driver);
+        if (!plan) return null;
+        return { state: plan.state, want: plan.want || 0,
+          waypoint: plan.i || 0,
+          waypoints: plan.pts ? plan.pts.length : 0,
+          reroutes: plan.reroutes || 0,
+          heldByObstacle: !!plan.heldByObstacle, kind: plan.kind };
+      },
+      release: function (driver) {
+        queue = queue.filter(function (job) {
+          return job.driver !== driver;
+        });
+        return plans.delete(driver);
+      },
+      canDespawn: function (driver, focus) {
+        if (!driver || !focus || !nrTrFinite(driver.x) ||
+            !nrTrFinite(focus.x)) return false;
+        return nrTrDist(driver.x, driver.z, focus.x, focus.z) >
+          nrTrSightR;
+      },
+      laneFor: nrTrLaneFor, lanePoint: lanePoint,
+      ambientContinue: ambientContinue,
+      state: state, _counters: counters
+    };
+  }
+
+  var nrTrEnabled = true;
+  try {
+    if (typeof localStorage !== 'undefined' &&
+        localStorage.getItem(nrTrKillKey) === '0') nrTrEnabled = false;
+  } catch (e) {  }
+
+  var nrTrApi = nrTrCreate({
+    enabled: nrTrEnabled,
+    roads: function () {
+      return (typeof ROADS !== 'undefined' && Array.isArray(ROADS)) ?
+        ROADS : null;
+    },
+    localRoads: function () {
+      return (typeof nrLocalRoads !== 'undefined' &&
+        Array.isArray(nrLocalRoads)) ? nrLocalRoads : null;
+    },
+    footBlocked: function (x, z) {
+      return (typeof footBlocked === 'function') ?
+        !!footBlocked(x, z) : false;
+    }
+  });
+
+  var nrTrOriginalNext = null, nrTrWrappedNext = null;
+  function nrTrInstall() {
+    if (!nrTrApi.enabled || nrTrWrappedNext) return false;
+    if (typeof nr36NextRoad !== 'function') return false;
+    nrTrOriginalNext = nr36NextRoad;
+    nrTrWrappedNext = function (driver, end) {
+      var done = false;
+      try { done = nrTrOriginalNext(driver, end); }
+      catch (e) { nrTrApi._counters.hookErrors++; return false; }
+      if (done) return true;
+      try { return nrTrApi.ambientContinue(driver, end); }
+      catch (e) {
+        nrTrApi._counters.hookErrors++;
+        return false;
+      }
+    };
+    nr36NextRoad = nrTrWrappedNext;
+    return true;
+  }
+  function nrTrOff() {
+    if (nrTrWrappedNext && typeof nr36NextRoad === 'function' &&
+        nr36NextRoad === nrTrWrappedNext && nrTrOriginalNext) {
+      nr36NextRoad = nrTrOriginalNext;
+    }
+    nrTrWrappedNext = null;
+    nrTrOriginalNext = null;
+    return true;
+  }
+  var nrTrBaseState = nrTrApi.state;
+  nrTrApi.state = function () {
+    var s = nrTrBaseState();
+    s.hookInstalled = !!nrTrWrappedNext;
+    s.gpsGraphPresent = (typeof NR40GPS !== 'undefined' &&
+      !!(NR40GPS && NR40GPS.graph && NR40GPS.graph.g));
+    s.killKey = nrTrKillKey;
+    return s;
+  };
+  nrTrApi.install = nrTrInstall;
+  nrTrApi.off = nrTrOff;
+  nrTrApi.create = nrTrCreate;
+
+  if (typeof window !== 'undefined') {
+    window.__NRTraffic = nrTrApi;
+    try { nrTrInstall(); } catch (e) {  }
+    try{var nrTrLast=Date.now();setInterval(function(){var n=Date.now(),dt=Math.min(.1,(n-nrTrLast)/1000);nrTrLast=n;try{if(nrTrApi.state().activeDrivers>0)nrTrApi.update(dt);}catch(e){}},50);}catch(e){}
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = nrTrApi;
+  }
+})();
+/* NR WAVE 4 LANE D - FACTION TEETH. Baseline READ-ONLY index.html md5
+   6fa18b51 (Wave 3 social live). Audit 08 Stage 8.2/8.3, CONTRACTS C0 +
+   s11 ONE capped consequence table, PLAN Wave 4.
+   window.__NRFactionTeeth consumes, never duplicates, the ledgers:
+   __NRSocial.consequences(areaId)+consequenceCaps (presence [.7,1.3],
+   patrol [-15,15], witness [-.15,.15], price/pay [-5,5]) and its
+   onIncident/emit bus; __T75.state().districts + grant(id,[{d,f,v}])
+   (ONLY grip write); __R74.state().crews; __F30.registry()/resolve().
+   Home70/rival15/cautious10 is __T75's derivation, recomputed on read
+   only if __T75 absent, never stored here. No new save key/section.
+   Visible: showBanner wrap adds a ledger phrase only when disposition/
+   tension/contested/controller makes it matter, else delegates exactly.
+   No static markers/pins/meters; parley never auto-pops (findInteract/
+   doInteract untouched). Presence/greeting are hooks; price/pay/patrol/
+   witness are READ-ONLY capped suggestions (econ/police own applying
+   them - no silent balance retune, no double-count with disposition
+   patrol thresholds). Grip moves ONLY from player actions via
+   __T75.grant (dedupe, +-4/event, +-6/day, hysteresis intact); no
+   timer, dayTick is a no-op drift. Bus auto-route: help/fee-sorted +1,
+   truce-broken -1 home crew (no shipped __T75 hook covers these, so
+   drops/leader-downs/races never double-count); other incidents feed
+   a session activity ring + onActivity only.
+   Real-named crews EXACT as shipped, Manchester Contested/no crew,
+   excluded name denied by guard. Splice: main IIFE, before last
+   gameReady line, AFTER Wave 3 social + __F30/__R74/__T75; wraps only
+   showBanner (re-check CONTRACTS s8 if another lane wraps it).
+   Closure reads typeof-guarded: S, AREAS, areaOf, showBanner, feedPush.
+   Kill: dale.factionTeethEnabled.v1==='0' pre-boot = inert state()
+   only. Ledger-absent = same inert neutral table, never a throw.
+   Census: nrFth prefix 0 baseline hits; no figure variable any name. */
+(function () {
+  'use strict';
+
+  var nrFthKillKey = 'dale.factionTeethEnabled.v1';
+
+  /* Exact shipped AREAS/F30_DEFS crews. Manchester: no crew. */
+  var nrFthAreas = ['norden', 'bamford', 'spotland', 'heywood', 'centre',
+    'deeplish', 'newbold', 'castleton', 'kingsway', 'middleton', 'manchester'];
+  var nrFthHome = { deeplish: 'tweedale', newbold: 'moss',
+    spotland: 'spotland', norden: 'norden', bamford: 'norden',
+    heywood: 'heywood', centre: 'exchange', kingsway: 'exchange',
+    castleton: 'castleton', middleton: 'longstreet', manchester: null };
+  var nrFthCrewName = { tweedale: 'Tweedale Crew', moss: 'Moss Street Crew',
+    spotland: 'Spotland Firm', norden: 'Norden Crew',
+    heywood: 'Heywood Firm', exchange: 'Exchange Crew',
+    castleton: 'Castleton Crew', longstreet: 'Long Street Crew' };
+  var nrFthAreaName = { norden: 'Norden', bamford: 'Bamford',
+    spotland: 'Spotland', heywood: 'Heywood', centre: 'Town Centre',
+    deeplish: 'Milkstone & Deeplish', newbold: 'Newbold',
+    castleton: 'Castleton', kingsway: 'Kingsway', middleton: 'Middleton',
+    manchester: 'Manchester City Centre' };
+  var nrFthPrimary = { tweedale: 'deeplish', moss: 'newbold',
+    spotland: 'spotland', norden: 'norden', heywood: 'heywood',
+    exchange: 'centre', castleton: 'castleton', longstreet: 'middleton' };
+  /* Shipped F30_DEFS relationships fallback (one rival pair, as shipped). */
+  var nrFthRel = { tweedale: { moss: 'rival', spotland: 'cautious' },
+    moss: { tweedale: 'rival', spotland: 'cautious' },
+    spotland: { norden: 'cautious', tweedale: 'cautious', moss: 'cautious' },
+    norden: { spotland: 'cautious' }, heywood: {},
+    exchange: { longstreet: 'cautious' }, castleton: {},
+    longstreet: { exchange: 'cautious' } };
+
+  /* Hard ceiling = Wave 3 caps; effective = intersection with social caps. */
+  var nrFthCaps = { presenceWeight: [0.7, 1.3],
+    patrolThresholdDelta: [-15, 15], witnessReportDelta: [-0.15, 0.15],
+    priceDeltaPct: [-5, 5], payDeltaPct: [-5, 5],
+    hostilityDelta: [-15, 15] };
+  /* __T75's own initial derivation + status thresholds (inherited). */
+  var nrFthHomeInf = 70, nrFthRivalInf = 15, nrFthCautiousInf = 10;
+  /* New numbers, all flagged in NOTES.md. */
+  var nrFthGripDivisor = 500;      /* grip 0..100 -> -0.1..+0.1 presence */
+  var nrFthHeatDivisor = 2000;     /* Heat 0..100 -> 0..-0.05 presence */
+  var nrFthDispoHostility = { friendly: -5, neutral: 0, cautious: 3,
+    rival: 8 };
+  var nrFthActivityCap = 24;
+  var nrFthGripActions = { 'back-crew': 2, 'help-crew': 1,
+    'work-for-crew': 1, 'mediate': 1, 'undermine-crew': -2,
+    'truce-broken': -1 };
+  var nrFthBusGrip = { 'help': 1, 'fee-sorted': 1, 'truce-broken': -1 };
+  var nrFthHostileTypes = { 'assault': 1, 'threat': 1, 'threatened': 1,
+    'leader-put-down': 1, 'provoked-fight': 1, 'truce-broken': 1,
+    'steal': 1 };
+
+  function nrFthNum(v, dflt) {
+    return (typeof v === 'number' && isFinite(v)) ? v : dflt;
+  }
+  function nrFthClamp(v, a, b) {
+    v = Number(v);
+    return isFinite(v) ? Math.max(a, Math.min(b, v)) : a;
+  }
+  function nrFthRound3(v) { return Math.round(v * 1000) / 1000; }
+  function nrFthDenied(id) {
+    return typeof id === 'string' && id.toLowerCase().indexOf('panda') >= 0;
+  }
+  function nrFthGet(host, key) {
+    try {
+      var v = host ? host[key] : null;
+      return (typeof v === 'function') ? v() : v;
+    } catch (e) { return null; }
+  }
+
+  /* Pure table maths (self-test sweep); hostile/NaN ledger values clamped. */
+  function nrFthTable(nrFthIn) {
+    nrFthIn = nrFthIn || {};
+    var caps = {};
+    Object.keys(nrFthCaps).forEach(function (k) {
+      var lo = nrFthCaps[k][0], hi = nrFthCaps[k][1];
+      var sc = nrFthIn.socialCaps && nrFthIn.socialCaps[k];
+      if (Array.isArray(sc) && sc.length === 2) {
+        lo = Math.max(lo, nrFthNum(sc[0], lo));
+        hi = Math.min(hi, nrFthNum(sc[1], hi));
+        if (hi < lo) { lo = nrFthCaps[k][0]; hi = nrFthCaps[k][1]; }
+      }
+      caps[k] = [lo, hi];
+    });
+    function cap(k, v, dflt) {
+      return nrFthRound3(nrFthClamp(nrFthNum(v, dflt), caps[k][0], caps[k][1]));
+    }
+    var soc = nrFthIn.social || {};
+    var grip = nrFthClamp(nrFthNum(nrFthIn.grip, 50), 0, 100);
+    var heat = nrFthClamp(nrFthNum(nrFthIn.heat, 0), 0, 100);
+    var tension = nrFthClamp(nrFthNum(nrFthIn.tension, 0), 0, 100);
+    var dispo = nrFthDispoHostility.hasOwnProperty(nrFthIn.disposition)
+      ? nrFthIn.disposition : 'neutral';
+    /* Presence = social + grip term - Heat suppression; no controller, no grip term. */
+    var gripTerm = nrFthIn.hasController ? (grip - 50) / nrFthGripDivisor : 0;
+    var presence = cap('presenceWeight',
+      nrFthNum(soc.presenceWeight, 1) + gripTerm - heat / nrFthHeatDivisor, 1);
+    var patrol = cap('patrolThresholdDelta', soc.patrolThresholdDelta, 0);
+    var hostility = cap('hostilityDelta',
+      -patrol + nrFthDispoHostility[dispo], 0);
+    var pricePct = cap('priceDeltaPct', soc.priceDeltaPct, 0);
+    var payPct = cap('payDeltaPct', soc.payDeltaPct, 0);
+    var register = ['friendly', 'neutral', 'cautious', 'hostile']
+      .indexOf(soc.dialogueRegister) >= 0 ? soc.dialogueRegister : 'neutral';
+    /* Shipped tension 45/75 escalates greeting register. */
+    if (tension >= 75 && (dispo === 'rival' || dispo === 'cautious')) {
+      register = 'hostile';
+    } else if (tension >= 45 && register === 'friendly' &&
+               dispo !== 'friendly') {
+      register = 'cautious';
+    }
+    return { caps: caps, presenceFactor: presence, presenceWeight: presence,
+      patrolThresholdDelta: patrol, hostilityDelta: hostility,
+      witnessReportDelta: cap('witnessReportDelta',
+        soc.witnessReportDelta, 0),
+      priceDeltaPct: pricePct, payDeltaPct: payPct,
+      serviceDeltaPct: pricePct,
+      priceFactor: nrFthRound3(1 + pricePct / 100),
+      payFactor: nrFthRound3(1 + payPct / 100),
+      dialogueRegister: register,
+      warnBeforeEngage: !!soc.warnBeforeEngage,
+      keepDistance: !!soc.keepDistance,
+      missionGate: ['open', 'neutral', 'closed'].indexOf(soc.missionGate) >= 0
+        ? soc.missionGate : 'neutral',
+      grip: grip, heat: heat, tension: tension,
+      tensionLevel: tension >= 75 ? 'HUNTING'
+        : (tension >= 45 ? 'SIMMERING' : 'LOW') };
+  }
+
+  function nrFthCreate(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var activity = [];        /* session ring only, never persisted */
+    var listeners = [];
+    var subscribed = false;
+    var emitting = false;
+    var stats = { incidents: 0, gripApplied: 0, gripRefused: 0,
+      banners: 0 };
+
+    function social() { return nrFthGet(host, 'social'); }
+    function territory() { return nrFthGet(host, 'territory'); }
+    function standing() { return nrFthGet(host, 'standing'); }
+    function factions() { return nrFthGet(host, 'factions'); }
+    function game() { return nrFthGet(host, 'gameState') || {}; }
+    function socialLive() {
+      var s = social();
+      if (!s || typeof s.consequences !== 'function') return null;
+      try {
+        if (s.state && s.state().killed) return null;
+      } catch (e) { return null; }
+      return s;
+    }
+    function live() { return enabled && !!socialLive(); }
+
+    function resolveRel(a, b) {
+      if (!a || !b) return 'neutral';
+      if (a === b) return 'friendly';
+      var f = factions();
+      try {
+        if (f && typeof f.resolve === 'function') {
+          var r = f.resolve(a, b);
+          if (r) return r;
+        }
+      } catch (e) {}
+      return (nrFthRel[a] && nrFthRel[a][b]) ||
+             (nrFthRel[b] && nrFthRel[b][a]) || 'neutral';
+    }
+    function crewName(fid) {
+      if (!fid) return null;
+      var f = factions();
+      try {
+        if (f && typeof f.registry === 'function') {
+          var reg = f.registry();
+          if (reg && reg[fid] && reg[fid].displayName) {
+            return reg[fid].displayName;
+          }
+        }
+      } catch (e) {}
+      return nrFthCrewName[fid] || fid;
+    }
+
+    /* Lookup: id/name/crew:<area>/faction/row/{area}/{x,z} via areaOf. */
+    function lookup(input) {
+      if (input == null || nrFthDenied(String(
+          (typeof input === 'object' && input.id) || input))) return null;
+      if (typeof input === 'object') {
+        if (typeof input.id === 'string') return lookup(input.id);
+        if (typeof input.area === 'string') return lookup(input.area);
+        if (isFinite(Number(input.x)) && isFinite(Number(input.z)) &&
+            typeof host.areaOf === 'function') {
+          try {
+            var row = host.areaOf(Number(input.x), Number(input.z));
+            return row ? lookup(row.id || row) : null;
+          } catch (e) { return null; }
+        }
+        return null;
+      }
+      var s = String(input).trim().toLowerCase();
+      if (nrFthAreas.indexOf(s) >= 0) return s;
+      if (s.indexOf('crew:') === 0) return lookup(s.slice(5));
+      if (nrFthPrimary[s]) return nrFthPrimary[s];
+      for (var i = 0; i < nrFthAreas.length; i++) {
+        if (nrFthAreaName[nrFthAreas[i]].toLowerCase() === s) {
+          return nrFthAreas[i];
+        }
+      }
+      var rows = nrFthGet(host, 'areas');
+      if (Array.isArray(rows)) {
+        for (var j = 0; j < rows.length; j++) {
+          if (rows[j] && String(rows[j].name || '').toLowerCase() === s) {
+            return lookup(rows[j].id);
+          }
+        }
+      }
+      return null;
+    }
+
+    function derivedInf(area) {
+      var home = nrFthHome[area], inf = {};
+      if (!home) return inf;
+      inf[home] = nrFthHomeInf;
+      Object.keys(nrFthCrewName).forEach(function (fid) {
+        if (fid === home) return;
+        var rel = resolveRel(fid, home);
+        if (rel === 'rival') inf[fid] = nrFthRivalInf;
+        else if (rel === 'cautious') inf[fid] = nrFthCautiousInf;
+      });
+      return inf;
+    }
+    function statusOf(inf) {
+      var vals = Object.keys(inf).map(function (k) { return inf[k]; })
+        .sort(function (a, b) { return b - a; });
+      var v1 = vals[0] || 0, v2 = vals[1] || 0;
+      if (v1 < 25) return 'neutral';
+      if (v2 >= 30 && (v1 - v2) <= 12) return 'contested';
+      if (v1 >= 55 && (v1 - v2) >= 20) return 'dominant';
+      return 'shared';
+    }
+
+    /* Read-only ledger snapshot; only local state is the activity ring. */
+    function snapshot(input) {
+      var area = lookup(input);
+      if (!area) return null;
+      var home = nrFthHome[area];
+      var g = game();
+      var tension = (g.tension && typeof g.tension === 'object')
+        ? nrFthClamp(nrFthNum(g.tension[area], 0), 0, 100) : 0;
+      var inf = null, controller = null, status = null, srcT = 'derived';
+      var t = territory();
+      try {
+        var dist = (t && typeof t.state === 'function')
+          ? (t.state().districts || {})[area] : null;
+        if (dist && dist.inf && typeof dist.inf === 'object') {
+          inf = {};
+          Object.keys(dist.inf).forEach(function (fid) {
+            if (nrFthCrewName[fid]) {
+              inf[fid] = nrFthClamp(nrFthNum(dist.inf[fid], 0), 0, 100);
+            }
+          });
+          controller = nrFthCrewName[dist.controller]
+            ? dist.controller : null;
+          status = dist.status || null;
+          srcT = 'territory';
+        }
+      } catch (e) { inf = null; }
+      if (!inf) { inf = derivedInf(area); controller = home; }
+      if (!status) status = statusOf(inf);
+      var sorted = Object.keys(inf).sort(function (a, b) {
+        return inf[b] - inf[a];
+      });
+      var top = sorted[0] || null, second = sorted[1] || null;
+      var rival = null;
+      sorted.forEach(function (fid) {
+        if (!rival && fid !== home) rival = fid;
+      });
+      var dispo = 'neutral', stand = null, srcS = 'absent';
+      var r74 = standing();
+      try {
+        var crewRow = (r74 && home && typeof r74.state === 'function')
+          ? (r74.state().crews || {})[home] : null;
+        if (crewRow) {
+          stand = { r: nrFthNum(crewRow.r, 50), t: nrFthNum(crewRow.t, 50),
+            f: nrFthNum(crewRow.f, 0) };
+          if (nrFthDispoHostility.hasOwnProperty(crewRow.disposition)) {
+            dispo = crewRow.disposition;
+          }
+          srcS = 'standing';
+        }
+      } catch (e) {}
+      return { area: area, areaName: nrFthAreaName[area],
+        gang: home ? crewName(home) : 'Contested',
+        homeFaction: home, homeCrewName: home ? crewName(home) : null,
+        controller: controller,
+        controllerName: controller ? crewName(controller) : null,
+        status: status, inf: inf,
+        homeInf: home ? (inf[home] || 0) : 0,
+        rivalFaction: rival, rivalInf: rival ? (inf[rival] || 0) : 0,
+        grip: controller ? (inf[controller] || 0)
+          : (top ? inf[top] : 0),
+        margin: (top ? inf[top] : 0) - (second ? inf[second] : 0),
+        disposition: dispo, standing: stand,
+        heat: nrFthClamp(nrFthNum(g.heat, 0), 0, 100),
+        tension: tension,
+        tensionLevel: tension >= 75 ? 'HUNTING'
+          : (tension >= 45 ? 'SIMMERING' : 'LOW'),
+        rep: nrFthNum(g.rep, 0), day: Math.max(1, nrFthNum(g.day, 1)),
+        sources: { territory: srcT, standing: srcS,
+          social: socialLive() ? 'social' : 'absent' } };
+    }
+
+    function neutral(area, reason) {
+      var snap = area ? snapshot(area) : null;
+      var tab = nrFthTable({ social: {}, grip: 50, hasController: false });
+      tab.area = area || null;
+      tab.inert = true; tab.reason = reason;
+      tab.homeFaction = snap ? snap.homeFaction : null;
+      tab.controller = snap ? snap.controller : null;
+      tab.status = snap ? snap.status : null;
+      tab.disposition = 'neutral';
+      tab.margin = snap ? snap.margin : 0;
+      tab.greeting = { register: 'neutral', phrase: null, knownName: false };
+      tab.context = { heat: snap ? snap.heat : 0,
+        tension: snap ? snap.tension : 0,
+        tensionLevel: snap ? snap.tensionLevel : 'LOW',
+        rep: snap ? snap.rep : 0 };
+      tab.readOnly = { price: true, pay: true, patrol: true,
+        witness: true, presence: true };
+      tab.sources = snap ? snap.sources : { territory: 'absent',
+        standing: 'absent', social: 'absent' };
+      return tab;
+    }
+
+    /* THE one capped table; every helper reads this, none recomputes. */
+    function consequences(input) {
+      var area = lookup(input);
+      if (!area) return neutral(null, 'unknown-area');
+      if (!enabled) return neutral(area, 'killed');
+      var s = socialLive();
+      if (!s) return neutral(area, 'social-absent');
+      ensureSubscribed();
+      var snap = snapshot(area);
+      var soc = null;
+      try { soc = s.consequences(area); } catch (e) { soc = null; }
+      if (!soc || typeof soc !== 'object') {
+        return neutral(area, 'social-absent');
+      }
+      var tab = nrFthTable({ social: soc,
+        socialCaps: soc.caps || s.consequenceCaps || null,
+        grip: snap.grip, hasController: !!snap.controller,
+        heat: snap.heat, tension: snap.tension,
+        disposition: snap.disposition });
+      tab.area = area; tab.inert = false; tab.reason = null;
+      tab.homeFaction = snap.homeFaction;
+      tab.homeCrewName = snap.homeCrewName;
+      tab.controller = snap.controller;
+      tab.controllerName = snap.controllerName;
+      tab.status = snap.status;
+      tab.disposition = snap.disposition;
+      tab.margin = snap.margin;
+      tab.homeInf = snap.homeInf; tab.rivalInf = snap.rivalInf;
+      tab.rivalFaction = snap.rivalFaction;
+      tab.greeting = greetingFrom(tab, snap);
+      tab.context = { heat: snap.heat, tension: snap.tension,
+        tensionLevel: snap.tensionLevel, rep: snap.rep };
+      tab.readOnly = { price: true, pay: true, patrol: true,
+        witness: true, presence: true };
+      tab.sources = snap.sources;
+      return tab;
+    }
+    function greetingFrom(tab, snap) {
+      var phrase = null;
+      if (tab.tensionLevel === 'HUNTING') phrase = 'HUNTING';
+      else if (snap.disposition === 'friendly') phrase = 'sound with you';
+      else if (snap.disposition === 'cautious') phrase = 'watching you';
+      else if (snap.disposition === 'rival') phrase = 'bad blood';
+      else if (tab.tensionLevel === 'SIMMERING') phrase = 'simmering';
+      else if (snap.status === 'contested') {
+        phrase = 'contested ground';
+      } else if (snap.controller && snap.controller !== snap.homeFaction) {
+        phrase = snap.controllerName + ' pushing in';
+      }
+      return { register: tab.dialogueRegister, phrase: phrase,
+        knownName: snap.rep >= 25 };
+    }
+
+    function presenceFactor(input) {
+      return consequences(input).presenceFactor;
+    }
+    function suggestedCount(input, base) {
+      var b = Math.max(0, Math.floor(nrFthNum(base, 0)));
+      if (!b) return 0;
+      return Math.max(0, Math.round(b * presenceFactor(input)));
+    }
+    function greeting(input, personId) {
+      var tab = consequences(input);
+      var out = { register: tab.greeting.register,
+        phrase: tab.greeting.phrase, knownName: tab.greeting.knownName,
+        hostilityDelta: tab.hostilityDelta,
+        warnBeforeEngage: tab.warnBeforeEngage,
+        keepDistance: tab.keepDistance, area: tab.area,
+        inert: tab.inert };
+      /* Named person overrides register only, via shared social table. */
+      var s = socialLive();
+      if (personId && s && !tab.inert && !nrFthDenied(String(personId))) {
+        try {
+          var pc = s.consequences(personId);
+          if (pc && ['friendly', 'neutral', 'cautious', 'hostile']
+              .indexOf(pc.dialogueRegister) >= 0) {
+            out.register = pc.dialogueRegister;
+            out.warnBeforeEngage = !!pc.warnBeforeEngage;
+            out.keepDistance = !!pc.keepDistance;
+          }
+        } catch (e) {}
+      }
+      return out;
+    }
+    function priceHook(input, kind, basePrice) {
+      var tab = consequences(input);
+      var base = nrFthNum(basePrice, NaN);
+      return { area: tab.area, kind: kind || 'price',
+        pct: tab.priceDeltaPct, factor: tab.priceFactor,
+        base: isFinite(base) ? base : null,
+        suggested: isFinite(base)
+          ? Math.round(base * tab.priceFactor) : null,
+        applied: false, readOnly: true, inert: tab.inert };
+    }
+    function payHook(input, basePay) {
+      var tab = consequences(input);
+      var base = nrFthNum(basePay, NaN);
+      return { area: tab.area, pct: tab.payDeltaPct,
+        factor: tab.payFactor, base: isFinite(base) ? base : null,
+        suggested: isFinite(base) ? Math.round(base * tab.payFactor) : null,
+        applied: false, readOnly: true, inert: tab.inert };
+    }
+    /* Banner suffix or null (delegate exactly). */
+    function bannerPhrase(input) {
+      var tab = consequences(input);
+      if (tab.inert || !tab.greeting.phrase) return null;
+      return tab.greeting.phrase;
+    }
+
+    function recordActivity(env) {
+      var area = lookup(env && env.area);
+      if (!area) return null;
+      var snap = snapshot(area);
+      var rec = { id: String(env.id || ''), type: String(env.type || ''),
+        area: area, day: Math.max(1, nrFthNum(env.day, snap.day)),
+        severity: nrFthClamp(nrFthNum(env.severity, 0), 0, 5),
+        actor: env.actor || null, target: env.target || null,
+        rivalry: !!(snap.status === 'contested' || !snap.homeFaction ||
+          nrFthHostileTypes[env.type] || snap.disposition === 'rival') };
+      activity.push(rec);
+      while (activity.length > nrFthActivityCap) activity.shift();
+      stats.incidents++;
+      listeners.slice().forEach(function (cb) {
+        try { cb(rec); } catch (e) {}
+      });
+      return rec;
+    }
+    function activityFor(input) {
+      var area = lookup(input);
+      var rows = area ? activity.filter(function (r) {
+        return r.area === area;
+      }) : activity.slice();
+      var rival = rows.filter(function (r) { return r.rivalry; }).length;
+      return { area: area, count: rows.length, rivalryCount: rival,
+        level: rival >= 5 ? 'hot' : (rival >= 2 ? 'active' : 'quiet'),
+        recent: rows.slice(-8) };
+    }
+
+    /* Grip: player actions only, via __T75.grant. action {id,area,kind,faction?,otherFaction?}, sizes +-2 max here. */
+    function applyPlayerAction(action, opts) {
+      opts = opts || {};
+      if (!live()) { stats.gripRefused++; return 'inert'; }
+      if (!action || !action.id || nrFthDenied(String(action.id))) {
+        stats.gripRefused++; return 'refused';
+      }
+      var area = lookup(action.area);
+      var size = nrFthGripActions[action.kind];
+      if (!area || !size) { stats.gripRefused++; return 'refused'; }
+      var snap = snapshot(area);
+      var faction = nrFthCrewName[action.faction]
+        ? action.faction : snap.homeFaction;
+      if (!faction) { stats.gripRefused++; return 'refused'; }
+      var changes = [{ d: area, f: faction, v: size }];
+      if (action.kind === 'back-crew' &&
+          nrFthCrewName[action.otherFaction] &&
+          action.otherFaction !== faction) {
+        changes.push({ d: area, f: action.otherFaction, v: -1 });
+      }
+      if (action.kind === 'mediate' &&
+          nrFthCrewName[action.otherFaction] &&
+          action.otherFaction !== faction) {
+        changes.push({ d: area, f: action.otherFaction, v: 1 });
+      }
+      var t = territory();
+      if (!t || typeof t.grant !== 'function') {
+        stats.gripRefused++; return 'inert-no-territory';
+      }
+      var grantId = 'w4ft:' + String(action.id);
+      var result;
+      try { result = t.grant(grantId, changes); }
+      catch (e) { stats.gripRefused++; return 'refused'; }
+      if (result === 'applied') stats.gripApplied++;
+      /* Emit real player action once (same dedupe id); never from bus. */
+      var s = socialLive();
+      if (result === 'applied' && !opts.fromBus && !emitting && s &&
+          typeof s.emit === 'function') {
+        emitting = true;
+        try {
+          s.emit({ id: grantId, type: 'faction-' + action.kind,
+            actor: 'player', target: 'crew:' + area, witnesses: [],
+            area: area, severity: 1, day: snap.day, source: 'player',
+            confidence: 'confirmed',
+            ctx: { note: action.kind + ' ' + faction } });
+        } catch (e) {}
+        emitting = false;
+      }
+      return result;
+    }
+
+    function onIncident(env) {
+      if (!enabled || !env || typeof env !== 'object') return;
+      if (String(env.id || '').indexOf('w4ft:') === 0) return;
+      if (nrFthDenied(String(env.actor || '')) ||
+          nrFthDenied(String(env.target || ''))) return;
+      recordActivity(env);
+      /* Narrow bus grip route; rest is activity only. */
+      var size = nrFthBusGrip[env.type];
+      if (size && env.actor === 'player' && env.id && lookup(env.area)) {
+        applyPlayerAction({ id: 'bus:' + env.id, area: env.area,
+          kind: size > 0 ? 'help-crew' : 'truce-broken' },
+          { fromBus: true });
+      }
+    }
+    function ensureSubscribed() {
+      if (subscribed || !enabled) return false;
+      var s = socialLive();
+      if (!s || typeof s.onIncident !== 'function') return false;
+      try { s.onIncident(onIncident); subscribed = true; }
+      catch (e) { return false; }
+      return true;
+    }
+
+    var api = {
+      version: 'wave4-faction-teeth-1',
+      killKey: nrFthKillKey,
+      caps: nrFthCaps,
+      gripActions: nrFthGripActions,
+      enabled: function () { return enabled; },
+      live: live,
+      lookup: lookup,
+      snapshot: snapshot,
+      consequences: consequences,
+      presenceFactor: presenceFactor,
+      suggestedCount: suggestedCount,
+      greeting: greeting,
+      priceHook: priceHook,
+      payHook: payHook,
+      bannerPhrase: bannerPhrase,
+      activity: activityFor,
+      onActivity: function (cb) {
+        if (typeof cb === 'function') listeners.push(cb);
+        return listeners.length;
+      },
+      applyPlayerAction: applyPlayerAction,
+      /* No daily drift, ever. */
+      dayTick: function () { return { drift: 0, moved: [] }; },
+      setEnabled: function (on) {
+        enabled = !!on;
+        if (enabled) ensureSubscribed();
+        return enabled;
+      },
+      state: function () {
+        var areas = {};
+        nrFthAreas.forEach(function (a) { areas[a] = consequences(a); });
+        return { version: 'wave4-faction-teeth-1', killed: !enabled,
+          live: live(), subscribed: subscribed,
+          activity: activity.length, stats: stats, areas: areas };
+      },
+      _onIncident: onIncident,
+      _ensureSubscribed: ensureSubscribed
+    };
+    ensureSubscribed();
+    return api;
+  }
+
+  var nrFthCore = { caps: nrFthCaps, table: nrFthTable,
+    create: nrFthCreate, killKey: nrFthKillKey,
+    areas: nrFthAreas.slice(), home: nrFthHome,
+    crewName: nrFthCrewName };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = nrFthCore;
+  }
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+
+  /* Browser install (main-IIFE splice, after Wave 3 social). */
+  var nrFthKilled = false;
+  try {
+    nrFthKilled = localStorage.getItem(nrFthKillKey) === '0';
+  } catch (e) {}
+  if (nrFthKilled) {
+    window.__NRFactionTeeth = { version: 'wave4-faction-teeth-1',
+      state: function () {
+        return { version: 'wave4-faction-teeth-1', killed: true,
+          live: false };
+      } };
+    return;
+  }
+  var nrFthApi = nrFthCreate({
+    enabled: true,
+    social: function () { return window.__NRSocial || null; },
+    territory: function () { return window.__T75 || null; },
+    standing: function () { return window.__R74 || null; },
+    factions: function () { return window.__F30 || null; },
+    areas: function () {
+      return (typeof AREAS !== 'undefined') ? AREAS : null;
+    },
+    gameState: function () {
+      return (typeof S !== 'undefined' && S) ? S : {};
+    },
+    areaOf: function (x, z) {
+      return (typeof areaOf === 'function') ? areaOf(x, z) : null;
+    }
+  });
+  var nrFthOrigBanner = null, nrFthWrappedBanner = null;
+  function nrFthInstall() {
+    nrFthApi._ensureSubscribed();
+    if (typeof showBanner !== 'function' || nrFthWrappedBanner) {
+      return false;
+    }
+    nrFthOrigBanner = showBanner;
+    nrFthWrappedBanner = function (row) {
+      try {
+        var phrase = (row && row.color && row.short && row.gang &&
+          nrFthApi.enabled())
+          ? nrFthApi.bannerPhrase(row.id) : null;
+        if (phrase && typeof feedPush === 'function') {
+          feedPush('<span class="fa-name" style="color:' + row.color +
+            '">Entering ' + row.short + '</span>' +
+            '<span class="fa-gang">' + row.gang + ' turf · ' +
+            phrase + '</span>', 'area', 2600, true);
+          return undefined;
+        }
+      } catch (e) { /* fall through to shipped banner */ }
+      return nrFthOrigBanner(row);
+    };
+    nrFthWrappedBanner.__nrFthWrapped = true;
+    showBanner = nrFthWrappedBanner;
+    return true;
+  }
+  function nrFthOff() {
+    nrFthApi.setEnabled(false);
+    try {
+      if (nrFthWrappedBanner && typeof showBanner === 'function' &&
+          showBanner === nrFthWrappedBanner) {
+        showBanner = nrFthOrigBanner;
+      }
+    } catch (e) {}
+    nrFthWrappedBanner = null; nrFthOrigBanner = null;
+    return true;
+  }
+  nrFthApi.install = nrFthInstall;
+  nrFthApi.off = nrFthOff;
+  nrFthApi.create = nrFthCreate;
+  window.__NRFactionTeeth = nrFthApi;
+  try { nrFthInstall(); } catch (e) { /* fail-safe: Wave 3 stack stays */ }
+})();
+/* WAVE 4 LANE E — EVENTS ARBITER (__NREventsArbiter): thin arbiter over
+ shipped directors (EN37/EV77 observed, never duplicated or forceStart-ed; RP38 reaction via Wave 3 incident bus, not its debug stimulus). Stages
+ breakdown, emergency attendance (police/ambulance/tow), works cones +
+ slow zone; closure ONLY behind proven routing. Police knowledge bound: occurrence() log-only (perceive/reportIncident model the PLAYER), then
+ witness -> report delay -> travel -> out-of-view staged insertion; no
+ omniscience, no seized units, no NR44 slot borrowing. No traffic driver
+ API in baseline: staged arrival default, future driveTo/routeCheck
+ probed. Mission protection probes __NRMissionEngine.state().protected.
+ Kill dale.eventsArbiterEnabled.v1; save none (transient, bus only); bounded <=2 active/deferred. One figure name: fig. Splice inside main
+ IIFE near end, Wave 3 pattern, idempotent. Detail: NOTES.md. */
+(function () { 'use strict'; var nrEvKillKey = 'dale.eventsArbiterEnabled.v1', nrEvVersion = 'wave4-events-1';
+var nrEvCaps = { maxActive: 2, globalActive: 2, maxBlocking: 1, maxDeferred: 2,
+ startSpacing: 45, emergencyLull: 20, attemptEvery: 9, baseChance: 0.16, districtCooldown: 240, anchorExclusion: 250, playerLeftDist: 950,
+ playerLeftFor: 20, toastSpacing: 30, logRing: 60, historyRing: 8, deferredTtl: 90, arrivalBlockedFor: 50, resolveWaitFor: 45 };
+var nrEvKinds = { breakdown:  { lane:'traffic',   disruptive:true, blocking:true, cooldown:240,  daily:6, dur:[55,95],   sev:2 },
+ attendance: { lane:'emergency', disruptive:true, blocking:false, cooldown:480,  daily:4, dur:[60,100],  sev:2 },
+ works:      { lane:'traffic',   disruptive:true, blocking:false, cooldown:900,  daily:3, dur:[120,240], sev:1 },
+ closure:    { lane:'traffic',   disruptive:true, blocking:true, cooldown:1800, daily:1, dur:[120,240], sev:3 } }; var nrEvKindNames = Object.keys(nrEvKinds);
+function nrEvClamp(v,a,b){ v=Number(v); if(!isFinite(v))v=a; return v<a?a:(v>b?b:v); } function nrEvNum(v,d){ v=Number(v); return isFinite(v)?v:d; }
+function nrEvDist(ax,az,bx,bz){ var dx=ax-bx,dz=az-bz; return Math.sqrt(dx*dx+dz*dz); }
+function nrEvPeriod(h){ h=nrEvNum(h,13); return h<10?'morning':h<16?'day':h<20?'evening':'late'; }
+function nrEvWeights(ctx){ ctx=ctx||{}; var period=nrEvPeriod(ctx.hour); var rain=nrEvClamp(ctx.rain,0,1), fog=nrEvClamp(ctx.fog,0,1);
+ var w={breakdown:30,attendance:18,works:16,closure:4}; if(period==='morning'){w.breakdown+=10;w.works+=4;}
+ if(period==='day')w.works+=12; if(period==='evening'){w.attendance+=8;w.breakdown+=4;}  if(rain>0.3){w.breakdown+=12;w.attendance+=6;w.works-=8;} if(fog>0.4){w.breakdown+=8;w.attendance+=6;} if(nrEvClamp(ctx.tension,0,100)>=55){w.attendance+=10;w.works-=6;}
+ if(ctx.driving){w.works+=6;w.closure+=2;} else w.attendance+=6;
+ if(period==='late'){w.works=0;w.closure=0;w.attendance+=4;} var hist=ctx.history||[];
+ nrEvKindNames.forEach(function(k){ if(hist.indexOf(k)<0&&w[k]>0)w[k]+=6; 
+  if(w[k]<0)w[k]=0; }); return w; }
+function nrEvPick(ctx,rng,eligible){ var w=nrEvWeights(ctx), lastTwo=((ctx&&ctx.history)||[]).slice(-2);
+ var total=0,pool=[]; nrEvKindNames.forEach(function(k){ if(w[k]<=0||lastTwo.indexOf(k)>=0)return;
+  if(eligible&&!eligible(k))return; pool.push(k); total+=w[k]; }); if(!pool.length||total<=0)return null; var roll=(rng?rng():Math.random())*total;
+ for(var i=0;i<pool.length;i++){ roll-=w[pool[i]]; if(roll<=0)return pool[i]; } return pool[pool.length-1]; }
+function nrEvSubtype(ctx,rng,linked){ var r=rng?rng():Math.random(); if(linked)return r<0.55?'tow':'police';
+ if(ctx&&nrEvNum(ctx.tension,0)>=55)return r<0.5?'police':'ambulance'; return r<0.55?'ambulance':(r<0.85?'police':'tow'); }
+/* Attendance bound: witnessed report ~4s (shipped ped window), else a passing motorist; travel = distance/respon */
+function nrEvResponseDelay(witnessed,serviceDist,rng){ var report=witnessed?4:25+(rng?rng():Math.random())*20;
+ var travel=nrEvClamp(nrEvNum(serviceDist,900)/55,18,75); return {report:report,travel:travel,total:report+travel}; }
+/* Insertion gate: beyond bird's-eye pop range, or nearer only with no line of sight. Heading unused: heart camer */
+function nrEvInsertionOk(playerDist,losClear){ return playerDist>420||(playerDist>260&&losClear===false); }
+var nrEvCore={caps:nrEvCaps,kinds:nrEvKinds,killKey:nrEvKillKey, period:nrEvPeriod,weights:nrEvWeights,pick:nrEvPick,subtype:nrEvSubtype,
+ responseDelay:nrEvResponseDelay,insertionOk:nrEvInsertionOk};
+function nrEvCreate(host){ host=host||{}; function rng(){return host.rng?host.rng():Math.random();}
+ function now(){return host.now?nrEvNum(host.now(),0):0;} function day(){return host.day?Math.max(1,Math.floor(nrEvNum(host.day(),1))):1;}
+ function call(name,arg){try{return host[name]?host[name](arg):undefined;} catch(e){return undefined;}} var nrEv={enabled:true,seq:0,active:[],deferred:[],log:[],history:[],
+  lastStartAt:-1e9,lastEmergencyEndAt:-1e9,lastToastAt:-1e9,nextAttemptAt:0, daySeen:day(),kindCdUntil:{},districtCdUntil:{},daily:{},
+  counters:{started:0,finished:0,cancelled:0,deferred:0,suppressed:0,
+   downgraded:0,rejected:0,busEmitted:0,toasts:0,arrivalBlocked:0}, cleanup:{acquired:0,released:0,orphans:0}, listeners:[],lastReason:null};
+ function nrEvLog(type,inc,reason){ nrEv.log.push({t:Math.round(now()*10)/10,type:type,
+   id:inc?inc.id:null,kind:inc?inc.kind:null, subtype:inc?inc.subtype:null,reason:reason||null});
+  while(nrEv.log.length>nrEvCaps.logRing)nrEv.log.shift(); var entry=nrEv.log[nrEv.log.length-1];
+  nrEv.listeners.slice().forEach(function(fn){try{fn(entry);}catch(e){}}); } function nrEvCtx(){
+  var p=call('player')||{x:0,z:0,driving:false}, wx=call('weather')||{}; var area=call('areaAt',p)||null; var ctx={t:now(),day:day(),hour:host.hour?nrEvNum(host.hour(),13):13,
+   rain:nrEvClamp(wx.rain,0,1),fog:nrEvClamp(wx.fog,0,1), weather:wx.weather||null,player:p,area:area, tension:area&&host.tension?nrEvNum(host.tension(area),0):0,
+   heat:host.heat?nrEvNum(host.heat(),0):0,driving:!!p.driving, history:nrEv.history.slice()}; ctx.period=nrEvPeriod(ctx.hour); return ctx; }
+ function nrEvGates(){return call('gates')||{playing:true};} function nrEvGateReason(g){
+  if(!g.playing)return 'gate-not-playing'; if(g.paused)return 'gate-paused'; if(g.phone)return 'gate-phone';
+  if(g.custody)return 'gate-custody'; if(g.arrest)return 'gate-arrest'; if(g.race)return 'gate-race'; if(g.chase)return 'gate-chase'; return null; }
+ function nrEvMission(){ var m=call('mission'); if(!m)return {protected:false};
+  if(m===true||m.protected===true)return {protected:true,zone:null}; if(typeof m.x==='number')return {protected:true,zone:m};
+  if(m.protected&&typeof m.protected==='object')
+   return {protected:true,zone:m.protected}; return {protected:false}; } function nrEvInZone(anchor,zone){
+  if(!anchor||!zone||typeof zone.x!=='number')return false; return nrEvDist(anchor.x,anchor.z,zone.x,zone.z)<=nrEvNum(zone.radius,220); } function nrEvRegister(inc,resources){
+  (resources||[]).forEach(function(res){ if(!res||typeof res.release!=='function')return;
+   res._released=false; inc.resources.push(res); nrEv.cleanup.acquired++; }); } function nrEvReleaseAll(inc){
+  inc.resources.forEach(function(res){ if(res._released)return; res._released=true;
+   try{res.release();}catch(e){} nrEv.cleanup.released++; }); inc.resources=[]; inc.car=null; inc.zone=null; }
+ function nrEvBus(inc,phase){ var env={id:'w4ev:'+inc.id+':'+phase, type:{breakdown:'breakdown',attendance:'emergency-attendance',
+      works:'roadworks',closure:'road-closure'}[inc.kind], actor:'system',target:null,witnesses:[],
+   area:inc.anchor?inc.anchor.area:null, severity:nrEvKinds[inc.kind].sev,day:day(),source:'system',
+   confidence:'confirmed', ctx:{note:inc.kind+(inc.subtype?':'+inc.subtype:'')+':'+phase}};
+  if(inc.anchor){env.x=inc.anchor.x;env.z=inc.anchor.z;} if(host.bus){try{host.bus(env);nrEv.counters.busEmitted++;}catch(e){}}
+  if(phase==='start'&&host.policeOccurrence){ try{host.policeOccurrence(env);}catch(e){} 
+  } inc.stimulus={kind:env.type,x:env.x,z:env.z,sev:env.severity, radius:220,t:now()}; }
+ function nrEvToast(inc,ctx){ if(now()-nrEv.lastToastAt<nrEvCaps.toastSpacing||!host.toast||!inc.anchor)return;
+  var d=nrEvDist(ctx.player.x,ctx.player.z,inc.anchor.x,inc.anchor.z); var street=inc.anchor.street||'the road ahead',msg=null;
+  if(inc.kind==='closure'&&d<700)msg='Road closed — '+street; else if(inc.kind==='attendance'&&d<520)
+   msg=({ambulance:'Ambulance on scene — ',police:'Police attending — ', tow:'Recovery truck on scene — '}[inc.subtype]||
+     'Emergency services — ')+street; else if(inc.kind==='works'&&ctx.driving&&d<620) msg='Roadworks ahead — '+street; else if(inc.kind==='breakdown'&&d<175)
+   msg='Broken-down car ahead — '+street; if(!msg)return; try{host.toast(msg);}catch(e){return;}
+  nrEv.lastToastAt=now(); nrEv.counters.toasts++; } function nrEvTransition(inc,to,reason){
+  inc.state=to; inc.hist.push([to,Math.round(now()*10)/10]); if(inc.hist.length>12)inc.hist.shift();
+  nrEvLog('transition:'+to,inc,reason); } function nrEvFinish(inc,outcome,reason){ nrEvReleaseAll(inc); var ix=nrEv.active.indexOf(inc); if(ix>=0)nrEv.active.splice(ix,1);
+  inc.outcome=outcome; inc.reason=reason||null; nrEvTransition(inc,outcome,reason);
+  if(outcome==='finished'){nrEv.counters.finished++;nrEvBus(inc,'finish');} else nrEv.counters.cancelled++;
+  if(inc.kind==='attendance')nrEv.lastEmergencyEndAt=now(); nrEv.cleanup.orphans=nrEv.cleanup.acquired-nrEv.cleanup.released-
+   nrEv.active.reduce(function(n,a){return n+a.resources.length;},0); } function nrEvEligible(kind,ctx,opts){
+  opts=opts||{}; var def=nrEvKinds[kind]; if(!def)return 'unknown-kind'; if(!nrEv.enabled)return 'disabled';
+  var gate=nrEvGateReason(nrEvGates()); if(gate)return gate; if(ctx.heat>=55)return 'heat';
+  var en37=nrEvNum((call('directors')||{}).en37Active,0); if(nrEv.active.length>=nrEvCaps.maxActive)return 'cap-active';
+  if(nrEv.active.length+en37>=nrEvCaps.globalActive)return 'cap-global';
+  if(def.blocking&&nrEv.active.some(function(a){ return nrEvKinds[a.kind].blocking;}))return 'cap-blocking';
+  if(!opts.force){ if(now()-nrEv.lastStartAt<nrEvCaps.startSpacing)return 'spacing';
+   if(now()-nrEv.lastEmergencyEndAt<nrEvCaps.emergencyLull)return 'lull'; if(now()<(nrEv.kindCdUntil[kind]||0))return 'cooldown-kind';
+   if((nrEv.daily[kind]||0)>=def.daily)return 'daily-cap'; } return null; } function nrEvAnchorOk(anchor){
+  if(!anchor||!isFinite(anchor.x)||!isFinite(anchor.z))return 'anchor-none'; if(anchor.area&&now()<(nrEv.districtCdUntil[anchor.area]||0))
+   return 'cooldown-district'; var i,a; for(i=0;i<nrEv.active.length;i++){a=nrEv.active[i].anchor; if(a&&nrEvDist(anchor.x,anchor.z,a.x,a.z)<nrEvCaps.anchorExclusion)
+    return 'anchor-exclusion';} var enAnchors=(call('directors')||{}).en37Anchors||[]; for(i=0;i<enAnchors.length;i++){a=enAnchors[i];
+   if(a&&nrEvDist(anchor.x,anchor.z,a.x,a.z)<nrEvCaps.anchorExclusion) return 'anchor-exclusion';} return null; } function nrEvInsert(inc,ctx){ var staged=null;
+  try{staged=host.stage?host.stage(inc):null;}catch(e){} if(staged&&staged.resources)nrEvRegister(inc,staged.resources); inc.inserted=true; inc.insertedAt=now();
+  var def=nrEvKinds[inc.kind]; inc.endBy=now()+def.dur[0]+rng()*(def.dur[1]-def.dur[0]);
+  if(inc.kind==='works')inc.zone={cap:26,radius:95}; if(inc.kind==='closure')inc.zone={cap:0,radius:60};
+  if(inc.kind==='attendance')inc.zone={cap:30,radius:80}; nrEvTransition(inc,'active');
+  nrEvBus(inc,'start'); nrEvToast(inc,ctx||nrEvCtx()); } function nrEvReject(reason,extra){ nrEv.counters.rejected++; nrEv.lastReason=reason; var out={ok:false,reason:reason};
+  if(extra)for(var k in extra)out[k]=extra[k]; return out; } function nrEvRequest(kind,opts){
+  opts=opts||{}; var ctx=nrEvCtx(); if(!nrEvKinds[kind])return nrEvReject('unknown-kind');
+  /* Closure only behind proven routing (alternate + traffic reroute); unproven downgrades to narrowing, never a ba */
+  var downgraded=false; if(kind==='closure'){ var proof=null;
+   try{proof=host.routeCheck?host.routeCheck(opts.anchor||null):null;} catch(e){} if(!proof||!proof.ok||!proof.trafficReroute){
+    if(opts.allowDowngrade===false)return nrEvReject('closure-unproven'); kind='works'; downgraded=true; nrEv.counters.downgraded++; } }
+  var mission=nrEvMission(); if(mission.protected&&nrEvKinds[kind].disruptive){ if(opts.anchor&&nrEvInZone(opts.anchor,mission.zone)){
+    nrEv.counters.suppressed++; nrEv.lastReason='mission-zone'; nrEvLog('suppressed',{id:null,kind:kind},'mission-zone');
+    return {ok:false,reason:'mission-zone',suppressed:true}; } if(opts.fromDeferred) return {ok:false,reason:'mission-deferred',deferred:true}; if(!opts.noDefer){
+    if(nrEv.deferred.length<nrEvCaps.maxDeferred){ nrEv.deferred.push({kind:kind,opts:opts,queuedAt:now(),
+      expiresAt:now()+nrEvCaps.deferredTtl}); nrEv.counters.deferred++; nrEv.lastReason='mission-deferred'; nrEvLog('deferred',{id:null,kind:kind},'mission-deferred');
+     return {ok:false,reason:'mission-deferred',deferred:true}; } nrEv.counters.suppressed++;
+    return {ok:false,reason:'mission-deferred-full',suppressed:true}; } } var why=nrEvEligible(kind,ctx,opts);
+  if(why)return nrEvReject(why); var anchor=opts.anchor||null,car=null; if(kind==='breakdown'){
+   car=opts.car||call('findBreakdownCar',ctx)||null; if(!car)return nrEvReject('anchor-none'); anchor=anchor||{x:car.x,z:car.z,area:call('areaAt',car)||null,
+    street:host.streetAt?host.streetAt(car.x,car.z):null, hx:car.hdx||0,hz:car.hdz||1,road:car.road||null};
+  }else if(!anchor){ anchor=call('findAnchor',{kind:kind,ctx:ctx})||null; } why=nrEvAnchorOk(anchor); if(why)return nrEvReject(why);
+  if(mission.protected&&nrEvInZone(anchor,mission.zone)){ nrEv.counters.suppressed++; nrEv.lastReason='mission-zone';
+   return {ok:false,reason:'mission-zone',suppressed:true}; } var subtype=opts.subtype||null; if(kind==='attendance'&&!subtype)
+   subtype=nrEvSubtype(ctx,rng,!!opts.linkedId); if(kind==='attendance'&&subtype==='police'&&host.policeBusy&&
+   call('policeBusy')) return nrEvReject('police-busy'); 
+  var inc={id:++nrEv.seq,kind:kind,subtype:subtype, lane:nrEvKinds[kind].lane,state:'validating',anchor:anchor,car:car,
+   zone:null,resources:[],t0:now(),endBy:0,inserted:false,insertedAt:0, arriveAt:0,reportAt:0,blockedSince:0,leftSince:0,resolveSince:0,
+   linkedId:opts.linkedId||null,downgraded:downgraded,hist:[], stimulus:null,outcome:null,reason:null,driven:false,driveArrived:false};
+  nrEv.active.push(inc); nrEv.lastStartAt=now(); nrEv.kindCdUntil[kind]=now()+nrEvKinds[kind].cooldown; if(anchor.area)
+   nrEv.districtCdUntil[anchor.area]=now()+nrEvCaps.districtCooldown; nrEv.daily[kind]=(nrEv.daily[kind]||0)+1;
+  nrEv.history.push(kind); while(nrEv.history.length>nrEvCaps.historyRing)nrEv.history.shift();
+  nrEv.counters.started++; nrEvLog('started',inc,downgraded?'closure-downgraded':null); if(kind==='breakdown'){
+   nrEvTransition(inc,'staging'); nrEvInsert(inc,ctx); 
+   inc.state='staging'; 
+   inc.endBy=now()+nrEvKinds.breakdown.dur[0]+
+    rng()*(nrEvKinds.breakdown.dur[1]-nrEvKinds.breakdown.dur[0]); }else if(kind==='attendance'){
+   nrEvTransition(inc,'dispatched'); var witnessed=host.witnessNear?!!call('witnessNear',anchor):false;
+   var svcDist=host.serviceDist?host.serviceDist(subtype,anchor):900; var delay=nrEvResponseDelay(witnessed,svcDist,rng);
+   inc.reportAt=now()+delay.report; inc.arriveAt=now()+delay.total; inc.witnessed=witnessed; var driver=null;
+   try{driver=host.driverApi?host.driverApi():null;}catch(e){} if(driver&&typeof driver.driveTo==='function'){
+    inc.driven=true; try{driver.driveTo(anchor,function(){inc.driveArrived=true;});} catch(e){inc.driven=false;} } }else{ nrEvTransition(inc,'staging'); inc.arriveAt=now(); }
+  return {ok:true,id:inc.id,kind:kind,subtype:subtype, downgraded:downgraded,state:inc.state}; } function nrEvCancel(id,reason){ for(var i=0;i<nrEv.active.length;i++)
+   if(nrEv.active[i].id===id){ nrEvFinish(nrEv.active[i],'cancelled',reason||'cancelled'); return true;} return false; } function nrEvCancelAll(reason){
+  while(nrEv.active.length)nrEvFinish(nrEv.active[0],'cancelled',reason); nrEv.deferred=[]; }
+ function nrEvLos(inc,ctx){ return host.losClear?call('losClear',{x:inc.anchor.x,z:inc.anchor.z,
+   px:ctx.player.x,pz:ctx.player.z}):true; } function nrEvTick(){ if(!nrEv.enabled)return;
+  var ctx=nrEvCtx(),t=ctx.t,gates=nrEvGates(); if(ctx.day!==nrEv.daySeen){ nrEv.daySeen=ctx.day; nrEvCancelAll('day-rollover');
+   nrEv.daily={};nrEv.kindCdUntil={};nrEv.districtCdUntil={}; nrEvLog('day-rollover',null,null); return; } if(gates.custody||gates.race){ if(nrEv.active.length)
+    nrEvCancelAll(gates.custody?'custody':'race'); return; } var mission=nrEvMission(),di,dfr;
+  for(di=nrEv.deferred.length-1;di>=0;di--){ dfr=nrEv.deferred[di]; if(t>dfr.expiresAt){
+    nrEv.deferred.splice(di,1); nrEvLog('deferred-expired',{id:null,kind:dfr.kind},'timeout'); }else if(!mission.protected){ nrEv.deferred.splice(di,1);
+    var retry={}; for(var k in dfr.opts)retry[k]=dfr.opts[k]; retry.fromDeferred=true; retry.noDefer=true;
+    nrEvRequest(dfr.kind,retry); } } for(var i=nrEv.active.length-1;i>=0;i--){
+   var inc=nrEv.active[i]; if(!inc)continue; var pDist=inc.anchor?nrEvDist(ctx.player.x,ctx.player.z,
+                  inc.anchor.x,inc.anchor.z):0; if(mission.protected&&nrEvKinds[inc.kind].disruptive&&
+    nrEvInZone(inc.anchor,mission.zone)){ nrEvFinish(inc,'cancelled','mission-zone'); continue; } if(pDist>nrEvCaps.playerLeftDist){ if(!inc.leftSince)inc.leftSince=t;
+    if(t-inc.leftSince>=nrEvCaps.playerLeftFor){ nrEvFinish(inc,'finished','player-left'); continue; }
+   }else inc.leftSince=0; if(host.update&&inc.inserted){ try{var extra=host.update(inc,0.4); if(extra&&extra.length)nrEvRegister(inc,extra);}catch(e){} }
+   if(inc.state==='dispatched'||inc.state==='staging'){ if(inc.kind==='breakdown'){ if(nrEvNum(inc.car&&inc.car.spd,0)<3||t-inc.t0>14)
+      nrEvTransition(inc,'active'); }else{ var arrived=inc.driven?inc.driveArrived:t>=inc.arriveAt;
+     if(inc.driven&&t>inc.arriveAt+60&&!inc.driveArrived){ nrEvFinish(inc,'cancelled','resources-lost'); continue; } if(arrived){
+      if(nrEvInsertionOk(pDist,nrEvLos(inc,ctx))){ nrEvInsert(inc,ctx); }else{ if(!inc.blockedSince)inc.blockedSince=t; if(t-inc.blockedSince>=nrEvCaps.arrivalBlockedFor){
+        nrEv.counters.arrivalBlocked++; nrEvFinish(inc,'cancelled','arrival-blocked'); continue; } } } }
+   }else if(inc.state==='active'){ if(t>=inc.endBy){ if(inc.kind==='breakdown'){ 
+      nrEvFinish(inc,'finished','restarted'); continue; } nrEvTransition(inc,'resolving'); inc.resolveSince=t; }
+   }else if(inc.state==='resolving'){ if(nrEvInsertionOk(pDist,nrEvLos(inc,ctx))||
+     t-inc.resolveSince>=nrEvCaps.resolveWaitFor){ nrEvFinish(inc,'finished','cleared'); continue; } } } if(!gates.playing||gates.paused||gates.phone||gates.chase||
+   gates.custody||gates.arrest||gates.race)return; if(t<nrEv.nextAttemptAt)return; nrEv.nextAttemptAt=t+nrEvCaps.attemptEvery; var chance=nrEvCaps.baseChance;
+  if(ctx.period==='late')chance*=0.45; if(ctx.rain>0.3)chance*=1.25; if(rng()>chance)return;
+  var kind=nrEvPick(ctx,rng,function(k){return !nrEvEligible(k,ctx,{});}); if(kind)nrEvRequest(kind,{}); }
+ function nrEvCapFor(car){ if(!nrEv.enabled||!car)return null; var cap=null; for(var i=0;i<nrEv.active.length;i++){ var inc=nrEv.active[i]; if(inc.car&&inc.car===car&&
+    (inc.state==='staging'||inc.state==='active'))return 0; if(inc.zone&&inc.anchor&&isFinite(car.x)&&
+    nrEvDist(car.x,car.z,inc.anchor.x,inc.anchor.z)<=inc.zone.radius) if(cap===null||inc.zone.cap<cap)cap=inc.zone.cap; } return cap; } function nrEvState(){
+  var dirs=call('directors')||{},mission=nrEvMission(); return {version:nrEvVersion,enabled:nrEv.enabled,killed:false,day:day(), caps:nrEvCaps,
+   active:nrEv.active.map(function(inc){return { id:inc.id,kind:inc.kind,subtype:inc.subtype,lane:inc.lane, state:inc.state, anchor:inc.anchor?{x:Math.round(inc.anchor.x),
+     z:Math.round(inc.anchor.z),area:inc.anchor.area||null, street:inc.anchor.street||null}:null,
+    age:Math.round(now()-inc.t0), endsIn:inc.endBy?Math.max(0,Math.round(inc.endBy-now())):null, arrivesIn:inc.arriveAt&&!inc.inserted?
+     Math.max(0,Math.round(inc.arriveAt-now())):null, inserted:inc.inserted,driven:inc.driven,downgraded:inc.downgraded,
+    resources:inc.resources.length,stimulus:inc.stimulus, hist:inc.hist.map(function(h){return h[0];})};}),
+   deferred:nrEv.deferred.length,history:nrEv.history.slice(), daily:Object.assign({},nrEv.daily),
+   cooldowns:Object.keys(nrEv.kindCdUntil).reduce(function(o,k){ o[k]=Math.max(0,Math.round(nrEv.kindCdUntil[k]-now()));return o;},{}),
+   directors:{en37Active:nrEvNum(dirs.en37Active,0),ev77On:!!dirs.ev77On,
+    rp38Active:nrEvNum(dirs.rp38Active,0),patrols:nrEvNum(dirs.patrols,0)}, missionProtected:mission.protected,
+   counters:Object.assign({},nrEv.counters), cleanup:Object.assign({},nrEv.cleanup),lastReason:nrEv.lastReason,
+   log:nrEv.log.slice(-8)}; }
+ return {version:nrEvVersion,caps:nrEvCaps,core:nrEvCore, enabled:function(){return nrEv.enabled;},
+  setEnabled:function(on){nrEv.enabled=!!on; if(!on)nrEvCancelAll('disabled');return nrEv.enabled;}, state:nrEvState,request:nrEvRequest,
+  force:function(kind,opts){opts=opts||{};opts.force=true; return nrEvRequest(kind,opts);}, cancel:nrEvCancel,
+  cancelAll:function(reason){nrEvCancelAll(reason||'cancelled');}, tick:nrEvTick,capFor:nrEvCapFor,
+  on:function(fn){if(typeof fn==='function')nrEv.listeners.push(fn); return nrEv.listeners.length;}, log:function(){return nrEv.log.slice();}, createArbiter:nrEvCreate}; }
+if(typeof module!=='undefined'&&module.exports){ module.exports={core:nrEvCore,createArbiter:nrEvCreate,
+         caps:nrEvCaps,kinds:nrEvKinds}; } if(typeof window==='undefined'||typeof document==='undefined')return;
+if(window.__NREventsArbiter)return; 
+var nrEvKilled=false; try{nrEvKilled=localStorage.getItem(nrEvKillKey)==='0';}catch(e){} if(nrEvKilled){
+ window.__NREventsArbiter={version:nrEvVersion,caps:nrEvCaps,core:nrEvCore, enabled:function(){return false;},setEnabled:function(){return false;},
+  state:function(){return {version:nrEvVersion,enabled:false,killed:true, active:[],deferred:0};}, request:function(){return {ok:false,reason:'disabled'};},
+  force:function(){return {ok:false,reason:'disabled'};}, cancel:function(){return false;},tick:function(){},
+  capFor:function(){return null;},on:function(){return 0;}, log:function(){return [];}}; return; }
+function nrEvRef(name){ switch(name){ case 'S':return typeof S!=='undefined'?S:undefined; case 'player':return typeof player!=='undefined'?player:undefined;
+  case 'footMode':return typeof footMode!=='undefined'?footMode:undefined;
+  case 'traffic':return typeof traffic!=='undefined'?traffic:undefined; case 'peds':return typeof peds!=='undefined'?peds:undefined;
+  case 'police':return typeof police!=='undefined'?police:undefined; case 'custody':return typeof custody!=='undefined'?custody:undefined;
+  case 'arrestSeq':return typeof arrestSeq!=='undefined'?arrestSeq:undefined; case 'race':return typeof race!=='undefined'?race:undefined;
+  case 'phoneOpen':return typeof phoneOpen!=='undefined'?phoneOpen:undefined;
+  case 'gameT':return typeof gameT!=='undefined'?gameT:undefined; case 'scene':return typeof scene!=='undefined'?scene:undefined;
+  case 'A_ROADS':return typeof A_ROADS!=='undefined'?A_ROADS:undefined; case 'PARKED_SOLIDS':
+   return typeof PARKED_SOLIDS!=='undefined'?PARKED_SOLIDS:undefined; default:return undefined; } }
+function nrEvPlayerPos(){ var fm=nrEvRef('footMode'),ref=fm||nrEvRef('player')||{x:0,z:0};
+ return {x:ref.x||0,z:ref.z||0,driving:!fm}; } var nrEvConeGeo=null,nrEvConeMat=null,nrEvBandMat=null;
+function nrEvCone(x,z){ if(!nrEvConeGeo){ nrEvConeGeo=new THREE.ConeGeometry(2.6,7,10); nrEvConeMat=new THREE.MeshLambertMaterial({color:0xe38737});
+  nrEvBandMat=new THREE.MeshLambertMaterial({color:0xf2f0e8}); } var grp=new THREE.Group();
+ var cone=new THREE.Mesh(nrEvConeGeo,nrEvConeMat); cone.position.y=3.5; grp.add(cone);
+ var band=new THREE.Mesh(new THREE.BoxGeometry(3.4,1.4,3.4),nrEvBandMat); band.position.y=3.6; grp.add(band);
+ grp.position.set(x,0,z); return grp; } function nrEvBox(w,h,d,color,x,y,z,emissive){
+ var mat=new THREE.MeshLambertMaterial({color:color}); if(emissive)mat.emissive=new THREE.Color(emissive);
+ var mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat); mesh.position.set(x,y,z); return mesh; }
+function nrEvSolid(x,z,hx,hz,hw,hd,resources){ var solids=nrEvRef('PARKED_SOLIDS'); if(!solids)return;
+ var solid={x:x,z:z,lax:hx,laz:hz,wax:hz,waz:-hx,hw:hw,hd:hd}; solids.push(solid); resources.push({kind:'solid',release:function(){
+  var ix=solids.indexOf(solid); if(ix>=0)solids.splice(ix,1);}}); } function nrEvFig(jacket,leg,skin,hivis,x,z,faceX,faceZ,resources,figs){
+ if(typeof makeFigure!=='function')return null; var fig=makeFigure(jacket,leg,skin,hivis?{hivis:true}:{});
+ fig.position.set(x,0,z); fig.rotation.y=Math.atan2(faceX-x,faceZ-z)+Math.PI; var sceneRef=nrEvRef('scene'); if(sceneRef)sceneRef.add(fig); figs.push(fig);
+ resources.push({kind:'fig',release:function(){ if(sceneRef)sceneRef.remove(fig);}}); return fig; }
+/* Staged scenes: mesh/solid/fig returned as releasable resource. Works = cones at lane edge + slow zone, N */
+function nrEvStage(inc){ var resources=[],figs=[],flash=[],sceneRef=nrEvRef('scene');
+ var a=inc.anchor,hx=a.hx||0,hz=a.hz||1,lx=hz,lz=-hx; inc._host={figs:figs,flash:flash,driverSpawned:false};
+ function addGroup(grp){ if(sceneRef)sceneRef.add(grp); resources.push({kind:'mesh',release:function(){
+   if(sceneRef)sceneRef.remove(grp);}}); return grp; } function cones(n,back,lat){ for(var i=0;i<n;i++){
+   var along=-back-i*16; addGroup(nrEvCone(a.x+hx*along+lx*(lat+i*1.5), a.z+hz*along+lz*(lat+i*1.5))); } }
+ if(inc.kind==='breakdown'){ var car=inc.car; if(car&&car.mesh){ var hzMat=new THREE.MeshBasicMaterial({color:0xffa028}),holders=[];
+   [-6,6].forEach(function(off){ var lamp=new THREE.Mesh(new THREE.BoxGeometry(3,2,1.2),hzMat);
+    lamp.position.set(off,9,16); car.mesh.add(lamp); holders.push(lamp); flash.push(lamp); }); resources.push({kind:'hazard',release:function(){
+    holders.forEach(function(lamp){car.mesh.remove(lamp);});}}); } return {resources:resources}; }
+ if(inc.kind==='works'||inc.kind==='closure'){ cones(6,26,10); var signX=a.x+lx*17,signZ=a.z+lz*17; var sign=new THREE.Group(); sign.add(nrEvBox(1.4,12,1.4,0x64696b,0,6,0));
+  sign.add(nrEvBox(11,7,0.8,0xd8732a,0,13,0)); sign.position.set(signX,0,signZ);
+  sign.rotation.y=Math.atan2(hx,hz)+Math.PI; addGroup(sign); nrEvSolid(signX,signZ,hx,hz,5.5,1.2,resources); if(inc.kind==='closure'){ 
+   var grp=new THREE.Group(); for(var bi=-1;bi<=1;bi++) grp.add(nrEvBox(10,5,1.6,bi===0?0xf2f0e8:0xd84838,bi*10,6,0));
+   grp.add(nrEvBox(1.4,7,1.4,0x64696b,-13,3.5,0)); grp.add(nrEvBox(1.4,7,1.4,0x64696b,13,3.5,0));
+   grp.position.set(a.x,0,a.z); grp.rotation.y=Math.atan2(hx,hz)+Math.PI; addGroup(grp); nrEvSolid(a.x,a.z,hx,hz,15,2.6,resources); } nrEvFig(0x3a4a3a,0x2c2f36,0xc9a189,true,
+      a.x+lx*15,a.z+lz*15,a.x,a.z,resources,figs); return {resources:resources}; } var subtype=inc.subtype||'ambulance'; var spec=subtype==='police'
+  ?{w:16,l:34,body:'saloon',defColor:0xf0f0ea} :{w:16,l:36,body:'van',defColor:subtype==='ambulance'?0xf1eee2:0xe8a33a};
+ var vehX=a.x+lx*18,vehZ=a.z+lz*18; 
+ if(typeof makeCarMesh==='function'){ var veh=makeCarMesh(spec,spec.defColor,1,false);
+  veh.position.set(vehX,0,vehZ); veh.rotation.y=Math.atan2(hx,hz)+Math.PI; if(subtype==='ambulance'){
+   [8.3,-8.3].forEach(function(off){ veh.add(nrEvBox(0.5,5,1.4,0x28794a,off,15,4)); veh.add(nrEvBox(0.5,1.4,5,0x28794a,off,15,4)); }); }
+  if(subtype==='tow')veh.add(nrEvBox(15,1.6,20,0x4a4d52,0,13,6)); var bar=subtype==='police'?[0x2a5aff,0xff3a30]
+   :subtype==='ambulance'?[0x2a5aff,0x2a5aff]:[0xffa028,0xffa028]; bar.forEach(function(color,ix){
+   var lamp=nrEvBox(5,2.2,3,color,ix?4.5:-4.5,21,-2,color); veh.add(lamp); flash.push(lamp); }); addGroup(veh);
+  nrEvSolid(vehX,vehZ,hx,hz,spec.w/2,spec.l/2,resources); } cones(4,30,9);
+ var cols={ambulance:[0x1e5c3a,0x243028],police:[0x1c2333,0x1c2333], tow:[0x8a5a1e,0x2c2f36]}[subtype];
+ var kerbX=a.x+lx*13,kerbZ=a.z+lz*13; nrEvFig(cols[0],cols[1],0xc9a189,true,kerbX,kerbZ,a.x,a.z,resources,figs);
+ nrEvFig(cols[0],cols[1],0x8a5a3b,true, kerbX+hx*9,kerbZ+hz*9,a.x,a.z,resources,figs); if(subtype==='ambulance') 
+  nrEvFig(0x5a4a6a,0x2c2f36,0xe0b490,false, kerbX+hx*4.5,kerbZ+hz*4.5,a.x,a.z,resources,figs); return {resources:resources}; } function nrEvHostUpdate(inc){
+ var extra=[],h=inc._host||(inc._host={figs:[],flash:[]}); var t=nrEvNum(nrEvRef('gameT'),0);
+ (h.flash||[]).forEach(function(lamp,ix){ lamp.visible=Math.floor(t*2.4+ix)%2===0;});
+ (h.figs||[]).forEach(function(fig){ if(typeof animateFigure==='function')
+   try{animateFigure(fig,0.05,0,false,false,true);}catch(e){} }); if(inc.kind==='breakdown'&&!h.driverSpawned&&inc.car&&
+  nrEvNum(inc.car.spd,0)<3){ var p=nrEvPlayerPos(); if(nrEvDist(p.x,p.z,inc.car.x,inc.car.z)>105||t-inc.t0>16){
+   h.driverSpawned=true; var a=inc.anchor,hx=a.hx||0,hz=a.hz||1,lx=hz,lz=-hx;
+   nrEvFig(0x4a5a6a,0x2c2f36,0xc9a189,false, inc.car.x+lx*13,inc.car.z+lz*13, inc.car.x,inc.car.z,extra,h.figs);
+   var sceneRef=nrEvRef('scene'); for(var i=0;i<3;i++){ var along=-24-i*15;
+    var cone=nrEvCone(inc.car.x+hx*along+lx*6, inc.car.z+hz*along+lz*6); if(sceneRef)sceneRef.add(cone);
+    (function(coneRef){extra.push({kind:'mesh',release:function(){ if(sceneRef)sceneRef.remove(coneRef);}});})(cone); } } } return extra; } var nrEvApi=nrEvCreate({
+ now:function(){return nrEvNum(nrEvRef('gameT'),0);}, day:function(){var s=nrEvRef('S');return s?s.day:1;},
+ hour:function(){var s=nrEvRef('S'); return (s&&typeof nr15WorldHour==='function')?nr15WorldHour(s.clock):13;},
+ weather:function(){ if(window.__NRAtmos&&window.__NRAtmos.snapshot){ var snap=window.__NRAtmos.snapshot();
+   return {rain:snap.rain,fog:snap.fog,weather:snap.weather};} if(window.__daleP5&&window.__daleP5.info){
+   var info=window.__daleP5.info(); return {rain:info.rain,fog:info.fog,weather:info.weather};} return {}; },
+ player:nrEvPlayerPos, gates:function(){ var s=nrEvRef('S'),police=nrEvRef('police');
+  return {playing:!!(s&&s.playing),paused:!!(s&&s.paused), phone:!!nrEvRef('phoneOpen'),custody:!!nrEvRef('custody'),
+   arrest:!!nrEvRef('arrestSeq'),race:!!nrEvRef('race'), chase:!!(police&&police.mode==='chase')}; }, mission:function(){ var engine=window.__NRMissionEngine;
+  if(!engine||typeof engine.state!=='function')return null; var st=engine.state(); return st?st.protected:null;
+ }, directors:function(){ var out={en37Active:0,en37Anchors:[],ev77On:false,rp38Active:0,patrols:0};
+  if(window.__EN37&&window.__EN37.state){ var en=window.__EN37.state(); out.en37Active=(en.active||[]).length;
+   out.en37Anchors=(en.active||[]).map(function(e){return e.anchor;})
+    .filter(Boolean); } if(window.__EV77&&window.__EV77.state)out.ev77On=!!window.__EV77.state().on; if(window.__RP38&&window.__RP38.state)
+   out.rp38Active=(window.__RP38.state().reactions||[]).length; if(window.__NR36&&window.__NR36.groups)
+   out.patrols=window.__NR36.groups().length; return out; }, areaAt:function(p){ if(typeof areaOf!=='function'||!p)return null; var a=areaOf(p.x,p.z); return a?a.id:null; },
+ streetAt:function(x,z){ return typeof streetAt==='function'?streetAt(x,z):null;},
+ tension:function(area){var s=nrEvRef('S'); return (s&&s.tension)?nrEvNum(s.tension[area],0):0;},
+ heat:function(){var s=nrEvRef('S');return s?nrEvNum(s.heat,0):0;}, findBreakdownCar:function(ctx){
+  var cars=nrEvRef('traffic')||[],p=ctx.player,best=null,bestScore=1e18; cars.forEach(function(car){ if(!car||car.nr44Service||car.nr36Stop||car.turn||
+    car.chaseT>0||car.crashT>0)return; if(!isFinite(car.spd)||car.spd<12||car.spd>55)return; if(!(car.t>0.22&&car.t<0.78))return; if(!car.mesh||!car.mesh.visible)return;
+   var d=nrEvDist(p.x,p.z,car.x,car.z); if(d<130||d>320)return; var score=Math.abs(d-210)+Math.random()*60;
+   if(score<bestScore){bestScore=score;best=car;} }); return best; }, findAnchor:function(req){
+  var roads=nrEvRef('A_ROADS')||[],p=req.ctx.player; var ring=req.kind==='works'?[380,650]:[450,700];
+  for(var attempt=0;attempt<40;attempt++){ var road=roads[Math.floor(Math.random()*roads.length)]; if(!road||!road.pts||typeof pathPoint!=='function')continue;
+   var pt=pathPoint(road.pts,0.25+Math.random()*0.5); if(!pt)continue; var x=pt.x+pt.dz*11,z=pt.z-pt.dx*11;
+   var d=nrEvDist(p.x,p.z,x,z); if(d<ring[0]||d>ring[1])continue; if(typeof footBlocked==='function'&&
+    footBlocked(x+pt.dz*15,z-pt.dx*15))continue; return {x:x,z:z,hx:pt.dx,hz:pt.dz,road:road, area:(typeof areaOf==='function'&&areaOf(x,z))?areaOf(x,z).id:null,
+    street:typeof streetAt==='function'?streetAt(x,z):null}; } return null; }, stage:nrEvStage,update:nrEvHostUpdate, bus:function(env){var social=window.__NRSocial;
+  if(social&&typeof social.emit==='function')social.emit(env);}, policeOccurrence:function(env){var pk=window.__NRPoliceKnow;
+  if(pk&&typeof pk.occurrence==='function')pk.occurrence(env);}, policeBusy:function(){ var police=nrEvRef('police'); if(police&&police.mode==='chase')return true;
+  if(nrEvRef('custody')||nrEvRef('arrestSeq'))return true; var pk=window.__NRPoliceKnow; return !!(pk&&pk.state&&pk.state().activeDispatch); }, witnessNear:function(anchor){
+  var peds=nrEvRef('peds')||[]; for(var i=0;i<peds.length;i++) if(nrEvDist(peds[i].x,peds[i].z,anchor.x,anchor.z)<=170)return true; var p=nrEvPlayerPos();
+  return nrEvDist(p.x,p.z,anchor.x,anchor.z)<=240; }, serviceDist:function(subtype,anchor){
+  if(subtype==='police'){var police=nrEvRef('police'); if(police)return nrEvDist(police.x,police.z,anchor.x,anchor.z);} return 900; 
+ }, routeCheck:function(anchor){ if(window.__NRTraffic&&typeof window.__NRTraffic.routeCheck==='function')
+   return window.__NRTraffic.routeCheck(anchor); var kernel=window.__NR_WORLD_KERNEL; if(kernel&&typeof kernel.routeCheck==='function')
+   return kernel.routeCheck(anchor); return null; 
+ }, driverApi:function(){ return (window.__NRTraffic&&
+   typeof window.__NRTraffic.driveTo==='function') ?window.__NRTraffic:null; }, losClear:function(q){ return typeof combatLOS==='function'?combatLOS(q.px,q.pz,q.x,q.z):true;},
+ toast:function(msg){if(typeof toast==='function')toast(msg);} });
+/* Traffic cap wrap, outermost. CONTRACTS s8 addition: nr48TrafficCap base (NR48 hazard + NR80 ambulance slow) -> */
+if(typeof nr48TrafficCap==='function'&&!nr48TrafficCap.__nrEvWrapped){ var nrEvOrigCap=nr48TrafficCap; var nrEvWrappedCap=function(car,want){ var w=nrEvOrigCap(car,want);
+  try{var cap=nrEvApi.capFor(car); if(cap!==null&&cap<w)w=cap;}catch(e){} return w; };
+ nrEvWrappedCap.__nrEvWrapped=true; nr48TrafficCap=nrEvWrappedCap; } window.__NREventsArbiter=nrEvApi; setInterval(function(){try{nrEvApi.tick();}catch(e){}},400); })();
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
