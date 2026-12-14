@@ -79066,6 +79066,4051 @@ try { install(); } catch (e) { err(e); }
   };
 })();
 
+/* Northern Reign TEST-BUILD Wave 9 Lane A — missions + Line
+   (__NRWave9Missions, version wave9-missions-1).
+   Splice: raw JS inside the main closure immediately before the unique
+   final gameReady anchor line, AFTER __NRMissionEngine (Wave 4),
+   __NRJobsTrust, __MI94, the economy layer and the Wave 8 modules, so
+   the seven wraps below are outermost on their seams and only ever
+   observe the final, settled truth. Delegate-first, observe-after;
+   this layer never settles cash, never drives a scheduler, never
+   touches the debt card / parley panel (prompt-only stays shipped
+   behaviour), Tasks/Edit HUD, named identities or crews.
+   Kill switch near the top, house pattern: localStorage
+   'dale.wave9MissionsEnabled.v1' === '0' (default ON) = exact-off
+   inert stub: no wraps, no tick, no storage writes, same surface.
+   HQ registers that one flag-on key in CONTRACTS + golden (C0.6).
+   No new save key/section: state is session-only and bounded;
+   persisted truth is read back from __NRJobsTrust / __NRMissionEngine
+   recent history and S.jobsToday. No timers, no DOM, no geometry,
+   no textures. Tick rides the shipped updateSideJobs call, throttled.
+   One figure-variable name per file: none used. */
+(function () {
+  'use strict';
+  var KILL_KEY = 'dale.wave9MissionsEnabled.v1';
+  var VERSION = 'wave9-missions-1';
+  var CAPS = { history: 40, recent: 40, registry: 24, stages: 8,
+    objectivesPerStage: 6, jobsTodayShown: 8, tickSec: 0.25,
+    genCooldownSec: 45, sideCapPerDay: 3, protectPadMax: 200 };
+  var SIDE_TYPES = ['courier', 'fraud', 'swipe', 'debt', 'chop'];
+  var WAVE9_TYPES = ['debt', 'swipe', 'chop'];
+  var NAMED = ['sunny', 'chiko', 'immy', 'ily', 'kuzzo', 'zara',
+    'salina', 'tinder', 'rehan', 'daz', 'vic', 'kat'];
+  var OBJ_KINDS = ['goto', 'deliver', 'collect', 'interact', 'talk',
+    'fight', 'choice', 'escape', 'passive'];
+
+  function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+  function clone(v) {
+    try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; }
+  }
+  function str(v, n) { return (typeof v === 'string' ? v : '').slice(0, n || 80); }
+  function deniedId(id) {
+    return typeof id !== 'string' || !id ||
+      /(^|[:_-])panda($|[:_-])/i.test(id);
+  }
+  function stage(id, label, checkpoint, objectives) {
+    return { id: id, label: label, checkpoint: !!checkpoint,
+      objectives: objectives };
+  }
+  function obj(id, kind, label, optional) {
+    var o = { id: id, kind: kind, label: label };
+    if (optional) o.optional = true;
+    return o;
+  }
+
+  /* ---- data registry: every type alongside courier/fraud ----
+     status truth: courier/fraud migrated in Wave 4 (this layer only
+     references them); debt/swipe/chop migrate here on the same
+     pattern (legacy verbs drive, legacy gate + JobsTrust quote +
+     economy crew-cut settle exactly once); chain is registered as
+     data and lifecycle-observed but NOT migrated (see reason);
+     line_drop is a read-only interface, never wrapped. Optional
+     objectives are recorded truth only: bonusCash is 0 everywhere,
+     no owner-tuned number moves. */
+  var DEFS = {
+    courier: { id: 'courier', title: 'No-Questions Courier',
+      source: 'side', status: 'migrated-wave4',
+      driver: '__NRMissionEngine', concurrency: 'primary',
+      baseCash: 110, formula: '110 + 1 per second left (max +120)',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0, note: 'No pay, slot not used' },
+      failCost: { cash: 0, rep: 0, note: 'No pay' },
+      stages: [
+        stage('pickup', 'Pick up the package', true,
+          [obj('collect', 'collect', 'Pick up the package')]),
+        stage('drop', 'Drop the package', true,
+          [obj('deliver', 'deliver', 'Drop the package'),
+           obj('time-bonus', 'passive', 'Time bonus earned', true)])] },
+    fraud: { id: 'fraud', title: 'Fraud Circuit', source: 'side',
+      status: 'migrated-wave4', driver: '__NRMissionEngine',
+      concurrency: 'primary', baseCash: 230,
+      formula: '230 clean, 150 if any shop burns; +25 pending Heat',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0, note: 'No pay, slot not used' },
+      failCost: { cash: 0, rep: 0, note: 'No pay' },
+      stages: [
+        stage('shop1', 'Work shop 1 of 3', true,
+          [obj('shop1', 'interact', 'Work shop 1 of 3')]),
+        stage('shop2', 'Work shop 2 of 3', true,
+          [obj('shop2', 'interact', 'Work shop 2 of 3')]),
+        stage('shop3', 'Work shop 3 of 3', true,
+          [obj('shop3', 'interact', 'Work shop 3 of 3'),
+           obj('clean-circuit', 'passive', 'No shop burned', true)])] },
+    debt: { id: 'debt', title: 'Debt Collection', source: 'side',
+      status: 'migrated-wave9', driver: 'legacy-sidejob',
+      concurrency: 'primary', baseCash: 90, formula: '90 flat',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0,
+        note: 'No pay, slot not used; unavailable once it kicks off' },
+      failCost: { cash: 0, rep: 0, note: 'No pay' },
+      stages: [
+        stage('goto', 'Find him', true,
+          [obj('goto', 'goto', 'Get to the spot (Deeplish/Newbold)')]),
+        stage('choice', 'Talk or intimidate', true,
+          [obj('choice', 'choice',
+            'Talk or Intimidate — prompt only, never auto-opened')]),
+        stage('fight', 'It kicked off', false,
+          [obj('fight', 'fight', 'Put him down, he pays from the floor'),
+           obj('no-fight', 'passive', 'Settle with no fight', true)])] },
+    swipe: { id: 'swipe', title: 'Store Swiping', source: 'side',
+      status: 'migrated-wave9', driver: 'legacy-sidejob',
+      concurrency: 'primary', baseCash: 0,
+      formula: '0 cash, loot is stock you keep; +4 Heat on exit',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0,
+        note: 'No pay, slot not used; loot already grabbed stays' },
+      failCost: { cash: 0, rep: 0,
+        note: 'Empty-handed or security nicks half the haul' },
+      stages: [
+        stage('goto', 'Get to the store', true,
+          [obj('goto', 'goto', 'Get to the store')]),
+        stage('grab', 'Grab stock on foot', true,
+          [obj('enter', 'interact', 'Enter store (on foot)'),
+           obj('grab', 'collect', 'Grab glowing stock')]),
+        stage('escape', 'Back to the car', false,
+          [obj('escape', 'escape', 'Get back to the car with loot'),
+           obj('full-grab', 'collect', 'Grab all 4 items', true),
+           obj('before-security', 'passive',
+             'Out before security arrives', true)])] },
+    chop: { id: 'chop', title: 'Chop Shop Drop', source: 'side',
+      status: 'migrated-wave9', driver: 'legacy-sidejob',
+      concurrency: 'primary', baseCash: 280,
+      formula: '280 - 4 per % damage, floor 60',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0,
+        note: 'No pay, slot not used; hot car handed back clean' },
+      failCost: { cash: 0, rep: 0, note: 'No pay' },
+      stages: [
+        stage('pickup', 'Take the hot car', true,
+          [obj('collect', 'collect',
+            'Take the hot car (Spotland Road)')]),
+        stage('drop', 'Deliver to lock-up', true,
+          [obj('deliver', 'deliver',
+            'Deliver to the Castleton lock-up'),
+           obj('undamaged', 'passive', 'Deliver undamaged', true)])] },
+    chain: { id: 'chain', title: 'Authored chain — The Firm',
+      source: 'chain', status: 'observed-unmigrated',
+      driver: '__MI94', concurrency: 'primary', baseCash: 0,
+      formula: 'Per-mission pay in MI_DEFS (unchanged)',
+      protectRadius: 110,
+      reason: '__MI94 exposes state/saveSection/audit only: no ' +
+        'accept, abandon, pass or checkpoint-resume seam, and its ' +
+        'settlement/standing/perk writes are internal. Driving it ' +
+        'from here would mean wrapping its own wrap stack and ' +
+        'guessing. Registered as data, lifecycle observed ' +
+        'read-only; abandoned/passed are unsupported, never faked.',
+      abandonCost: { cash: 0, rep: 0,
+        note: 'Unsupported: no abandon API in __MI94; fail re-offers' },
+      failCost: { cash: 0, rep: 0, note: 'Re-offered, no loss' },
+      giver: 'kuzzo', crew: 'Spotland Firm',
+      missions: [
+        { mid: 1, name: 'Prove It', kind: 'courier', pay: 150,
+          formula: '150 flat', target: 'rehan',
+          stages: [
+            stage('pickup', 'Pick up from Rehan', true,
+              [obj('collect', 'collect', 'Pick up from Rehan')]),
+            stage('drop', 'Deliver to Spotland Road', true,
+              [obj('deliver', 'deliver', 'Deliver to Spotland Road'),
+               obj('keep-calm', 'choice', 'Keep it calm', true)])] },
+        { mid: 2, name: 'Hot Metal', kind: 'chop', pay: 300,
+          formula: '300 - 4 per % damage, floor 150',
+          stages: [
+            stage('pickup', 'Take the motor', true,
+              [obj('collect', 'collect',
+                'Get the motor on Spotland Road')]),
+            stage('drop', 'Castleton lock-up', true,
+              [obj('deliver', 'deliver', 'Castleton lock-up'),
+               obj('undamaged', 'passive', 'Full pay, undamaged', true),
+               obj('keep-calm', 'choice', 'Keep it calm', true)])] },
+        { mid: 3, name: 'He Owes', kind: 'debt', pay: 120,
+          formula: '120 flat', target: 'daz',
+          stages: [
+            stage('goto', 'Daz, College Bank', true,
+              [obj('goto', 'goto', 'Daz, College Bank')]),
+            stage('choice', 'Talk or intimidate', true,
+              [obj('choice', 'choice', 'Talk or Intimidate')]),
+            stage('fight', 'It kicked off', false,
+              [obj('fight', 'fight', 'Put Daz down'),
+               obj('no-fight', 'passive', 'No fight', true),
+               obj('keep-calm', 'choice', 'Keep it calm', true)])] },
+        { mid: 4, name: 'Three Drops', kind: 'drops', pay: 350,
+          formula: '350 flat; +4 Heat per stop',
+          stages: [
+            stage('drop1', 'Drop 1 of 3', true,
+              [obj('drop1', 'deliver', 'Drop 1 of 3 (Spotland)')]),
+            stage('drop2', 'Drop 2 of 3', true,
+              [obj('drop2', 'deliver', 'Drop 2 of 3 (Spotland)')]),
+            stage('drop3', 'Drop 3 of 3', true,
+              [obj('drop3', 'deliver', 'Drop 3 of 3 (College Bank)'),
+               obj('keep-calm', 'choice', 'Keep it calm', true)])] },
+        { mid: 5, name: 'Firm Business', kind: 'fight', pay: 250,
+          formula: '250 flat', target: 'vic',
+          stages: [
+            stage('goto', 'College Bank', true,
+              [obj('goto', 'goto', 'College Bank. Sort Vic out')]),
+            stage('fight', 'Sort Vic out', true,
+              [obj('fight', 'fight', 'Put Vic down'),
+               obj('keep-calm', 'choice', 'Keep it calm', true)])] }] },
+    line_drop: { id: 'line_drop', title: 'The Line drop',
+      source: 'line', status: 'interface-only',
+      driver: 'shipped makeCall/completeJob stack',
+      concurrency: 'primary', baseCash: 0,
+      formula: 'Shipped makeCall maths, untouched',
+      protectRadius: 90,
+      reason: 'Read-only progress/queue interface only. The ' +
+        'makeCall/completeJob wrap stack, JobsTrust anti-repetition ' +
+        'and the single nextCallBoost consumer stay exactly where ' +
+        'they are; this layer wraps none of them.',
+      abandonCost: { cash: 0, rep: 1, note: 'JobsTrust owns this' },
+      failCost: { cash: 0, rep: 2, note: 'Shipped failJob' },
+      stages: [stage('deliver', 'Active delivery', false,
+        [obj('deliver', 'deliver', 'Active delivery'),
+         obj('clean-run', 'passive',
+           'Clean run tip (shipped, +10)', true)])] }
+  };
+
+  function quoteFor(type, sj, snap) {
+    sj = isObj(sj) ? sj : {};
+    if (type === 'courier')
+      return 110 + Math.max(0, Math.round(num(sj.timeLeft, 0)));
+    if (type === 'fraud') return num(sj.burned, 0) > 0 ? 150 : 230;
+    if (type === 'debt') return 90;
+    if (type === 'swipe') return 0;
+    if (type === 'chop') {
+      var dmg = Math.max(0, num(snap && snap.carDamage, 0) -
+        num(sj.dmgStart, 0));
+      return Math.max(60, 280 - Math.round(dmg) * 4);
+    }
+    return DEFS[type] ? DEFS[type].baseCash : 0;
+  }
+  function stageFor(type, sj, snap) {
+    sj = isObj(sj) ? sj : {};
+    if (type === 'debt') {
+      if (!snap || !snap.sideJob || snap.sideJob.mi) {
+        return snap && snap.rival && snap.rival.debt ? 2 : 0;
+      }
+      return sj.arrived ? 1 : 0;
+    }
+    if (type === 'swipe')
+      return !sj.entered ? 0 : (num(sj.grabbed, 0) > 0 ? 2 : 1);
+    if (type === 'chop') return sj.phase === 'drive' ? 1 : 0;
+    if (type === 'courier') return sj.phase === 'drop' ? 1 : 0;
+    if (type === 'fraud') return clamp(Math.floor(num(sj.idx, 0)), 0, 2);
+    return 0;
+  }
+  function ptOf(p) {
+    if (!isObj(p) || !isFinite(num(p.x, NaN)) ||
+        !isFinite(num(p.z, NaN))) return null;
+    var out = { x: num(p.x, 0), z: num(p.z, 0) };
+    if (typeof p.area === 'string' && p.area) out.areaId = p.area;
+    if (typeof p.street === 'string' && p.street)
+      out.label = p.street.slice(0, 60);
+    if (typeof p.name === 'string' && p.name)
+      out.label = p.name.slice(0, 60);
+    return out;
+  }
+  function anchorFor(type, sj, snap) {
+    sj = isObj(sj) ? sj : {};
+    if (type === 'debt') return ptOf(sj.spot);
+    if (type === 'swipe') return ptOf(sj.store);
+    if (type === 'chop' || type === 'courier')
+      return ptOf(sj.phase === 'drive' || sj.phase === 'drop' ?
+        sj.b : sj.a);
+    if (type === 'fraud') return ptOf(sj.stop);
+    if (snap && snap.pin && snap.pin.visible) return ptOf(snap.pin);
+    return null;
+  }
+  function optionalOf(def) {
+    var out = [];
+    (def.stages || []).forEach(function (st) {
+      (st.objectives || []).forEach(function (o) {
+        if (o.optional) out.push({ id: o.id, label: o.label,
+          stageId: st.id, state: 'pending', bonusCash: 0 });
+      });
+    });
+    return out;
+  }
+  function hashSeed(v) {
+    var s = String(v), h = 2166136261;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i); h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+  function rng(seed) {
+    var a = hashSeed(seed);
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function create(host) {
+    host = isObj(host) ? host : {};
+    var enabled = host.enabled !== false;
+    var defs = clone(DEFS);
+    var seq = 0, errors = 0, error = null;
+    var offered = null, active = null, chainInst = null;
+    var history = [], recent = [];
+    var counts = { offered: 0, accepted: 0, adopted: 0,
+      checkpoint: 0, completed: 0, failed: 0, abandoned: 0,
+      passed: 0, expired: 0, generated: 0 };
+    var chainCounts = { offered: 0, accepted: 0, adopted: 0,
+      checkpoint: 0, completed: 0, failed: 0, expired: 0,
+      abandoned: 0, passed: 0 };
+    var checkpoint = null, wraps = {};
+    var tickAcc = 0, syncs = 0, lastSideOfferType = null;
+    var lastJtPassed = null, lastJtAbandoned = null;
+    var chainPrev = null, genLastKey = '', genLastAt = -1e9;
+    var genRefusal = null;
+
+    function err(e) { errors++; error = String(e && e.message || e); }
+    function snap() {
+      try {
+        var s = typeof host.snapshot === 'function' ?
+          host.snapshot() : null;
+        return isObj(s) ? s : {};
+      } catch (e) { err(e); return {}; }
+    }
+    function dayOf(s) { return Math.floor(num(s && s.day, 0)); }
+    function jt() {
+      try {
+        return typeof host.jobsTrust === 'function' ?
+          host.jobsTrust() : null;
+      } catch (e) { err(e); return null; }
+    }
+    function isWave9(sj) {
+      return !!(sj && !sj.mi && WAVE9_TYPES.indexOf(sj.type) >= 0);
+    }
+    function makeInst(type, s, adopted) {
+      var def = defs[type];
+      seq++;
+      return { id: 'w9:' + type + ':' + dayOf(s) + ':' + seq,
+        type: type, title: def.title, state: 'offered',
+        stageIdx: 0, checkpointStage: 0, adopted: !!adopted,
+        offeredDay: dayOf(s), startedDay: 0, anchor: null,
+        optional: optionalOf(def), flags: {}, missing: 0,
+        grossQuote: def.baseCash, formula: def.formula,
+        outcome: null, reason: null };
+    }
+    function chainDef(mid) {
+      var list = defs.chain.missions;
+      for (var i = 0; i < list.length; i++)
+        if (list[i].mid === mid) return list[i];
+      return null;
+    }
+    function makeChainInst(mid, s, adopted) {
+      var def = chainDef(mid) || { name: 'Mission ' + mid, pay: 0,
+        formula: '', stages: [] };
+      seq++;
+      return { id: 'w9:chain:' + mid + ':' + dayOf(s) + ':' + seq,
+        type: 'chain', mid: mid, kind: def.kind || null,
+        title: def.name, state: 'offered', stageIdx: 0,
+        checkpointStage: 0, adopted: !!adopted,
+        offeredDay: dayOf(s), startedDay: 0, anchor: null,
+        optional: optionalOf(def), flags: {}, missing: 0,
+        grossQuote: def.pay, formula: def.formula,
+        outcome: null, reason: null };
+    }
+    function evalOptional(inst, s, outcome) {
+      var f = inst.flags;
+      inst.optional.forEach(function (o) {
+        if (o.id === 'no-fight')
+          o.state = f.fightSeen ? 'missed' :
+            (outcome === 'completed' ? 'done' : 'pending');
+        else if (o.id === 'full-grab')
+          o.state = num(f.maxGrabbed, 0) >= 4 ? 'done' :
+            (outcome ? 'missed' : 'pending');
+        else if (o.id === 'before-security')
+          o.state = f.guardSeen ? 'missed' :
+            (outcome === 'completed' ? 'done' :
+              (outcome ? 'missed' : 'pending'));
+        else if (o.id === 'undamaged')
+          o.state = num(f.maxDmgDelta, 0) > 0 ? 'missed' :
+            (outcome === 'completed' ? 'done' : 'pending');
+        else if (o.id === 'keep-calm') {
+          var h = s && s.chain && isObj(s.chain.history) ?
+            s.chain.history[inst.mid] : null;
+          o.state = h ? (h.choice === 'calm' ? 'done' : 'missed') :
+            'pending';
+        }
+      });
+    }
+    function finish(inst, outcome, grossCash, reason, s) {
+      if (!inst || inst.outcome) return null;
+      inst.state = outcome; inst.outcome = outcome;
+      inst.reason = reason || null;
+      evalOptional(inst, s || snap(), outcome);
+      if (active === inst) active = null;
+      if (offered === inst) offered = null;
+      if (chainInst === inst) chainInst = null;
+      if (checkpoint && checkpoint.missionId === inst.id)
+        checkpoint = null;
+      var bag = inst.type === 'chain' ? chainCounts : counts;
+      if (bag[outcome] !== undefined) bag[outcome]++;
+      history.push({ id: inst.id, type: inst.type,
+        mid: inst.mid || null, outcome: outcome,
+        day: dayOf(s || snap()),
+        grossCash: Math.floor(num(grossCash, 0)),
+        stageIdx: inst.stageIdx, reason: reason || null,
+        optionalDone: inst.optional.filter(function (o) {
+          return o.state === 'done';
+        }).map(function (o) { return o.id; }),
+        optionalMissed: inst.optional.filter(function (o) {
+          return o.state === 'missed';
+        }).map(function (o) { return o.id; }) });
+      if (history.length > CAPS.history)
+        history = history.slice(-CAPS.history);
+      return { ok: true, id: inst.id, type: inst.type,
+        outcome: outcome, grossCash: Math.floor(num(grossCash, 0)) };
+    }
+    function updateActive(inst, s) {
+      var sj = s.sideJob;
+      inst.anchor = anchorFor(inst.type, sj, s) || inst.anchor;
+      var stage = stageFor(inst.type, sj, s);
+      if (inst.type === 'debt' && s.rival && s.rival.debt)
+        inst.flags.fightSeen = true;
+      if (sj && !sj.mi && sj.type === inst.type) {
+        if (sj.arrived) inst.flags.arrivedSeen = true;
+        if (sj.entered) inst.flags.enteredSeen = true;
+        inst.flags.maxGrabbed = Math.max(
+          num(inst.flags.maxGrabbed, 0), num(sj.grabbed, 0));
+        if (s.guard) inst.flags.guardSeen = true;
+        if (inst.type === 'chop' && sj.phase === 'drive')
+          inst.flags.maxDmgDelta = Math.max(
+            num(inst.flags.maxDmgDelta, 0),
+            Math.max(0, num(s.carDamage, 0) - num(sj.dmgStart, 0)));
+        inst.grossQuote = quoteFor(inst.type, sj, s);
+      }
+      if (stage !== inst.stageIdx) {
+        inst.stageIdx = stage;
+        var def = defs[inst.type];
+        var st = def.stages[stage];
+        if (st && st.checkpoint && stage > inst.checkpointStage) {
+          inst.checkpointStage = stage;
+          counts.checkpoint++;
+          checkpoint = { missionId: inst.id, type: inst.type,
+            stageIdx: stage, stageId: st.id, day: dayOf(s),
+            resumable: false,
+            note: 'Record only: legacy entities are transient, ' +
+              'day-boundary save model unchanged' };
+        }
+      }
+      evalOptional(inst, s, null);
+    }
+    function jobsTodayMatch(s, title, suffix) {
+      var list = Array.isArray(s.jobsToday) ? s.jobsToday : [];
+      for (var i = list.length - 1; i >= 0 && i >= list.length - 4; i--) {
+        var line = String(list[i]);
+        if (line.indexOf(title) === 0 &&
+            line.indexOf(suffix) >= 0) return line;
+      }
+      return null;
+    }
+    function syncChain(s, reason) {
+      var cs = isObj(s.chain) ? s.chain : null;
+      if (!cs) {
+        if (chainInst && chainInst.state === 'active')
+          finish(chainInst, 'expired', 0, 'chain-absent', s);
+        else if (chainInst)
+          finish(chainInst, 'expired', 0, 'chain-absent', s);
+        chainPrev = null;
+        return;
+      }
+      var next = clamp(Math.floor(num(cs.next, 0)), 0, 5);
+      var fails = Math.max(0, Math.floor(num(cs.fails, 0)));
+      if (chainPrev && chainInst) {
+        if (next > chainPrev.next &&
+            chainInst.mid === chainPrev.next + 1) {
+          var line = jobsTodayMatch(s,
+            'Mission: ' + chainInst.title, '+£');
+          var pay = chainInst.grossQuote;
+          if (line) {
+            var m = /\+£(\d+)/.exec(line);
+            if (m) pay = Math.floor(num(m[1], pay));
+          }
+          if (chainInst.mid === 2)
+            chainInst.flags.maxDmgDelta = pay >= 300 ? 0 : 1;
+          finish(chainInst, 'completed', pay, 'mi94-next-advanced', s);
+        } else if (fails > chainPrev.fails &&
+            chainInst.state === 'active') {
+          finish(chainInst, 'failed', 0, 'mi94-fail-gate', s);
+        }
+      }
+      var baseline = !chainPrev;
+      if (cs.job && chainDef(cs.job.mid)) {
+        if (!chainInst || chainInst.mid !== cs.job.mid ||
+            chainInst.state !== 'active') {
+          if (chainInst && chainInst.mid !== cs.job.mid)
+            finish(chainInst, 'expired', 0, 'chain-replaced', s);
+          var inst = (chainInst && chainInst.mid === cs.job.mid) ?
+            chainInst : makeChainInst(cs.job.mid, s, baseline);
+          chainInst = inst;
+          inst.state = 'active'; inst.startedDay = dayOf(s);
+          if (baseline) chainCounts.adopted++;
+          else chainCounts.accepted++;
+        }
+        var sj = s.sideJob;
+        var stage = 0;
+        if (cs.job.kind === 'drops')
+          stage = clamp(Math.floor(num(cs.job.idx, 0)), 0, 2);
+        else if (cs.job.kind === 'fight')
+          stage = cs.job.vicSpawned || cs.job.vicDown ? 1 : 0;
+        else if (sj && sj.mi)
+          stage = stageFor(sj.type, sj, s);
+        else if (cs.job.mid === 3 && s.rival && s.rival.debt) {
+          stage = 2; chainInst.flags.fightSeen = true;
+        }
+        if (stage !== chainInst.stageIdx) {
+          chainInst.stageIdx = stage;
+          var cdef = chainDef(chainInst.mid);
+          var cst = cdef && cdef.stages[stage];
+          if (cst && cst.checkpoint &&
+              stage > chainInst.checkpointStage) {
+            chainInst.checkpointStage = stage;
+            chainCounts.checkpoint++;
+            checkpoint = { missionId: chainInst.id, type: 'chain',
+              mid: chainInst.mid, stageIdx: stage,
+              stageId: cst.id, day: dayOf(s), resumable: false,
+              note: 'Observed only: __MI94 owns resume/re-offer' };
+          }
+        }
+        chainInst.anchor = anchorFor('chain', sj, s) ||
+          ptOf(cs.anchors && cs.anchors.collegeBank) ||
+          chainInst.anchor;
+        evalOptional(chainInst, s, null);
+      } else if (cs.offer && chainDef(cs.offer.id)) {
+        if (chainInst && chainInst.state === 'active')
+          finish(chainInst, 'expired', 0,
+            'chain-parked-without-fail', s);
+        if (!chainInst || chainInst.mid !== cs.offer.id) {
+          if (chainInst)
+            finish(chainInst, 'expired', 0, 'chain-offer-replaced', s);
+          chainInst = makeChainInst(cs.offer.id, s, baseline);
+          if (baseline) chainCounts.adopted++;
+          else chainCounts.offered++;
+        }
+        chainInst.anchor =
+          ptOf(cs.anchors && cs.anchors.collegeBank) ||
+          chainInst.anchor;
+      } else if (chainInst) {
+        finish(chainInst, 'expired', 0,
+          cs.done ? 'chain-complete' : 'chain-offer-withdrawn', s);
+      }
+      chainPrev = { next: next, fails: fails };
+    }
+    function sync(reason) {
+      if (!enabled) return;
+      syncs++;
+      var s = snap();
+      var jtState = isObj(s.jobsTrust) ? s.jobsTrust : null;
+      var passedDelta = 0, abandonedDelta = 0;
+      if (jtState) {
+        if (lastJtPassed !== null)
+          passedDelta = Math.max(0,
+            num(jtState.passedOffers, 0) - lastJtPassed);
+        if (lastJtAbandoned !== null)
+          abandonedDelta = Math.max(0,
+            num(jtState.abandonedSide, 0) - lastJtAbandoned);
+        lastJtPassed = num(jtState.passedOffers, 0);
+        lastJtAbandoned = num(jtState.abandonedSide, 0);
+      }
+      try { syncChain(s, reason); } catch (e) { err(e); }
+      /* recent-offer truth for anti-repetition (all side types;
+         lifecycle claimed only for debt/swipe/chop) */
+      if (s.sideOffer && SIDE_TYPES.indexOf(s.sideOffer.type) >= 0) {
+        if (s.sideOffer.type !== lastSideOfferType) {
+          recent.push({ type: s.sideOffer.type, day: dayOf(s) });
+          if (recent.length > CAPS.recent)
+            recent = recent.slice(-CAPS.recent);
+        }
+        lastSideOfferType = s.sideOffer.type;
+      } else lastSideOfferType = null;
+
+      if (active) {
+        var sj = s.sideJob;
+        var live = isWave9(sj) && sj.type === active.type;
+        var debtFight = active.type === 'debt' &&
+          s.rival && s.rival.debt && !(sj && sj.mi);
+        if (live || debtFight) {
+          active.missing = 0;
+          updateActive(active, s);
+        } else {
+          var title = defs[active.type].title;
+          if (abandonedDelta > 0 ||
+              jobsTodayMatch(s, title, '(abandoned)'))
+            finish(active, 'abandoned', 0, 'jobs-trust-abandon', s);
+          else if (jobsTodayMatch(s, title, '(failed)'))
+            finish(active, 'failed', 0, 'legacy-fail-gate', s);
+          else if (jobsTodayMatch(s, title, '+£'))
+            finish(active, 'completed', active.grossQuote,
+              'legacy-done-gate', s);
+          else if (dayOf(s) > active.startedDay && active.startedDay)
+            finish(active, 'expired', 0, 'day-ended', s);
+          else if (reason === 'tick') {
+            active.missing++;
+            if (active.missing >= 3)
+              finish(active, 'expired', 0,
+                'cleared-without-gate', s);
+          }
+        }
+      }
+      if (!active && isWave9(s.sideJob)) {
+        var adopted = !(offered &&
+          offered.type === s.sideJob.type);
+        var inst = adopted ? makeInst(s.sideJob.type, s, true) :
+          offered;
+        offered = null; active = inst;
+        inst.state = 'active'; inst.startedDay = dayOf(s);
+        inst.missing = 0;
+        if (adopted) counts.adopted++; else counts.accepted++;
+        updateActive(inst, s);
+      }
+      if (offered) {
+        var so = s.sideOffer;
+        if (!so || so.type !== offered.type) {
+          if (passedDelta > 0)
+            finish(offered, 'passed', 0, 'jobs-trust-pass', s);
+          else if (dayOf(s) > offered.offeredDay)
+            finish(offered, 'expired', 0, 'day-ended', s);
+          else if (so && so.type !== offered.type)
+            finish(offered, 'passed', 0, 'offer-replaced', s);
+          else if (reason === 'tick') {
+            offered.missing++;
+            if (offered.missing >= 3)
+              finish(offered, 'passed', 0, 'offer-cleared', s);
+          }
+        } else offered.missing = 0;
+      }
+      if (!active && !offered && s.sideOffer &&
+          WAVE9_TYPES.indexOf(s.sideOffer.type) >= 0) {
+        offered = makeInst(s.sideOffer.type, s, false);
+        offered.grossQuote = num(s.sideOffer.payout,
+          defs[s.sideOffer.type].baseCash);
+        counts.offered++;
+      }
+    }
+
+    function abandon() {
+      if (!enabled) return { ok: false, why: 'off' };
+      sync('abandon');
+      if (!active) return { ok: false, why: 'no-active' };
+      var s = snap();
+      if (active.type === 'debt' && !(s.sideJob && !s.sideJob.mi))
+        return { ok: false, why: 'debt-fight-no-abandon-seam',
+          note: 'Side-job slot already retired; delegating would ' +
+            'abandon a Line drop instead. Finish or fail it.' };
+      if (!isWave9(s.sideJob) || s.sideJob.type !== active.type)
+        return { ok: false, why: 'not-legacy-active' };
+      var j = jt();
+      if (!j || typeof j.abandonActive !== 'function')
+        return { ok: false, why: 'jobs-trust-absent',
+          note: 'No DIY cleanup: swipe meshes/guard, chop mesh/' +
+            'record and the debt card are JobsTrust-owned.' };
+      var r;
+      try { r = j.abandonActive(); } catch (e) { err(e); }
+      if (!r || !r.ok)
+        return { ok: false, why: (r && r.why) || 'jobs-trust-refused' };
+      return finish(active, 'abandoned', 0, 'jobs-trust-abandon',
+        snap());
+    }
+    function pass() {
+      if (!enabled) return { ok: false, why: 'off' };
+      sync('pass');
+      if (!offered) return { ok: false, why: 'no-offer' };
+      var s = snap();
+      if (!s.sideOffer || s.sideOffer.type !== offered.type)
+        return { ok: false, why: 'offer-mismatch' };
+      var j = jt();
+      if (!j || typeof j.passOffer !== 'function')
+        return { ok: false, why: 'jobs-trust-absent' };
+      var r;
+      try { r = j.passOffer(); } catch (e) { err(e); }
+      if (!r || !r.ok)
+        return { ok: false, why: (r && r.why) || 'jobs-trust-refused' };
+      return finish(offered, 'passed', 0, 'jobs-trust-pass', snap());
+    }
+    function mergedRecent(s) {
+      var out = [];
+      if (s.jobsTrust && Array.isArray(s.jobsTrust.recentSide))
+        s.jobsTrust.recentSide.slice(-8).forEach(function (t) {
+          if (SIDE_TYPES.indexOf(t) >= 0) out.push(t);
+        });
+      if (s.wave4 && Array.isArray(s.wave4.recent))
+        s.wave4.recent.slice(-8).forEach(function (t) {
+          if (SIDE_TYPES.indexOf(t) >= 0 &&
+              out[out.length - 1] !== t) out.push(t);
+        });
+      recent.slice(-8).forEach(function (r) {
+        if (out[out.length - 1] !== r.type) out.push(r.type);
+      });
+      return out.slice(-8);
+    }
+    function generate(ctx, opts) {
+      if (!enabled) { genRefusal = 'off'; return null; }
+      ctx = isObj(ctx) ? ctx : {}; opts = isObj(opts) ? opts : {};
+      sync('generate');
+      var s = snap();
+      var sideDone = num(ctx.sideDone, num(s.sideDone, 0));
+      var chainBusy = !!(s.chain && (s.chain.job || s.chain.offer));
+      if (s.sideJob || s.job || active ||
+          (chainInst && chainInst.state === 'active')) {
+        genRefusal = 'primary-active'; return null;
+      }
+      if (chainBusy) {
+        genRefusal = 'authored-chain-preempts'; return null;
+      }
+      if (sideDone >= CAPS.sideCapPerDay) {
+        genRefusal = 'side-cap'; return null;
+      }
+      var heat = clamp(num(ctx.heat, num(s.heat, 0)), 0, 100);
+      var rep = Math.max(0, num(ctx.rep, num(s.rep, 0)));
+      var tension = clamp(num(ctx.tension, 0), 0, 100);
+      var hour = typeof ctx.hour === 'number' ?
+        clamp(ctx.hour, 0, 23) : null;
+      var areaId = str(ctx.areaId, 32);
+      var cash = num(ctx.cash, num(s.cash, 0));
+      var recentTypes = mergedRecent(s);
+      var lastType = recentTypes.length ?
+        recentTypes[recentTypes.length - 1] : null;
+      var seed = ctx.seed !== undefined ? ctx.seed :
+        ('d' + dayOf(s) + ':' + counts.generated + ':' + areaId);
+      var rand = rng(seed), cands = [];
+      SIDE_TYPES.forEach(function (type) {
+        if (type === 'fraud' && heat >= 75) return;
+        if (type === 'chop' && heat >= 85) return;
+        var score = 50, reasons = ['base'];
+        var night = hour !== null && (hour >= 22 || hour < 5);
+        var dayTime = hour !== null && hour >= 9 && hour <= 17;
+        if (type === 'courier') {
+          if (heat >= 50) { score += 18; reasons.push('heat-high:quick-job'); }
+          if (rep < 15) { score += 8; reasons.push('rep-low:low-risk'); }
+          if (night) { score += 12; reasons.push('night'); }
+          if (cash < 200) { score += 8; reasons.push('cash-low:quick-pay'); }
+        } else if (type === 'fraud') {
+          if (heat < 30) { score += 14; reasons.push('heat-low:stealth-ok'); }
+          if (rep >= 25) { score += 10; reasons.push('rep:trusted'); }
+          if (dayTime) { score += 8; reasons.push('shops-open'); }
+          if (tension >= 55) { score -= 12; reasons.push('tension-high:avoid'); }
+        } else if (type === 'swipe') {
+          if (dayTime) { score += 10; reasons.push('shops-open'); }
+          if (rep < 15) { score += 6; reasons.push('rep-low:loot-not-cash'); }
+          if (heat >= 50) { score -= 10; reasons.push('heat-high:security'); }
+        } else if (type === 'debt') {
+          if (ctx.crewPresent) { score += 12; reasons.push('crew-present'); }
+          if (rep >= 20) { score += 8; reasons.push('rep:face-known'); }
+          if (tension >= 55) { score -= 12; reasons.push('tension-high:avoid'); }
+          if (night) { score += 6; reasons.push('night'); }
+        } else if (type === 'chop') {
+          if (rep >= 25) { score += 10; reasons.push('rep:trusted-driver'); }
+          if (heat < 30) { score += 8; reasons.push('heat-low:hot-car'); }
+          if (night) { score += 8; reasons.push('night:quiet-roads'); }
+          if (cash < 200) { score += 6; reasons.push('cash-low:big-pay'); }
+        }
+        var repeats = recentTypes.filter(function (t) {
+          return t === type;
+        }).length;
+        if (repeats) {
+          score -= repeats * 15;
+          reasons.push('anti-repetition:-' + (repeats * 15));
+        }
+        if (type === lastType) {
+          score -= 40; reasons.push('anti-repetition:last-type');
+        }
+        var last4 = recentTypes.slice(-4).filter(function (t) {
+          return t === type;
+        }).length;
+        if (last4 >= 3) {
+          score -= 25; reasons.push('anti-repetition:three-of-four');
+        }
+        score += Math.floor(rand() * 10);
+        cands.push({ type: type, score: score, reasons: reasons });
+      });
+      if (!cands.length) { genRefusal = 'none-eligible'; return null; }
+      cands.sort(function (a, b) { return b.score - a.score; });
+      var pick = cands[0], def = defs[pick.type];
+      var out = { type: pick.type, title: def.title,
+        score: pick.score, reasons: pick.reasons, areaId: areaId,
+        seed: String(seed), advisory: true, drivesScheduler: false,
+        reward: { grossCash: def.baseCash, formula: def.formula },
+        abandonCost: clone(def.abandonCost),
+        failCost: clone(def.failCost),
+        stages: clone(def.stages),
+        optional: optionalOf(def).map(function (o) {
+          return { id: o.id, label: o.label, bonusCash: 0 };
+        }),
+        committed: false };
+      if (opts.commit) {
+        var now = num(ctx.now, NaN);
+        var key = areaId + ':' + String(seed);
+        if (key === genLastKey) {
+          genRefusal = 'same-seed'; return null;
+        }
+        if (isFinite(now) && now - genLastAt < CAPS.genCooldownSec) {
+          genRefusal = 'cooldown'; return null;
+        }
+        genLastKey = key;
+        if (isFinite(now)) genLastAt = now;
+        counts.generated++;
+        recent.push({ type: pick.type, day: dayOf(s) });
+        if (recent.length > CAPS.recent)
+          recent = recent.slice(-CAPS.recent);
+        out.committed = true;
+      }
+      genRefusal = null;
+      return out;
+    }
+    function line() {
+      var s = snap();
+      var ringing = isObj(s.ringing) ? s.ringing : null;
+      var drop = isObj(s.job) ? s.job : null;
+      var sideDone = Math.max(0, Math.floor(num(s.sideDone, 0)));
+      var holds = [];
+      if (drop) holds.push('line-drop-active:calls-held');
+      if (s.sideJob) holds.push('side-job-active:calls-and-offers-held');
+      if (ringing) holds.push('ringing:awaiting-answer');
+      if (s.sideOffer) holds.push('side-offer-pending');
+      if (sideDone >= CAPS.sideCapPerDay)
+        holds.push('side-cap-reached:' + CAPS.sideCapPerDay + '/day');
+      if (s.chain && s.chain.job)
+        holds.push('chain-active:side-offers-held');
+      if (s.phoneOn === false) holds.push('phone-off');
+      var jobs = Array.isArray(s.jobsToday) ?
+        s.jobsToday.slice(-CAPS.jobsTodayShown).map(function (x) {
+          return String(x).slice(0, 80);
+        }) : [];
+      return { migrated: false, interfaceOnly: true, readOnly: true,
+        reason: defs.line_drop.reason,
+        queueState: ringing ? 'ringing' :
+          (drop ? 'drop-active' : (holds.length ? 'held' : 'idle')),
+        holds: holds,
+        ringing: ringing ? { product: str(ringing.product, 20),
+          qty: Math.floor(num(ringing.qty, 0)),
+          payout: Math.floor(num(ringing.payout, 0)),
+          windowSec: Math.floor(num(ringing.window, 0)),
+          ringLeftSec: Math.max(0, Math.round(num(s.ringT, 0))),
+          areaId: str(ringing.areaId, 32),
+          extra: !!ringing.extra } : null,
+        activeDrop: drop ? { product: str(drop.product, 20),
+          qty: Math.floor(num(drop.qty, 0)),
+          payout: Math.floor(num(drop.payout, 0)),
+          timeLeftSec: Math.max(0, Math.round(num(drop.timeLeft, 0))),
+          areaId: str(drop.areaId, 32), extra: !!drop.extra,
+          anchor: ptOf(drop.spot) } : null,
+        nextCallInSec: (!ringing && !drop && !s.sideJob) ?
+          Math.max(0, Math.round(num(s.nextCallT, 0))) : null,
+        boostPending: !!s.boostPending,
+        boostConsumer: 'economy layer (single, untouched)',
+        phoneOn: s.phoneOn !== false,
+        sideOffer: s.sideOffer ? { type: str(s.sideOffer.type, 20),
+          payout: Math.floor(num(s.sideOffer.payout, 0)) } : null,
+        sideActiveType: s.sideJob ?
+          str(s.sideJob.type, 20) : null,
+        nextSideOfferInSec: (!s.sideOffer && !s.sideJob &&
+          sideDone < CAPS.sideCapPerDay) ?
+          Math.max(0, Math.round(num(s.nextJobT, 0))) : null,
+        caps: { sideDoneToday: sideDone,
+          sideCapPerDay: CAPS.sideCapPerDay,
+          sideRemaining: Math.max(0, CAPS.sideCapPerDay - sideDone) },
+        progress: { dropsToday: Math.floor(num(s.drops, 0)),
+          missedToday: Math.floor(num(s.missed, 0)),
+          jobsToday: jobs,
+          chainNext: s.chain ? clamp(Math.floor(
+            num(s.chain.next, 0)), 0, 5) : null,
+          chainOf: 5,
+          wave9Counts: clone(counts),
+          wave4Counts: s.wave4 && isObj(s.wave4.counts) ?
+            clone(s.wave4.counts) : null },
+        antiRepetition: {
+          lastSideType: s.jobsTrust &&
+            Array.isArray(s.jobsTrust.recentSide) &&
+            s.jobsTrust.recentSide.length ?
+            s.jobsTrust.recentSide[
+              s.jobsTrust.recentSide.length - 1] : null,
+          lastCall: s.jobsTrust &&
+            Array.isArray(s.jobsTrust.recentCalls) &&
+            s.jobsTrust.recentCalls.length ?
+            clone(s.jobsTrust.recentCalls[
+              s.jobsTrust.recentCalls.length - 1]) : null,
+          source: '__NRJobsTrust.state (read-only)' },
+        note: 'No balance, payout, boost or scheduler writes ' +
+          'from this interface.' };
+    }
+    function protectedState() {
+      sync('protected');
+      var inst = active ||
+        (chainInst && chainInst.state === 'active' ? chainInst : null);
+      if (!inst) return { active: false, type: null,
+        missionId: null, anchor: null, radius: 0, tokens: [] };
+      var def = defs[inst.type];
+      var tokens = ['objective-anchor', 'pin-slot'];
+      if (inst.type === 'chain') tokens.push('giver:kuzzo');
+      if (inst.type === 'debt') tokens.push('target:debt-spot');
+      if (inst.type === 'swipe') tokens.push('venue:store');
+      if (inst.type === 'chop') tokens.push('vehicle:hot-car');
+      return { active: true, type: inst.type, mid: inst.mid || null,
+        missionId: inst.id, anchor: clone(inst.anchor),
+        radius: def.protectRadius, tokens: tokens,
+        label: inst.title,
+        note: 'Events/ambient must not spawn blockers, fighters ' +
+          'or escalation inside radius, move/injure mission ' +
+          'people, or steal the pin/objective slot.' };
+    }
+    function protectCheck(x, z, pad) {
+      var p = protectedState();
+      if (!p.active || !p.anchor || !isFinite(num(x, NaN)) ||
+          !isFinite(num(z, NaN))) return false;
+      return Math.hypot(x - p.anchor.x, z - p.anchor.z) <=
+        p.radius + clamp(num(pad, 0), 0, CAPS.protectPadMax);
+    }
+    function canSpawnAt(x, z, kind) {
+      var blockedKinds = ['blocker', 'escalation', 'closure',
+        'fighter', 'police-escalation'];
+      if (blockedKinds.indexOf(kind) < 0)
+        return { allowed: true, reason: 'ambient-kind' };
+      if (protectCheck(x, z, 0))
+        return { allowed: false, reason: 'active-mission-radius',
+          protection: protectedState() };
+      return { allowed: true, reason: 'outside-radius' };
+    }
+    function objective() {
+      sync('objective');
+      var inst = active ||
+        (chainInst && chainInst.state === 'active' ? chainInst : null);
+      if (!inst || !inst.anchor) return null;
+      var def = inst.type === 'chain' ? chainDef(inst.mid) :
+        defs[inst.type];
+      var st = def && def.stages[inst.stageIdx];
+      return { x: inst.anchor.x, z: inst.anchor.z,
+        label: inst.type === 'chain' ?
+          'Mission: ' + inst.title : 'Active job',
+        kind: inst.type === 'chain' ? 'mission' : 'side-job',
+        detail: st ? st.label : inst.title,
+        missionId: inst.id, type: inst.type, mid: inst.mid || null,
+        stageIdx: inst.stageIdx,
+        optionalPending: inst.optional.filter(function (o) {
+          return o.state === 'pending';
+        }).map(function (o) { return o.label; }) };
+    }
+    function registerDef(def) {
+      if (!enabled) return { ok: false, why: 'off' };
+      if (!isObj(def) || deniedId(def.id))
+        return { ok: false, why: 'bad-or-denied-id' };
+      if (defs[def.id]) return { ok: false, why: 'exists' };
+      if (Object.keys(defs).length >= CAPS.registry)
+        return { ok: false, why: 'registry-cap' };
+      if (!Array.isArray(def.stages) || !def.stages.length ||
+          def.stages.length > CAPS.stages)
+        return { ok: false, why: 'bad-stages' };
+      for (var i = 0; i < def.stages.length; i++) {
+        var st = def.stages[i];
+        if (!isObj(st) || !Array.isArray(st.objectives) ||
+            !st.objectives.length ||
+            st.objectives.length > CAPS.objectivesPerStage)
+          return { ok: false, why: 'bad-objectives' };
+        for (var j = 0; j < st.objectives.length; j++) {
+          var o = st.objectives[j];
+          if (!isObj(o) || OBJ_KINDS.indexOf(o.kind) < 0)
+            return { ok: false, why: 'bad-objective-kind' };
+        }
+      }
+      var source = str(def.source, 24) || 'generated';
+      var giver = str(def.giver, 32).toLowerCase();
+      var target = str(def.target, 32).toLowerCase();
+      if (/(^|[:_-])panda($|[:_-])/.test(giver) ||
+          /(^|[:_-])panda($|[:_-])/.test(target))
+        return { ok: false, why: 'denied' };
+      if (source === 'generated' &&
+          (NAMED.indexOf(giver) >= 0 || NAMED.indexOf(target) >= 0))
+        return { ok: false, why: 'named-identity-generated' };
+      defs[def.id] = { id: def.id, title: str(def.title, 60) || def.id,
+        source: source, status: 'registered-session',
+        driver: 'native-future', concurrency: 'primary',
+        baseCash: Math.max(0, Math.floor(num(def.baseCash, 0))),
+        formula: str(def.formula, 80),
+        protectRadius: clamp(num(def.protectRadius, 90), 10, 400),
+        giver: giver || null, target: target || null,
+        abandonCost: isObj(def.abandonCost) ?
+          clone(def.abandonCost) : { cash: 0, rep: 0 },
+        failCost: isObj(def.failCost) ?
+          clone(def.failCost) : { cash: 0, rep: 0 },
+        stages: clone(def.stages) };
+      return { ok: true, id: def.id, persisted: false };
+    }
+    function pubInst(inst) { return inst ? clone(inst) : null; }
+    function state() {
+      sync('state');
+      var s = snap();
+      return { version: VERSION, enabled: enabled, killKey: KILL_KEY,
+        migrated: WAVE9_TYPES.slice(),
+        migratedWave4: ['courier', 'fraud'],
+        observedUnmigrated: ['chain'],
+        interfaceOnly: ['line_drop'],
+        offered: pubInst(offered), active: pubInst(active),
+        chain: pubInst(chainInst),
+        chainProgress: s.chain ? {
+          next: clamp(Math.floor(num(s.chain.next, 0)), 0, 5),
+          of: 5, done: !!s.chain.done,
+          metKuzzo: !!s.chain.metKuzzo } : null,
+        checkpoint: clone(checkpoint),
+        counts: clone(counts), chainCounts: clone(chainCounts),
+        history: clone(history), recent: clone(recent),
+        objective: objective(), protected: protectedState(),
+        line: line(), generationRefusal: genRefusal,
+        save: { mode: 'session-only', newKeys: [],
+          newSections: [],
+          persistedSources: ['__NRJobsTrust recent history',
+            '__NRMissionEngine recent/history', 'S.jobsToday',
+            'sections.missions (chain, __MI94-owned)'] },
+        caps: clone(CAPS), wraps: clone(wraps),
+        syncs: syncs, errors: errors, error: error };
+    }
+    function selfTest() {
+      var checks = [];
+      function ck(name, ok) { checks.push({ name: name, ok: !!ok }); }
+      ck('registry-complete', ['courier', 'fraud', 'debt', 'swipe',
+        'chop', 'chain', 'line_drop'].every(function (t) {
+          return !!defs[t];
+        }));
+      ck('wave9-migrated', WAVE9_TYPES.every(function (t) {
+        return defs[t].status === 'migrated-wave9';
+      }));
+      ck('chain-honest', defs.chain.status ===
+        'observed-unmigrated' && !!defs.chain.reason &&
+        defs.chain.missions.length === 5);
+      ck('line-interface-only',
+        defs.line_drop.status === 'interface-only');
+      ck('quotes', quoteFor('debt', {}, {}) === 90 &&
+        quoteFor('swipe', {}, {}) === 0 &&
+        quoteFor('chop', { dmgStart: 10 }, { carDamage: 20 }) === 240 &&
+        quoteFor('chop', { dmgStart: 0 }, { carDamage: 90 }) === 60);
+      ck('stages', stageFor('debt', { arrived: true },
+          { sideJob: { type: 'debt' } }) === 1 &&
+        stageFor('swipe', { entered: true, grabbed: 2 }, {}) === 2 &&
+        stageFor('chop', { phase: 'drive' }, {}) === 1);
+      ck('optional-recorded-only', ['debt', 'swipe', 'chop']
+        .every(function (t) {
+          return optionalOf(defs[t]).length >= 1 &&
+            optionalOf(defs[t]).every(function (o) {
+              return o.bonusCash === 0;
+            });
+        }));
+      ck('panda-denied', deniedId('panda') &&
+        deniedId('crew:panda') && !deniedId('debt'));
+      ck('caps', CAPS.history === 40 && CAPS.sideCapPerDay === 3);
+      return { ok: checks.every(function (c) { return c.ok; }),
+        checks: checks };
+    }
+    return { version: VERSION, killKey: KILL_KEY, caps: clone(CAPS),
+      isOn: function () { return enabled; },
+      setEnabled: function (v) { enabled = !!v; return enabled; },
+      registry: function () { return clone(defs); },
+      plan: function (type) {
+        return defs[type] ? clone(defs[type]) : null;
+      },
+      registerDef: registerDef,
+      quoteFor: quoteFor, stageFor: stageFor,
+      sync: sync, abandon: abandon, pass: pass,
+      generate: generate, line: line, objective: objective,
+      protectedState: protectedState, protectCheck: protectCheck,
+      canSpawnAt: canSpawnAt, state: state, selfTest: selfTest,
+      _setWraps: function (w) { wraps = clone(w) || {}; },
+      _event: function (name, before) {
+        if (!enabled) return;
+        try {
+          if (name === 'tick') {
+            tickAcc += Math.max(0, num(before, 0));
+            if (tickAcc >= CAPS.tickSec) {
+              tickAcc = 0; sync('tick');
+            }
+            return;
+          }
+          if ((name === 'jobDone' || name === 'jobFail') && before &&
+              isWave9(before.sideJob)) {
+            if (!active || active.type !== before.sideJob.type) {
+              if (offered && offered.type === before.sideJob.type) {
+                active = offered; offered = null;
+                active.state = 'active';
+                active.startedDay = dayOf(before);
+                counts.accepted++;
+              } else if (!active) {
+                active = makeInst(before.sideJob.type, before, true);
+                active.state = 'active';
+                active.startedDay = dayOf(before);
+                counts.adopted++;
+              }
+            }
+            if (active && active.type === before.sideJob.type) {
+              updateActive(active, before);
+              if (before.guard) active.flags.guardSeen = true;
+              finish(active,
+                name === 'jobDone' ? 'completed' : 'failed',
+                name === 'jobDone' ?
+                  quoteFor(active.type, before.sideJob, before) : 0,
+                name === 'jobDone' ? 'legacy-done-gate' :
+                  'legacy-fail-gate', snap());
+              sync(name + '-post');
+              return;
+            }
+          }
+          if (name === 'jobDoneDebt' && before && before.rival &&
+              before.rival.debt &&
+              !(before.chain && before.chain.job &&
+                before.chain.job.mid === 3)) {
+            if (active && active.type === 'debt') {
+              active.flags.fightSeen = true;
+              var after = snap();
+              if (num(after.sideDone, 0) > num(before.sideDone, 0) ||
+                  jobsTodayMatch(after, 'Debt Collection', '+£90')) {
+                finish(active, 'completed', 90,
+                  'debt-fight-paid', after);
+                return;
+              }
+            }
+          }
+          if (name === 'startDay') {
+            var s = snap();
+            if (active) finish(active, 'expired', 0, 'day-ended', s);
+            if (offered) finish(offered, 'expired', 0, 'day-ended', s);
+          }
+          sync(name);
+        } catch (e) { err(e); }
+      } };
+  }
+
+  var core = { create: create, version: VERSION, killKey: KILL_KEY,
+    caps: clone(CAPS), defs: clone(DEFS), quoteFor: quoteFor,
+    stageFor: stageFor };
+  if (typeof module !== 'undefined' && module && module.exports) {
+    module.exports = { core: core };
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave9Missions) return;
+  var killed = false;
+  try { killed = localStorage.getItem(KILL_KEY) === '0'; }
+  catch (e) { killed = false; }
+  if (killed) {
+    var offApi = create({ enabled: false });
+    window.__NRWave9Missions = {
+      version: VERSION, killKey: KILL_KEY, enabled: false,
+      killed: true, core: core,
+      state: function () {
+        return { version: VERSION, enabled: false, killed: true,
+          killKey: KILL_KEY, migrated: [], wraps: {}, errors: 0 };
+      },
+      selfTest: function () { return offApi.selfTest(); },
+      registry: function () { return clone(DEFS); },
+      plan: function (t) { return DEFS[t] ? clone(DEFS[t]) : null; },
+      registerDef: function () { return { ok: false, why: 'off' }; },
+      abandon: function () { return { ok: false, why: 'off' }; },
+      pass: function () { return { ok: false, why: 'off' }; },
+      generate: function () { return null; },
+      line: function () {
+        return { migrated: false, interfaceOnly: true,
+          readOnly: true, enabled: false, killed: true };
+      },
+      objective: function () { return null; },
+      protectedState: function () {
+        return { active: false, anchor: null, radius: 0, tokens: [] };
+      },
+      protectCheck: function () { return false; },
+      canSpawnAt: function () {
+        return { allowed: true, reason: 'wave9-off' };
+      },
+      sync: function () {}
+    };
+    return;
+  }
+
+  /* ---- browser host: bounded snapshot of closure truth ---- */
+  var wave4Cache = null, wave4CacheAt = 0;
+  function pickPt(p) {
+    if (!p || typeof p !== 'object') return null;
+    return { x: num(p.x, NaN), z: num(p.z, NaN),
+      area: str(p.area, 32), street: str(p.street, 60),
+      name: str(p.name, 60) };
+  }
+  function snapshot() {
+    var s = (typeof S !== 'undefined' && S) ? S : {};
+    var sj = (typeof sideJob !== 'undefined') ? sideJob : null;
+    var so = (typeof sideOffer !== 'undefined') ? sideOffer : null;
+    var ring = (typeof ringing !== 'undefined') ? ringing : null;
+    var drop = (typeof job !== 'undefined') ? job : null;
+    var rv = (typeof rival !== 'undefined') ? rival : null;
+    var chain = null, jtState = null, wave4 = null;
+    try {
+      if (window.__MI94 && window.__MI94.state)
+        chain = window.__MI94.state();
+    } catch (e) {}
+    try {
+      if (window.__NRJobsTrust && window.__NRJobsTrust.state)
+        jtState = window.__NRJobsTrust.state();
+    } catch (e) {}
+    try {
+      /* Wave 4 state() clones its bounded history; cache 1 s so the
+         4 Hz tick snapshot stays allocation-light. */
+      var nowMs = Date.now();
+      if (wave4Cache && nowMs - wave4CacheAt < 1000) {
+        wave4 = wave4Cache;
+      } else if (window.__NRMissionEngine &&
+          window.__NRMissionEngine.state) {
+        var w4 = window.__NRMissionEngine.state();
+        wave4 = { migrated: w4.migrated, counts: w4.counts,
+          recent: (w4.recent || []).map(function (r) {
+            return r && r.type;
+          }),
+          activeType: w4.active ? w4.active.type : null,
+          offeredType: w4.offered ? w4.offered.type : null };
+        wave4Cache = wave4; wave4CacheAt = nowMs;
+      }
+    } catch (e) {}
+    var stop = null;
+    if (sj && Array.isArray(sj.stops))
+      stop = pickPt(sj.stops[clamp(Math.floor(num(sj.idx, 0)), 0,
+        sj.stops.length - 1)]);
+    return { day: num(s.day, 0), heat: num(s.heat, 0),
+      rep: num(s.rep, 0), cash: num(s.cash, 0),
+      carDamage: num(s.carDamage, 0),
+      sideDone: num(s.sideDone, 0), missed: num(s.missed, 0),
+      drops: num(s.drops, 0), phoneOn: s.phoneOn !== false,
+      boostPending: num(s.nextCallBoost, 0) > 1,
+      jobsToday: Array.isArray(s.jobsToday) ?
+        s.jobsToday.slice(-12) : [],
+      sideOffer: so ? { type: str(so.type, 20),
+        payout: num(so.payout, 0) } : null,
+      sideJob: sj ? { type: str(sj.type, 20), mi: !!sj.__mi,
+        mid: num(sj.mid, 0), phase: str(sj.phase, 20),
+        arrived: !!sj.arrived, entered: !!sj.entered,
+        grabbed: num(sj.grabbed, 0), secT: num(sj.secT, 0),
+        timeLeft: num(sj.timeLeft, 0), idx: num(sj.idx, 0),
+        burned: num(sj.burned, 0), dmgStart: num(sj.dmgStart, 0),
+        a: pickPt(sj.a), b: pickPt(sj.b), spot: pickPt(sj.spot),
+        store: pickPt(sj.store), stop: stop,
+        itemsLeft: Array.isArray(sj.items) ? sj.items.length : 0 }
+        : null,
+      ringing: ring ? { product: str(ring.product, 20),
+        qty: num(ring.qty, 0), payout: num(ring.payout, 0),
+        window: num(ring.window, 0),
+        areaId: ring.area ? str(ring.area.id, 32) : '',
+        extra: !!ring.extra } : null,
+      ringT: (typeof ringT !== 'undefined') ? num(ringT, 0) : 0,
+      job: drop ? { product: str(drop.product, 20),
+        qty: num(drop.qty, 0), payout: num(drop.payout, 0),
+        timeLeft: num(drop.timeLeft, 0),
+        areaId: drop.area ? str(drop.area.id, 32) : '',
+        extra: !!drop.extra, spot: pickPt(drop.spot) } : null,
+      nextCallT: (typeof nextCallT !== 'undefined') ?
+        num(nextCallT, 0) : 0,
+      nextJobT: (typeof nextJobT !== 'undefined') ?
+        num(nextJobT, 0) : 0,
+      rival: rv ? { debt: !!rv.debt, miVic: !!rv.__miVic,
+        down: !!rv.down, areaId: str(rv.areaId, 32) } : null,
+      guard: (typeof guard !== 'undefined') && !!guard,
+      foot: (typeof footMode !== 'undefined') && !!footMode,
+      pin: (typeof pinGroup !== 'undefined' && pinGroup) ?
+        { visible: !!pinGroup.visible,
+          x: num(pinGroup.position.x, NaN),
+          z: num(pinGroup.position.z, NaN) } : null,
+      chain: chain ? { on: !!chain.on, next: num(chain.next, 0),
+        metKuzzo: !!chain.metKuzzo, done: !!chain.done,
+        offer: chain.offer ? { id: num(chain.offer.id, 0),
+          name: str(chain.offer.name, 60),
+          pay: num(chain.offer.pay, 0) } : null,
+        job: chain.job ? { mid: num(chain.job.mid, 0),
+          kind: str(chain.job.kind, 20),
+          idx: num(chain.job.idx, 0),
+          timeLeft: num(chain.job.timeLeft, 0),
+          vicSpawned: !!chain.job.vicSpawned,
+          vicDown: !!chain.job.vicDown } : null,
+        completions: num(chain.completions, 0),
+        fails: num(chain.fails, 0),
+        history: isObj(chain.history) ? chain.history : {},
+        anchors: isObj(chain.anchors) ? chain.anchors : {} }
+        : null,
+      jobsTrust: jtState ? {
+        recentSide: Array.isArray(jtState.recentSide) ?
+          jtState.recentSide.slice(-8).map(function (r) {
+            return r && r.type;
+          }) : [],
+        recentCalls: Array.isArray(jtState.recentCalls) ?
+          jtState.recentCalls.slice(-4) : [],
+        passedOffers: num(jtState.passedOffers, 0),
+        abandonedSide: num(jtState.abandonedSide, 0),
+        abandonedDrops: num(jtState.abandonedDrops, 0),
+        declinedCalls: num(jtState.declinedCalls, 0) } : null,
+      wave4: wave4 };
+  }
+  var api = create({ enabled: true, snapshot: snapshot,
+    jobsTrust: function () {
+      return window.__NRJobsTrust || null;
+    } });
+  var wrapState = {};
+  function wrapSeam(name, getFn, setFn, eventName, captureBefore) {
+    try {
+      var orig = getFn();
+      if (typeof orig !== 'function' || orig.__nrWave9Wrapped) {
+        wrapState[name] = false; return;
+      }
+      var wrapped = function () {
+        if (!api.isOn()) return orig.apply(this, arguments);
+        var before = captureBefore ? snapshot() : null;
+        var r = orig.apply(this, arguments);
+        try {
+          api._event(eventName,
+            eventName === 'tick' ? arguments[0] : before);
+        } catch (e) {}
+        return r;
+      };
+      wrapped.__nrWave9Wrapped = true;
+      setFn(wrapped);
+      wrapState[name] = true;
+    } catch (e) { wrapState[name] = false; }
+  }
+  /* Seven seams, outermost. NOT wrapped: makeCall, acceptCall,
+     completeJob, failJob, declineCall, renderPhone, resolveDebt,
+     doInteract/findInteract (parley), updateObjective, Tasks/Edit
+     HUD surfaces. updateSideJobs is the bounded tick. */
+  wrapSeam('makeJobOffer',
+    function () { return makeJobOffer; },
+    function (f) { makeJobOffer = f; }, 'offer', false);
+  wrapSeam('acceptJob',
+    function () { return acceptJob; },
+    function (f) { acceptJob = f; }, 'accept', false);
+  wrapSeam('updateSideJobs',
+    function () { return updateSideJobs; },
+    function (f) { updateSideJobs = f; }, 'tick', false);
+  wrapSeam('jobDone',
+    function () { return jobDone; },
+    function (f) { jobDone = f; }, 'jobDone', true);
+  wrapSeam('jobFail',
+    function () { return jobFail; },
+    function (f) { jobFail = f; }, 'jobFail', true);
+  wrapSeam('jobDoneDebt',
+    function () { return jobDoneDebt; },
+    function (f) { jobDoneDebt = f; }, 'jobDoneDebt', true);
+  wrapSeam('startDay',
+    function () { return startDay; },
+    function (f) { startDay = f; }, 'startDay', true);
+  api._setWraps(wrapState);
+  api.core = core;
+  api.enabled = true;
+  api.killed = false;
+  window.__NRWave9Missions = api;
+})();
+
+/* Northern Reign TEST-BUILD Wave 9 Lane B — business depth + econ
+   routing closure (__NRWave9Econ 'wave9-econ-1').
+   Splice raw inside the main closure immediately before the last
+   gameReady line, AFTER Wave 4 econ (__NREconTx), Wave 5 hero
+   interiors, Wave 0 exploit guards and every shipped wrap on the
+   seams below, so each wrap here is outermost and observes the NET
+   cash delta the shipped path already produced (escrow, cuts,
+   discounts, clamps included). This layer never moves cash itself:
+   settlement is Wave 4's single __NREconTx.record (observed mode),
+   with a per-event idempotency id. Zero economy numbers changed:
+   no price, payout, stake, fee, seizure fraction or hours value is
+   introduced or altered anywhere below.
+   Kill switch: localStorage 'dale.wave9EconEnabled.v1' === '0'
+   (default ON) = exact-off inert stub: no wraps, no rebinds, no
+   storage writes; state()/selfTest() only. That kill key is the
+   only dale.* literal in this file. No new save keys/sections, no
+   timers, no textures/geometry/DOM nodes, no per-frame work. */
+(function () {
+  'use strict';
+  var VERSION = 'wave9-econ-1';
+  var KILL_KEY = 'dale.wave9EconEnabled.v1';
+  var CAPS = { businesses: 64, menuItems: 4, services: 8, note: 64,
+    id: 80 };
+  /* Paths this lane routes (observed net-delta mirror). Kinds are
+     Wave 4 TX_KINDS verbatim; nothing new is minted. */
+  var ROUTES = {
+    supplier: 'supplier-buy', fence: 'fence-sell', venue: 'food',
+    stash: 'stash', unstash: 'stash', patch: 'fee',
+    raceStake: 'race-stake', racePayout: 'race-payout',
+    custodySeizure: 'seizure', custodyOutcome: 'fee'
+  };
+  /* Direct-cash paths with NO sanctioned seam from a splice layer,
+     censused honestly instead of faked (see NOTES.md). */
+  var UNROUTED = [
+    'cr64-panel-start/rematch + tick pot/void/quit (internal closure; ' +
+      'only __CR64.startRace/quitRace API entry points are wrapped)',
+    'robbery() cash/stock loss (no caller seam; wrap would sit ' +
+      'inside mission fail handling)',
+    'punter quick-deal + threaten vape (doInteract already wrapped ' +
+      'by Wave 0/3/8; cash delta is inside parley outcomes)',
+    'bat buy HUD button, fight-pay, insurance excess, nicked-mate ' +
+      'legal fee, clean-run tip (scattered one-off onclicks/timers)',
+    'safe-house decor/investment nr13Transact, discovery/chapter ' +
+      'claims, story-garage nr74 upgrades (outside Wave 9 scope list)'
+  ];
+  /* nr11Nearest exclusion, verbatim: these names never get a door. */
+  var NO_DOOR = /school|fireground|police|church/i;
+  var VENUE_KINDS = ['market', 'shop', 'food', 'takeaway', 'pub',
+    'barber', 'public'];
+
+  function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
+  function str(v, n) {
+    return (typeof v === 'string' ? v : '').slice(0, n || 80);
+  }
+
+  /* ---- business truth classification (pure) ----
+     Wave 4 equated functional with "has a transaction", so every
+     barber/public venue read marker-only even though the shipped
+     game lets you enter it, talk to staff at the counter during
+     opening hours, meet occupants and record discovery. Wave 9
+     splits the truth into tiers and only raises the functional
+     count where that real interaction exists:
+       commercial  menu/catalogue transaction exists (Wave 4 true)
+       kiosk-only  petrol forecourt: kiosk menu trades, pumps sell
+                   nothing, fuel OUT (unchanged Wave 4 truth)
+       service     enterable venue, staff talk + discovery during
+                   hours, NO transaction invented (barber/public)
+       marker-only no door (nr11Nearest exclusion) or no interaction
+     Closed service/commercial venues stay honestly explore-only:
+     counter closed, talk hidden, no sale (shipped nr126/nr18/hero
+     semantics, described here, not re-implemented). Stock is never
+     faked: every tier states its real stock model. */
+  function classify(entry) {
+    var e = (entry && typeof entry === 'object') ? entry : {};
+    var kind = str(e.kind, 32);
+    var name = str(e.name, 80);
+    var hasPlace = typeof e.placeKey === 'string' && !!e.placeKey;
+    var enterable = hasPlace && VENUE_KINDS.indexOf(kind) >= 0 &&
+      !NO_DOOR.test(name);
+    var tier, services = [], stockModel, closedBehaviour;
+    if (kind === 'petrol-services') {
+      tier = 'kiosk-only';
+      services = ['kiosk-menu'];
+      stockModel = 'menu-unlimited (kiosk); pumps sell nothing';
+      closedBehaviour = 'kiosk counter closed outside market hours';
+    } else if (kind === 'barber' || kind === 'public') {
+      if (enterable) {
+        tier = 'service';
+        services = ['enter-interior', 'talk-staff', 'discovery'];
+        stockModel = 'no stock; no transaction exists';
+        closedBehaviour = 'explore-only; staff talk refused';
+      } else {
+        tier = 'marker-only';
+        stockModel = 'none';
+        closedBehaviour = 'no door; street dressing only';
+      }
+    } else if (e.functional) {
+      tier = 'commercial';
+      services = Array.isArray(e.services)
+        ? e.services.slice(0, CAPS.services).map(function (s) {
+            return (s && typeof s === 'object')
+              ? str(s.id, 40) : str(s, 40);
+          }).filter(Boolean)
+        : [];
+      stockModel = kind === 'supplier'
+        ? 'infinite phone stock (legacy)'
+        : kind === 'fence'
+          ? 'buys all cigs/alcohol/vapes (legacy)'
+          : hasPlace
+            ? 'menu-unlimited, cash/HP gated (legacy)'
+            : 'catalogue table (legacy)';
+      closedBehaviour = e.hours
+        ? 'explore-only; counter closed, no sale'
+        : 'legacy always-open; no shipped hours to close by';
+    } else {
+      tier = 'marker-only';
+      stockModel = 'none';
+      closedBehaviour = 'no interaction';
+    }
+    return { tier: tier, functional: tier !== 'marker-only',
+      commercial: tier === 'commercial' || tier === 'kiosk-only',
+      enterable: enterable, services: services,
+      stockModel: stockModel, closedBehaviour: closedBehaviour };
+  }
+
+  function enrich(entry, hour) {
+    var e = (entry && typeof entry === 'object') ? entry : {};
+    var c = classify(e);
+    var hours = (Array.isArray(e.hours) && e.hours.length === 2)
+      ? [num(e.hours[0], 0), num(e.hours[1], 24)] : null;
+    var h = (typeof hour === 'number' && isFinite(hour)) ? hour : null;
+    var openNow = !hours ? true
+      : h === null ? null : (h >= hours[0] && h < hours[1]);
+    var out = {
+      id: str(e.id, 80), name: str(e.name, 80), kind: str(e.kind, 32),
+      placeKey: str(e.placeKey, 64) || null,
+      tier: c.tier, functional: c.functional,
+      commercial: c.commercial, enterable: c.enterable,
+      markerOnly: c.tier === 'marker-only',
+      hours: hours, alwaysOpen: !hours, openNow: openNow,
+      services: c.services, stock: null, stockModel: c.stockModel,
+      closedBehaviour: c.closedBehaviour,
+      wave4Functional: !!e.functional
+    };
+    if (Array.isArray(e.menu)) {
+      out.menu = e.menu.slice(0, CAPS.menuItems).map(function (m) {
+        return Array.isArray(m) ? m.slice(0, 3) : m;
+      });
+    }
+    if (e.buys && typeof e.buys === 'object') {
+      out.buys = Object.assign({}, e.buys);
+    }
+    if (e.prices && typeof e.prices === 'object') {
+      out.prices = Object.assign({}, e.prices);
+    }
+    if (e.fuel !== undefined) { out.fuel = false; out.pumps = 'marker-only'; }
+    if (e.note) out.note = str(e.note, CAPS.note + 64);
+    return out;
+  }
+
+  function summary(list) {
+    var s = { total: 0, functional: 0, wave4Functional: 0,
+      commercial: 0, service: 0, kioskOnly: 0, markerOnly: 0,
+      raised: 0 };
+    (Array.isArray(list) ? list : []).slice(0, CAPS.businesses)
+      .forEach(function (e) {
+        s.total++;
+        if (e.functional) s.functional++;
+        if (e.wave4Functional) s.wave4Functional++;
+        if (e.functional && !e.wave4Functional) s.raised++;
+        if (e.tier === 'commercial') s.commercial++;
+        else if (e.tier === 'service') s.service++;
+        else if (e.tier === 'kiosk-only') s.kioskOnly++;
+        else s.markerOnly++;
+      });
+    return s;
+  }
+
+  function create(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var seq = 0, errors = 0, lastError = null;
+    var wraps = {};
+    var counts = { recorded: 0, zeroDelta: 0, suppressed: 0,
+      noEcon: 0, rejected: 0 };
+    var byPath = {};
+    Object.keys(ROUTES).forEach(function (k) { byPath[k] = 0; });
+    var lastPrint = '';
+
+    function err(e) { errors++; lastError = str(e && e.message || e, 120); }
+    function cash() {
+      try {
+        var v = host.cash ? host.cash() : null;
+        return (typeof v === 'number' && isFinite(v)) ? v : null;
+      } catch (e) { return null; }
+    }
+    function econ() {
+      try { return host.econ ? host.econ() : null; }
+      catch (e) { return null; }
+    }
+    /* Idempotency id: anchored on the Wave 4 ledger sequence (which
+       persists in its own key) so a reload cannot re-mint an id the
+       ring still holds; own counter breaks same-seq ties. */
+    function nextId(path) {
+      seq++;
+      var base = 0;
+      try {
+        var ec = econ();
+        if (ec && typeof ec.state === 'function') {
+          base = Math.max(0, Math.floor(num(ec.state().seq, 0)));
+        }
+      } catch (e) { /* fall through to own counter */ }
+      return ('w9:' + base + ':' + seq + ':' + path).slice(0, CAPS.id);
+    }
+    /* Mirror one already-settled direct-cash path. before/after are
+       carried-cash readings around the shipped call; the delta is
+       the whole truth (escrow/clamp/discount included). Zero delta
+       records nothing (Wave 4 validator rule). An exact repeat of
+       the last fingerprint (same path+delta+balance-after, e.g. a
+       button wrap and an API wrap both observing one buy) is
+       suppressed: a genuine repeat purchase moves the balance, so
+       it cannot collide. Never throws into the shipped path. */
+    function observe(path, before, after, note) {
+      if (!enabled) return { ok: false, off: true };
+      var kind = ROUTES[path];
+      if (!kind || typeof before !== 'number' ||
+          typeof after !== 'number' ||
+          !isFinite(before) || !isFinite(after)) {
+        counts.rejected++;
+        return { ok: false, errors: ['bad observe args'] };
+      }
+      var delta = after - before;
+      if (delta === 0) { counts.zeroDelta++; return { ok: true, zero: true }; }
+      var print = path + '|' + delta + '|' + after;
+      if (print === lastPrint) {
+        counts.suppressed++;
+        return { ok: false, duplicate: true };
+      }
+      var ec = econ();
+      if (!ec || typeof ec.record !== 'function') {
+        counts.noEcon++;
+        return { ok: false, errors: ['__NREconTx.record unavailable'] };
+      }
+      var res;
+      try {
+        res = ec.record(kind, delta, {
+          id: nextId(path), decidedBy: 'wave9-econ', src: path,
+          note: str(note, CAPS.note) || undefined
+        });
+      } catch (e) {
+        err(e);
+        counts.rejected++;
+        return { ok: false, errors: [lastError] };
+      }
+      if (res && res.ok) {
+        lastPrint = print;
+        counts.recorded++;
+        if (byPath[path] !== undefined) byPath[path]++;
+      } else if (res && res.duplicate) {
+        counts.suppressed++;
+      } else {
+        counts.rejected++;
+      }
+      return res || { ok: false, errors: ['empty record result'] };
+    }
+    /* Wrap one shipped function/handler: snapshot cash, run it
+       untouched, mirror the net delta. Return value and exceptions
+       pass through exactly; recording failure never blocks play. */
+    function observed(path, fn, noteOf) {
+      if (typeof fn !== 'function' || fn.__nrW9Wrapped) return fn;
+      var wrapped = function () {
+        if (!enabled) return fn.apply(this, arguments);
+        var before = cash();
+        var ret = fn.apply(this, arguments);
+        try {
+          var after = cash();
+          if (before !== null && after !== null) {
+            observe(path, before, after,
+              noteOf ? noteOf(arguments, ret) : path);
+          }
+        } catch (e) { err(e); }
+        return ret;
+      };
+      wrapped.__nrW9Wrapped = true;
+      wrapped.__nrW9Path = path;
+      return wrapped;
+    }
+    function businesses() {
+      var ec = econ();
+      if (!ec || typeof ec.businesses !== 'function') return [];
+      var hour = null;
+      try { hour = host.hour ? host.hour() : null; } catch (e) {}
+      var list;
+      try { list = ec.businesses(); } catch (e) { err(e); return []; }
+      return (Array.isArray(list) ? list : [])
+        .slice(0, CAPS.businesses)
+        .map(function (e) { return enrich(e, hour); });
+    }
+    function business(id) {
+      var list = businesses();
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === id || list[i].placeKey === id) return list[i];
+      }
+      return null;
+    }
+    function state() {
+      var list = businesses();
+      return { version: VERSION, enabled: enabled, errors: errors,
+        error: lastError, wraps: Object.assign({}, wraps),
+        counts: Object.assign({}, counts),
+        byPath: Object.assign({}, byPath),
+        econPresent: !!(econ() && typeof econ().record === 'function'),
+        businesses: summary(list), unrouted: UNROUTED.slice() };
+    }
+    function selfTest() {
+      var checks = [];
+      function ok(name, cond) { checks.push({ name: name, ok: !!cond }); }
+      var entries = [], recorded = [];
+      var stubCash = { v: 500 };
+      var stub = create({
+        enabled: true,
+        cash: function () { return stubCash.v; },
+        hour: function () { return 10; },
+        econ: function () {
+          return {
+            record: function (kind, amount, meta) {
+              if (recorded.some(function (r) { return r.id === meta.id; })) {
+                return { ok: false, duplicate: true };
+              }
+              recorded.push({ kind: kind, cash: amount, id: meta.id });
+              return { ok: true, id: meta.id };
+            },
+            businesses: function () { return entries; },
+            state: function () { return { seq: recorded.length }; }
+          };
+        }
+      });
+      /* registry truth */
+      var barber = enrich({ id: 'place:h-barbers', name: "H's Barbers",
+        kind: 'barber', placeKey: 'barber', hours: [9, 19],
+        functional: false, markerOnly: true }, 10);
+      ok('barber service tier, functional, non-commercial',
+        barber.tier === 'service' && barber.functional &&
+        !barber.commercial && barber.openNow === true);
+      ok('barber closed honest', enrich(barber, 20).openNow === false &&
+        /explore-only/.test(barber.closedBehaviour));
+      var school = enrich({ id: 'place:x-school', name: 'X School',
+        kind: 'public', placeKey: 'x_school', hours: [9, 17],
+        functional: false }, 10);
+      ok('school marker-only (no door)', school.tier === 'marker-only' &&
+        !school.functional && !school.enterable);
+      var petrol = enrich({ id: 'place:asda-petrol',
+        name: 'Asda petrol station', kind: 'petrol-services',
+        placeKey: 'asda', hours: [7, 22], functional: 'kiosk-only',
+        fuel: false, pumps: 'marker-only',
+        menu: [['Refreshment', 12, 8]] }, 10);
+      ok('petrol kiosk-only, fuel out',
+        petrol.tier === 'kiosk-only' && petrol.functional &&
+        petrol.fuel === false && petrol.pumps === 'marker-only');
+      var supplier = enrich({ id: 'place:phone-supplier',
+        name: 'Phone supplier (STOCK)', kind: 'supplier', hours: null,
+        functional: true, prices: { crack: 12 } }, 3);
+      ok('supplier legacy always-open, stock truth',
+        supplier.tier === 'commercial' && supplier.alwaysOpen &&
+        /infinite/.test(supplier.stockModel) &&
+        supplier.prices.crack === 12);
+      entries = [barber, school, petrol, supplier].map(function (e) {
+        return { id: e.id, name: e.name, kind: e.kind,
+          placeKey: e.placeKey, hours: e.hours,
+          functional: e.wave4Functional };
+      });
+      var sum = summary(stub.businesses());
+      ok('summary raises only service tier',
+        sum.total === 4 && sum.functional === 3 &&
+        sum.wave4Functional === 2 && sum.raised === 1 &&
+        sum.markerOnly === 1);
+      /* routing: net-delta mirror, kinds, idempotency */
+      var buy = stub.observed('supplier', function () {
+        stubCash.v -= 60; return true;
+      });
+      ok('supplier buy mirrors -60 once', buy() === true &&
+        recorded.length === 1 && recorded[0].kind === 'supplier-buy' &&
+        recorded[0].cash === -60 && stubCash.v === 440);
+      var buyAgain = stub.observed('supplier', function () {
+        stubCash.v -= 60; return true;
+      });
+      buyAgain();
+      ok('repeat buy at new balance records again',
+        recorded.length === 2 && recorded[1].id !== recorded[0].id);
+      stub.observe('supplier', 440, 380, 'double-observe');
+      ok('exact fingerprint repeat suppressed',
+        recorded.length === 2 && stub.state().counts.suppressed === 1);
+      stub.observe('fence', 380, 380, 'nothing to fence');
+      ok('zero delta records nothing', recorded.length === 2);
+      var raceWin = stub.observed('racePayout', function () {
+        stubCash.v += 240;
+      });
+      raceWin();
+      ok('race payout kind + net delta',
+        recorded[2].kind === 'race-payout' && recorded[2].cash === 240);
+      var boom = stub.observed('venue', function () {
+        throw new Error('shipped boom');
+      });
+      var threw = false;
+      try { boom(); } catch (e) { threw = /boom/.test(e.message); }
+      ok('shipped exception passes through, nothing recorded',
+        threw && recorded.length === 3);
+      var offStub = create({ enabled: false,
+        cash: function () { return stubCash.v; },
+        econ: function () { return null; } });
+      var offFn = offStub.observed('fence', function () {
+        stubCash.v += 10; return 'legacy';
+      });
+      ok('flag-off exact legacy',
+        offFn() === 'legacy' && recorded.length === 3 &&
+        offStub.state().counts.recorded === 0);
+      ok('unrouted census present', UNROUTED.length >= 4);
+      var failed = checks.filter(function (c) { return !c.ok; });
+      return { ok: failed.length === 0, checks: checks,
+        passed: checks.length - failed.length, failed: failed.length };
+    }
+    return {
+      version: VERSION, killKey: KILL_KEY, routes: Object.assign({}, ROUTES),
+      unrouted: UNROUTED.slice(),
+      observe: observe, observed: observed,
+      businesses: businesses, business: business,
+      summary: function () { return summary(businesses()); },
+      classify: classify, enrich: enrich,
+      markWrap: function (name, on) { wraps[name] = !!on; },
+      setEnabled: function (on) { enabled = !!on; return enabled; },
+      state: state, selfTest: selfTest
+    };
+  }
+
+  var core = { create: create, classify: classify, enrich: enrich,
+    summary: summary, version: VERSION, killKey: KILL_KEY,
+    routes: ROUTES, unrouted: UNROUTED, caps: CAPS };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { core: core };
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave9Econ) return;
+
+  var killed = false;
+  try {
+    killed = typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killed = false; }
+
+  function hostCash() {
+    try {
+      return (typeof S !== 'undefined' && S &&
+        typeof S.cash === 'number' && isFinite(S.cash)) ? S.cash : null;
+    } catch (e) { return null; }
+  }
+  function hostHour() {
+    try {
+      if (typeof nr15WorldHour === 'function' &&
+          typeof S !== 'undefined' && S) return nr15WorldHour(S.clock);
+    } catch (e) {}
+    return null;
+  }
+  var api = create({ enabled: !killed, cash: hostCash, hour: hostHour,
+    econ: function () { return window.__NREconTx || null; } });
+  window.__NRWave9Econ = api;
+  if (killed) return; /* exact-off: stub only, nothing installed */
+
+  var restores = [];
+  function wrapGlobal(name, path, note) {
+    try {
+      var orig = eval('typeof ' + name + "==='function' ? " + name + ' : null');
+      if (!orig || orig.__nrW9Wrapped) { api.markWrap(name, !!orig); return; }
+      var wrapped = api.observed(path, orig, function () { return note; });
+      eval(name + '=wrapped');
+      restores.push({ name: name, orig: orig, wrapped: wrapped });
+      api.markWrap(name, true);
+    } catch (e) { api.markWrap(name, false); }
+  }
+  function wrapHandler(obj, prop, path, note, label) {
+    try {
+      if (!obj || typeof obj[prop] !== 'function' ||
+          obj[prop].__nrW9Wrapped) {
+        api.markWrap(label, !!(obj && obj[prop]));
+        return;
+      }
+      var orig = obj[prop];
+      var wrapped = api.observed(path, orig, function () { return note; });
+      obj[prop] = wrapped;
+      restores.push({ obj: obj, prop: prop, orig: orig, wrapped: wrapped });
+      api.markWrap(label, true);
+    } catch (e) { api.markWrap(label, false); }
+  }
+  function byId(id) {
+    try { return document.getElementById(id); } catch (e) { return null; }
+  }
+
+  /* Supplier: phone STOCK buttons are recreated per renderPhone by
+     the economy layer's internal buy(); rebind outermost after each
+     render (Wave 4 button-rebind precedent). __NREconomy.buy is the
+     same verb for API callers; fingerprint dedupe stops any
+     double-observe if the two ever chain. */
+  function bindSupplierButtons() {
+    try {
+      var main = byId('bigMain');
+      if (!main || !main.querySelectorAll) return;
+      main.querySelectorAll('[data-ec-buy]').forEach(function (el) {
+        if (typeof el.onclick !== 'function' || el.onclick.__nrW9Wrapped) {
+          return;
+        }
+        var orig = el.onclick;
+        var label = 'supplier:' + el.getAttribute('data-ec-buy') +
+          'x' + el.getAttribute('data-ec-n');
+        el.onclick = api.observed('supplier', orig, function () {
+          return label;
+        });
+        api.markWrap('supplierButtons', true);
+      });
+    } catch (e) { /* fail-safe: legacy buy untouched */ }
+  }
+  try {
+    if (typeof renderPhone === 'function' && !renderPhone.__nrW9Wrapped) {
+      var origRenderPhone = renderPhone;
+      var wrappedRenderPhone = function () {
+        var ret = origRenderPhone.apply(this, arguments);
+        try {
+          if (typeof phoneView !== 'undefined' && phoneView === 'stock') {
+            bindSupplierButtons();
+          }
+        } catch (e) {}
+        return ret;
+      };
+      wrappedRenderPhone.__nrW9Wrapped = true;
+      renderPhone = wrappedRenderPhone;
+      restores.push({ name: 'renderPhone', orig: origRenderPhone,
+        wrapped: wrappedRenderPhone });
+      api.markWrap('renderPhone', true);
+    }
+  } catch (e) { api.markWrap('renderPhone', false); }
+  bindSupplierButtons();
+  if (window.__NREconomy) {
+    wrapHandler(window.__NREconomy, 'buy', 'supplier',
+      'supplier:api', 'economyBuy');
+  }
+  /* Fence: one button, also invoked by Fareed's interior. */
+  try {
+    if (typeof fenceBtn !== 'undefined' && fenceBtn) {
+      wrapHandler(fenceBtn, 'onclick', 'fence', 'fence:sell-all',
+        'fenceBtn');
+    } else api.markWrap('fenceBtn', false);
+  } catch (e) { api.markWrap('fenceBtn', false); }
+  /* Venue counters (generic NR11 rooms). Hero interiors already
+     settle direct through econTx 'food' — not wrapped, no double. */
+  wrapGlobal('nr18Buy', 'venue', 'venue:refreshment');
+  wrapGlobal('nr126Buy', 'venue', 'venue:meal');
+  /* Safe-house stash/unstash/patch buttons (created once at boot).
+     Stash entries are carried-cash transfers, noted as such; the
+     homeCash side is the shipped handler's own write. */
+  wrapHandler(byId('stashBtn'), 'onclick', 'stash',
+    'stash:carried-to-home', 'stashBtn');
+  wrapHandler(byId('unstashBtn'), 'onclick', 'unstash',
+    'stash:home-to-carried', 'unstashBtn');
+  wrapHandler(byId('patchBtn'), 'onclick', 'patch',
+    'patch-up', 'patchBtn');
+  /* Mate races: outermost over Wave 0 escrow, so start mirrors the
+     escrow debit and finish mirrors the net settlement (win +2x
+     stake from pre-finish balance, loss net 0 after escrow refund
+     cancels the shipped -stake). Escrow guard untouched. */
+  wrapGlobal('startRace', 'raceStake', 'race:mate-stake-escrow');
+  wrapGlobal('finishRace', 'racePayout', 'race:mate-settlement');
+  /* Character races: API entry points only (panel/tick censused). */
+  if (window.__CR64) {
+    wrapHandler(window.__CR64, 'startRace', 'raceStake',
+      'race:cr64-stake', 'cr64StartRace');
+    wrapHandler(window.__CR64, 'quitRace', 'racePayout',
+      'race:cr64-quit', 'cr64QuitRace');
+  }
+  /* Custody: seizure inside arrest() (outermost over police/mission/
+     social wraps; delta is the seized cash only) and the interview
+     outcome button (paid brief and/or bail/legal, net delta). */
+  wrapGlobal('arrest', 'custodySeizure', 'custody:seized-cash');
+  wrapHandler(byId('custGo'), 'onclick', 'custodyOutcome',
+    'custody:interview-outcome', 'custGo');
+
+  api.off = function () {
+    api.setEnabled(false);
+    restores.slice().reverse().forEach(function (r) {
+      try {
+        if (r.name) {
+          if (eval(r.name) === r.wrapped) eval(r.name + '=r.orig');
+        } else if (r.obj && r.obj[r.prop] === r.wrapped) {
+          r.obj[r.prop] = r.orig;
+        }
+      } catch (e) { /* a later wrap owns the seam; leave chain */ }
+    });
+    restores = [];
+    return true;
+  };
+})();
+
+/* Northern Reign TEST-BUILD Wave 9 Lane C — TRAFFIC/EVENTS depth (__NRWave9Traffic 'wave9-traffic-1'). Splice inside main closure before
+ last gameReady line, after Wave 4 traffic+events (lazy host getters).
+ Kill dale.wave9TrafficEnabled.v1='0' = exact-off inert, default ON; HQ
+ registers kill key. No other save keys, storage read once never written,
+ no timers/DOM/textures/geometry: tick piggybacks nr48TrafficCap wrap at
+ 1/game-s or explicit tick(). Measures ambient continuation/U-turn census
+ (no feel change); supplies __NRTraffic.routeCheck closure proof (block
+ edge, bounded detour, junction veto, held block) or downgrades partial;
+ fire absent-documented (never faked as tow); station truth police real (-30,-216), ambulance/tow arbiter placeholder-900 flagged, plans use
+ live-slot/real-anchor distances; police knowledge witness->report-> travel->insertion only, no Heat/pace/patrol-weighting changes; driveTo
+ deliberately absent. Memory-neutral fixed pools. Detail NOTES.md. */ (function () {
+ 'use strict';
+ var VERSION = 'wave9-traffic-1';
+ var KILL_KEY = 'dale.wave9TrafficEnabled.v1';
+ var MAX_DRIVERS = 32;
+ var MAX_PEDS_SCAN = 32;
+ var PROOF_CACHE_CAP = 16;
+ var PROOF_CACHE_TTL = 600;
+ var HISTORY_CAP = 8;
+ var TICK_EVERY = 1;
+ var CLOSURE_ATTEMPT_EVERY = 900;
+ var CLOSURE_ANCHOR_TRIES = 16;
+ var CLOSURE_PROOF_TRIES = 3;
+ var REQUEST_SPACING = 45;
+ var SUBTYPE_COOLDOWN = 480;
+ var SIGHT_R = 700;
+ var SUBTYPES = { police: 1, ambulance: 1, tow: 1, fire: 1 };
+ var STATIONS = {
+  police: { x: -30, z: -216, source: 'real-police-station-anchor',
+    building: { x: -30, z: -240 }, release: { x: -24, z: -186 }, arbiterTiming: 'live-unit-position' },
+  ambulance: { x: null, z: null, source: 'absent-no-hospital-or-ambulance-station',
+    liveSlot: 'NR44 circulating traffic slot, role ambulance', arbiterTiming: 'placeholder-900' },
+  tow: { x: -2455, z: 5280, source: 'real-used-car-lot-garage-tow-and-fix-distant',
+    arbiterTiming: 'placeholder-900' }, fire: { x: null, z: null, source: 'absent-no-fire-station-or-appliance',
+    arbiterTiming: 'subtype-absent' }
+ };
+ function fin(v) { return typeof v === 'number' && isFinite(v); }
+ function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+ function dist(ax, az, bx, bz) {
+  var dx = ax - bx, dz = az - bz;
+  return Math.sqrt(dx * dx + dz * dz);
+ }
+ function stationAnchors() {
+  var out = {}, k, s;
+  for (k in STATIONS) {
+    s = STATIONS[k];
+    out[k] = { x: s.x, z: s.z, source: s.source, arbiterTiming: s.arbiterTiming };
+    if (s.building) out[k].building = { x: s.building.x, z: s.building.z };
+    if (s.release) out[k].release = { x: s.release.x, z: s.release.z };
+    if (s.liveSlot) out[k].liveSlot = s.liveSlot;
+  }
+  return out;
+ }
+ function responseDelay(witnessed, serviceDist, rng) {
+  var report = witnessed ? 4 : 25 + (rng ? rng() : Math.random()) * 20;
+  var travel = fin(serviceDist) ? clamp(serviceDist / 55, 18, 75) : null;
+  return { report: report, travel: travel, total: travel === null ? null : report + travel };
+ }
+ function insertionOk(playerDist, losClear) {
+  return playerDist > 420 || (playerDist > 260 && losClear === false);
+ }
+ function blankCounters() {
+  return {
+    ticks: 0, errors: 0, junctionEnds: 0, continuations: 0, declines: 0,
+    visibleUTurns: 0, outOfSightFlips: 0, serviceEnds: 0, closureEntryVetoes: 0, wrapErrors: 0,
+    samples: 0, driversSampled: 0, roadChanges: 0, headingReversals: 0, teleportsVisible: 0,
+    teleportsOutOfSight: 0, queueStoppedSamples: 0, maxDisplacement: 0,
+    proofAttempts: 0, proofOk: 0, proofFail: 0, proofCacheHits: 0, proofSearches: 0, proofReasons: {},
+    closureRequests: 0, closureStarted: 0, closureDowngrades: 0, closureAttempts: 0, closureAttemptAnchors: 0,
+    closureAutoStarted: 0, blocksHeld: 0, blocksReleased: 0, blockOrphans: 0,
+    attendancePlans: { police: 0, ambulance: 0, tow: 0, fire: 0 }, attendanceRequests: 0, attendanceStarted: 0,
+    fireRefused: 0, policeBusyRefused: 0, placeholderPlans: 0, missionSuppressed: 0, missionCancels: 0,
+    varietyBlocks: 0, spacingBlocks: 0, subtypeCooldownBlocks: 0, eventStartsObserved: 0, capViolationsObserved: 0,
+    cleanupOrphanSightings: 0, arbiterAbsentTicks: 0 };
+ }
+ function create(env) {
+  env = env || {};
+  var enabled = env.enabled !== false;
+  var counters = blankCounters();
+  var records = [];
+  var proofCache = [];
+  var history = [];
+  var heldByIncident = {};
+  var heldCount = 0;
+  var pendingClosures = [];
+  var activeClosures = [];
+  var subtypeCdUntil = {};
+  var lastRequestAt = -1e9;
+  var lastTickAt = -1e9;
+  var lastSampleAt = -1e9;
+  var lastClosureAttemptAt = -1e9;
+  var daySeen = null;
+  var lastIncidentId = 0;
+  var lastAudit = null;
+  var wrapsInstalled = { nextRoad: false, cap: false };
+  var restoreFn = null;
+  function now() {
+    try { return fin(env.now && env.now()) ? env.now() : 0; }
+    catch (e) { return 0; }
+  }
+  function rng() {
+    try { return env.rng ? env.rng() : Math.random(); }
+    catch (e) { return Math.random(); }
+  }
+  function hostCall(name, arg) {
+    try { return env[name] ? env[name](arg) : undefined; }
+    catch (e) { counters.errors++; return undefined; }
+  }
+  function playerPos() {
+    var p = hostCall('player');
+    return (p && fin(p.x) && fin(p.z)) ? p : { x: 0, z: 0 };
+  }
+  function mission() {
+    var m = hostCall('mission');
+    if (!m) return { protected: false, zone: null };
+    if (m.zone && fin(m.zone.x)) return { protected: true, zone: m.zone };
+    if (fin(m.x) && fin(m.z)) return { protected: true, zone: m };
+    if (m.protected && typeof m.protected === 'object') {
+      return { protected: true, zone: m.protected };
+    }
+    if (m === true || m.protected === true) {
+      return { protected: true, zone: null };
+    }
+    return { protected: false, zone: null };
+  }
+  function inZone(anchor, zone) {
+    if (!anchor || !zone || !fin(zone.x)) return false;
+    return dist(anchor.x, anchor.z, zone.x, zone.z) <= (fin(zone.radius) ? zone.radius : 220);
+  }
+  function trafficApi() { return hostCall('trafficApi') || null; }
+  function arbiter() { return hostCall('arbiter') || null; }
+  /* ---- ambient census + closure-entry veto wrap ---- */ function closureAnchors() {
+    var out = [], i;
+    for (i = 0; i < activeClosures.length; i++) out.push(activeClosures[i]);
+    for (i = 0; i < pendingClosures.length; i++) {
+      if (pendingClosures[i].until >= now()) out.push(pendingClosures[i]);
+    }
+    return out;
+  }
+  function wrapNextRoad(inner) {
+    wrapsInstalled.nextRoad = true;
+    return function (driver, end) {
+      if (!enabled || !driver) {
+        try { return inner(driver, end); } catch (e) { return false; }
+      }
+      counters.junctionEnds++;
+      if (driver.nr44Service) counters.serviceEnds++;
+      var snapRoad = driver.road, snapT = driver.t, snapDir = driver.dir, snapSpd = driver.spd,
+        snapRlen = driver.rlen, snapRlenRoad = driver._rlenRoad;
+      var done = false;
+      try { done = inner(driver, end); }
+      catch (e) { counters.wrapErrors++; return false; }
+      if (!done) {
+        counters.declines++;
+        var p = playerPos();
+        if (fin(driver.x) && dist(driver.x, driver.z, p.x, p.z) <= SIGHT_R) {
+          counters.visibleUTurns++;
+        } else {
+          counters.outOfSightFlips++;
+        }
+        return false;
+      }
+      var anchors = closureAnchors(), i, a, dx, dz, d, dot;
+      for (i = 0; i < anchors.length; i++) {
+        a = anchors[i];
+        if (!fin(driver.x) || !fin(a.x)) continue;
+        d = dist(driver.x, driver.z, a.x, a.z);
+        if (d > 160) continue;
+        dx = (a.x - driver.x) / (d || 1);
+        dz = (a.z - driver.z) / (d || 1);
+        dot = (driver.hdx || 0) * dx + (driver.hdz || 0) * dz;
+        if (dot > 0.5) {
+          driver.road = snapRoad; driver.t = snapT;
+          driver.dir = snapDir; driver.spd = snapSpd;
+          driver.rlen = snapRlen; driver._rlenRoad = snapRlenRoad;
+          counters.closureEntryVetoes++;
+          counters.declines++;
+          return false;
+        }
+      }
+      counters.continuations++;
+      return true;
+    };
+  }
+  function wrapCap(inner) {
+    wrapsInstalled.cap = true;
+    return function (driver, want) {
+      var w;
+      try { w = inner(driver, want); }
+      catch (e) { counters.wrapErrors++; return want; }
+      if (enabled && now() - lastTickAt >= TICK_EVERY) {
+        try { tick(); } catch (e) { counters.errors++; }
+      }
+      return w;
+    };
+  }
+  /* ---- closure route proof (the events routeCheck seam) ---- */ function proofReason(r) {
+    counters.proofReasons[r] = (counters.proofReasons[r] || 0) + 1;
+  }
+  function routeCheck(anchor, opts) {
+    opts = opts || {};
+    counters.proofAttempts++;
+    function fail(reason, extra) {
+      counters.proofFail++; proofReason(reason);
+      var out = { ok: false, reason: reason, trafficReroute: false };
+      if (extra) for (var k in extra) out[k] = extra[k];
+      return out;
+    }
+    if (!enabled) return fail('disabled');
+    if (!anchor || !fin(anchor.x) || !fin(anchor.z)) {
+      return fail('anchor-required');
+    }
+    var m = mission();
+    if (m.protected && inZone(anchor, m.zone)) {
+      counters.missionSuppressed++;
+      return fail('mission-zone');
+    }
+    var api = trafficApi();
+    if (!api || typeof api.snap !== 'function' || typeof api.route !== 'function' ||
+        typeof api.blockEdge !== 'function' || typeof api.unblockEdge !== 'function') {
+      return fail('routing-absent');
+    }
+    var hx = fin(anchor.hx) ? anchor.hx : (opts.heading && opts.heading.x);
+    var hz = fin(anchor.hz) ? anchor.hz : (opts.heading && opts.heading.z);
+    if (!fin(hx) || !fin(hz) || (hx === 0 && hz === 0)) {
+      return fail('heading-required');
+    }
+    var hl = Math.sqrt(hx * hx + hz * hz); hx /= hl; hz /= hl;
+    var snapped = null;
+    try { snapped = api.snap(anchor.x, anchor.z); } catch (e) {}
+    if (!snapped || !snapped.edgeId) return fail('snap-failed');
+    if (fin(snapped.gap) && snapped.gap > 80) {
+      return fail('anchor-off-road', { gap: Math.round(snapped.gap) });
+    }
+    var cacheKey = snapped.edgeId + '@' + Math.round(anchor.x / 50) + ',' + Math.round(anchor.z / 50);
+    var i, hit;
+    for (i = 0; i < proofCache.length; i++) {
+      hit = proofCache[i];
+      if (hit.key === cacheKey && now() - hit.at <= PROOF_CACHE_TTL) {
+        counters.proofCacheHits++;
+        if (hit.result.ok) counters.proofOk++; else counters.proofFail++;
+        var copy = {}, k2;
+        for (k2 in hit.result) copy[k2] = hit.result[k2];
+        copy.cached = true;
+        copy.trafficReroute = !!(copy.ok && wrapsInstalled.nextRoad);
+        return copy;
+      }
+    }
+    var probe = clamp((fin(snapped.len) ? snapped.len * 0.75 : 0) + 80, 140, 320);
+    var from = { x: anchor.x - hx * probe, z: anchor.z - hz * probe };
+    var to = { x: anchor.x + hx * probe, z: anchor.z + hz * probe };
+    var direct = null, detour = null;
+    counters.proofSearches++;
+    try { direct = api.route(from, to); } catch (e) {}
+    if (!direct || !fin(direct.distance)) {
+      return fail('no-direct-route', { edgeId: snapped.edgeId });
+    }
+    var preBlocked = false;
+    try {
+      var st = api.state && api.state();
+      preBlocked = !!(st && st.blockedEdges && st.blockedEdges.indexOf(snapped.edgeId) >= 0);
+    } catch (e) {}
+    if (!preBlocked) {
+      try { api.blockEdge(snapped.edgeId); } catch (e) {}
+    }
+    counters.proofSearches++;
+    try { detour = api.route(from, to); } catch (e) {}
+    if (!preBlocked) {
+      try { api.unblockEdge(snapped.edgeId); } catch (e) {}
+    }
+    var ratioCap = snapped.cls === 'A' ? 1.8 : 2.6;
+    var distCap = Math.min(2400, Math.max(800, direct.distance * ratioCap));
+    var result;
+    if (!detour || !fin(detour.distance)) {
+      result = fail('no-detour', { edgeId: snapped.edgeId, cls: snapped.cls || null, directDistance: Math.round(direct.distance) });
+    } else if (detour.edgeIds && detour.edgeIds.indexOf(snapped.edgeId) >= 0) {
+      result = fail('detour-uses-closed-edge', { edgeId: snapped.edgeId, cls: snapped.cls || null });
+    } else if (detour.distance > distCap) {
+      result = fail('detour-too-long', { edgeId: snapped.edgeId, cls: snapped.cls || null,
+        directDistance: Math.round(direct.distance), detourDistance: Math.round(detour.distance),
+        ratio: +(detour.distance / direct.distance).toFixed(2) });
+    } else {
+      counters.proofOk++; proofReason('proven');
+      result = { ok: true, reason: 'proven', edgeId: snapped.edgeId, cls: snapped.cls || null,
+        directDistance: Math.round(direct.distance), detourDistance: Math.round(detour.distance),
+        ratio: +(detour.distance / direct.distance).toFixed(2), trafficReroute: !!wrapsInstalled.nextRoad };
+    }
+    proofCache.push({ key: cacheKey, at: now(), result: result });
+    while (proofCache.length > PROOF_CACHE_CAP) proofCache.shift();
+    return result;
+  }
+  function ownGate(kind, opts) {
+    opts = opts || {};
+    if (!opts.auto && history.length >= 2 && history[history.length - 1] === kind && history[history.length - 2] === kind) {
+      counters.varietyBlocks++;
+      return 'variety';
+    }
+    if (!opts.auto && now() - lastRequestAt < REQUEST_SPACING) {
+      counters.spacingBlocks++;
+      return 'spacing';
+    }
+    return null;
+  }
+  function recordRequest(kind) {
+    history.push(kind);
+    while (history.length > HISTORY_CAP) history.shift();
+    lastRequestAt = now();
+  }
+  function requestClosure(anchor, opts) {
+    opts = opts || {};
+    if (!enabled) return { ok: false, reason: 'disabled' };
+    var gate = ownGate('closure', opts);
+    if (gate) return { ok: false, reason: gate };
+    var proof = routeCheck(anchor, opts);
+    var arb = arbiter();
+    if (!arb || typeof arb.request !== 'function') {
+      return { ok: false, reason: 'arbiter-absent', proof: proof };
+    }
+    counters.closureRequests++;
+    if (proof.ok && proof.trafficReroute) {
+      var res = arb.request('closure', { anchor: anchor });
+      if (res && res.ok) {
+        counters.closureStarted++;
+        recordRequest('closure');
+        pendingClosures.push({ x: anchor.x, z: anchor.z, edgeId: proof.edgeId, until: now() + 300 });
+        while (pendingClosures.length > 2) pendingClosures.shift();
+      }
+      return { ok: !!(res && res.ok), kind: 'closure', reason: res && res.reason, id: res && res.id, proof: proof };
+    }
+    counters.closureDowngrades++;
+    if (opts.allowDowngrade === false) {
+      return { ok: false, reason: 'closure-unproven', proof: proof };
+    }
+    var wres = arb.request('works', { anchor: anchor });
+    if (wres && wres.ok) recordRequest('works');
+    return { ok: !!(wres && wres.ok), kind: 'works', downgraded: true, reason: wres && wres.reason, id: wres && wres.id, proof: proof };
+  }
+  /* ---- attendance knowledge bounds + station truth ---- */ function serviceDistance(subtype, anchor) {
+    var i, list, driver;
+    if (subtype === 'police') {
+      var pol = hostCall('police');
+      if (pol && fin(pol.x)) {
+        return { distance: dist(pol.x, pol.z, anchor.x, anchor.z), source: 'live-unit-position' };
+      }
+      return { distance: dist(STATIONS.police.x, STATIONS.police.z, anchor.x, anchor.z), source: 'real-police-station-anchor' };
+    }
+    if (subtype === 'ambulance') {
+      list = hostCall('traffic') || [];
+      for (i = 0; i < list.length && i < MAX_DRIVERS; i++) {
+        driver = list[i];
+        if (driver && driver.nr44Service === 'ambulance' && fin(driver.x)) {
+          return { distance: dist(driver.x, driver.z, anchor.x, anchor.z), source: 'live-nr44-ambulance-slot-not-a-station' };
+        }
+      }
+      return { distance: 900, source: 'placeholder-900-no-station' };
+    }
+    if (subtype === 'tow') {
+      return { distance: dist(STATIONS.tow.x, STATIONS.tow.z, anchor.x, anchor.z), source: 'real-used-car-lot-garage-distant' };
+    }
+    return { distance: null, source: 'absent-no-fire-station' };
+  }
+  function witnessedNear(anchor) {
+    var peds = hostCall('peds') || [], i;
+    for (i = 0; i < peds.length && i < MAX_PEDS_SCAN; i++) {
+      if (peds[i] && fin(peds[i].x) && dist(peds[i].x, peds[i].z, anchor.x, anchor.z) <= 170) {
+        return true;
+      }
+    }
+    var p = playerPos();
+    return dist(p.x, p.z, anchor.x, anchor.z) <= 240;
+  }
+  function attendancePlan(subtype, anchor, opts) {
+    opts = opts || {};
+    if (!SUBTYPES[subtype]) {
+      return { ok: false, reason: 'unknown-subtype', subtype: subtype };
+    }
+    if (!anchor || !fin(anchor.x) || !fin(anchor.z)) {
+      return { ok: false, reason: 'anchor-required', subtype: subtype };
+    }
+    counters.attendancePlans[subtype]++;
+    var witnessed = typeof opts.witnessed === 'boolean' ? opts.witnessed : witnessedNear(anchor);
+    var svc = serviceDistance(subtype, anchor);
+    if (svc.source.indexOf('placeholder') === 0) {
+      counters.placeholderPlans++;
+    }
+    var delay = responseDelay(witnessed, svc.distance, rng);
+    var p = playerPos();
+    var pDist = dist(p.x, p.z, anchor.x, anchor.z);
+    var los = hostCall('losClear', { x: anchor.x, z: anchor.z, px: p.x, pz: p.z });
+    var pol = hostCall('police');
+    var policeBusy = subtype === 'police' && !!(pol && pol.busy);
+    var m = mission();
+    var missionBlocked = m.protected && inZone(anchor, m.zone);
+    var staging = subtype === 'fire' ? 'absent' : 'arbiter-staged';
+    var plan = {
+      ok: staging !== 'absent' && !policeBusy && !missionBlocked, subtype: subtype, staging: staging,
+      reason: staging === 'absent' ? 'fire-staging-absent' : (policeBusy ? 'police-busy' :
+          (missionBlocked ? 'mission-zone' : null)), witnessed: witnessed,
+      reportDelay: Math.round(delay.report * 10) / 10, serviceDistance: svc.distance === null ? null :
+        Math.round(svc.distance), serviceSource: svc.source, travelDelay: delay.travel === null ? null :
+        Math.round(delay.travel * 10) / 10, totalDelay: delay.total === null ? null :
+        Math.round(delay.total * 10) / 10, playerDistance: Math.round(pDist),
+      insertionOkNow: insertionOk(pDist, los === false ? false : true), station: stationAnchors()[subtype] };
+    return plan;
+  }
+  function requestAttendance(subtype, anchor, opts) {
+    opts = opts || {};
+    if (!enabled) return { ok: false, reason: 'disabled' };
+    var plan = attendancePlan(subtype, anchor, opts);
+    if (subtype === 'fire') {
+      counters.fireRefused++;
+      return { ok: false, reason: 'fire-staging-absent', plan: plan };
+    }
+    if (!plan.ok) {
+      if (plan.reason === 'police-busy') counters.policeBusyRefused++;
+      if (plan.reason === 'mission-zone') counters.missionSuppressed++;
+      return { ok: false, reason: plan.reason, plan: plan };
+    }
+    if (now() < (subtypeCdUntil[subtype] || 0)) {
+      counters.subtypeCooldownBlocks++;
+      return { ok: false, reason: 'subtype-cooldown', plan: plan };
+    }
+    var gate = ownGate('attendance', opts);
+    if (gate) return { ok: false, reason: gate, plan: plan };
+    var arb = arbiter();
+    if (!arb || typeof arb.request !== 'function') {
+      return { ok: false, reason: 'arbiter-absent', plan: plan };
+    }
+    counters.attendanceRequests++;
+    var res = arb.request('attendance', { subtype: subtype, anchor: anchor });
+    if (res && res.ok) {
+      counters.attendanceStarted++;
+      subtypeCdUntil[subtype] = now() + SUBTYPE_COOLDOWN;
+      recordRequest('attendance');
+    }
+    return { ok: !!(res && res.ok), kind: 'attendance', subtype: subtype, reason: res && res.reason, id: res && res.id, plan: plan };
+  }
+  /* ---- governor tick: sample, sync, audit, bounded attempt ---- */ function sampleTraffic(t) {
+    var list = hostCall('traffic') || [];
+    var dt = lastSampleAt < 0 ? 0 : t - lastSampleAt;
+    lastSampleAt = t;
+    counters.samples++;
+    var p = playerPos(), i, driver, rec, d, dot, anchors = closureAnchors(), j;
+    var n = Math.min(list.length, MAX_DRIVERS);
+    if (n > counters.driversSampled) counters.driversSampled = n;
+    for (i = 0; i < n; i++) {
+      driver = list[i];
+      if (!driver || !fin(driver.x) || !fin(driver.z)) continue;
+      rec = records[i];
+      if (!rec) {
+        rec = records[i] = { seen: false, x: 0, z: 0, hdx: 0, hdz: 0, road: null, spd: 0 };
+      }
+      if (rec.seen && dt > 0 && dt <= 5) {
+        d = dist(driver.x, driver.z, rec.x, rec.z);
+        if (d > counters.maxDisplacement) {
+          counters.maxDisplacement = Math.round(d);
+        }
+        var plausible = Math.max(fin(driver.spd) ? driver.spd : 0, rec.spd, 60) * dt + 30;
+        if (d > plausible && d > 120) {
+          if (dist(driver.x, driver.z, p.x, p.z) <= SIGHT_R) {
+            counters.teleportsVisible++;
+          } else {
+            counters.teleportsOutOfSight++;
+          }
+        }
+        if ((driver.spd || 0) > 20 && rec.spd > 20) {
+          dot = (driver.hdx || 0) * rec.hdx + (driver.hdz || 0) * rec.hdz;
+          if (dot < -0.7) counters.headingReversals++;
+        }
+        if (driver.road && rec.road && driver.road !== rec.road) {
+          counters.roadChanges++;
+        }
+        if ((driver.spd || 0) < 3) {
+          for (j = 0; j < anchors.length; j++) {
+            if (dist(driver.x, driver.z, anchors[j].x, anchors[j].z) <= 130) {
+              counters.queueStoppedSamples++;
+              break;
+            }
+          }
+        }
+      }
+      rec.seen = true; rec.x = driver.x; rec.z = driver.z;
+      rec.hdx = driver.hdx || 0; rec.hdz = driver.hdz || 0;
+      rec.road = driver.road || null;
+      rec.spd = fin(driver.spd) ? driver.spd : 0;
+    }
+  }
+  function releaseBlock(id) {
+    var edgeId = heldByIncident[id];
+    if (!edgeId) return;
+    delete heldByIncident[id]; heldCount--;
+    var api = trafficApi();
+    if (api && typeof api.unblockEdge === 'function') {
+      try { api.unblockEdge(edgeId); } catch (e) {}
+    }
+    counters.blocksReleased++;
+  }
+  function syncEvents(t) {
+    var arb = arbiter();
+    if (!arb || typeof arb.state !== 'function') {
+      counters.arbiterAbsentTicks++;
+      lastAudit = null;
+      return null;
+    }
+    var st = null;
+    try { st = arb.state(); } catch (e) { counters.errors++; }
+    if (!st) return null;
+    var active = (st.active || []).slice(0, 8);
+    var byKind = {}, bySubtype = {}, blocking = 0, i, inc;
+    for (i = 0; i < active.length; i++) {
+      inc = active[i];
+      byKind[inc.kind] = (byKind[inc.kind] || 0) + 1;
+      if (inc.subtype) {
+        bySubtype[inc.subtype] = (bySubtype[inc.subtype] || 0) + 1;
+      }
+      if (inc.kind === 'breakdown' || inc.kind === 'closure') blocking++;
+      if (inc.id > lastIncidentId) {
+        if (lastIncidentId > 0) counters.eventStartsObserved++;
+        lastIncidentId = inc.id;
+      }
+    }
+    var en37 = (st.directors && st.directors.en37Active) || 0;
+    if (active.length > 2 || blocking > 1 || active.length + en37 > 2) {
+      counters.capViolationsObserved++;
+    }
+    if (st.cleanup && st.cleanup.orphans > 0) {
+      counters.cleanupOrphanSightings++;
+    }
+    lastAudit = { active: active.length, byKind: byKind, bySubtype: bySubtype, blocking: blocking, en37Active: en37,
+      orphans: st.cleanup ? st.cleanup.orphans : null, cooldowns: st.cooldowns || {}, daily: st.daily || {},
+      history: (st.history || []).slice(-8), deferred: st.deferred || 0, lastReason: st.lastReason || null };
+    var m = mission(), cancelledIds = {};
+    if (m.protected && m.zone && typeof arb.cancel === 'function') {
+      for (i = active.length - 1; i >= 0; i--) {
+        inc = active[i];
+        if (inc.anchor && inZone(inc.anchor, m.zone)) {
+          var landed = false;
+          try { landed = arb.cancel(inc.id); } catch (e) {}
+          if (landed) { counters.missionCancels++; cancelledIds[inc.id] = 1; }
+        }
+      }
+    }
+    var api = trafficApi();
+    var liveIds = {};
+    activeClosures = [];
+    for (i = 0; i < active.length; i++) {
+      inc = active[i];
+      if (inc.kind !== 'closure' || !inc.anchor || cancelledIds[inc.id]) continue;
+      liveIds[inc.id] = 1;
+      var edgeId = heldByIncident[inc.id] || null;
+      if (!edgeId && api && typeof api.snap === 'function' && heldCount < 4) {
+        var snapped = null;
+        try { snapped = api.snap(inc.anchor.x, inc.anchor.z); }
+        catch (e) {}
+        if (snapped && snapped.edgeId) {
+          edgeId = snapped.edgeId;
+          heldByIncident[inc.id] = edgeId; heldCount++;
+          try { api.blockEdge(edgeId); } catch (e) {}
+          counters.blocksHeld++;
+        }
+      }
+      if (activeClosures.length < 2) {
+        activeClosures.push({ id: inc.id, x: inc.anchor.x, z: inc.anchor.z, edgeId: edgeId });
+      }
+    }
+    for (var id in heldByIncident) {
+      if (!liveIds[id]) releaseBlock(id);
+    }
+    counters.blockOrphans = heldCount - activeClosures.length;
+    if (counters.blockOrphans < 0) counters.blockOrphans = 0;
+    pendingClosures = pendingClosures.filter(function (pc) {
+      return pc.until >= t;
+    });
+    return st;
+  }
+  function maybeClosureAttempt(t, st) {
+    if (t - lastClosureAttemptAt < CLOSURE_ATTEMPT_EVERY) return;
+    var hour = hostCall('hour');
+    if (fin(hour) && (hour < 8 || hour >= 19)) return;
+    var heat = hostCall('heat');
+    if (fin(heat) && heat >= 55) return;
+    if (mission().protected) return;
+    if (!st || (st.active || []).length > 0) return;
+    if (st.cooldowns && st.cooldowns.closure > 0) return;
+    if (st.daily && st.daily.closure >= 1) return;
+    lastClosureAttemptAt = t;
+    counters.closureAttempts++;
+    if (rng() >= 0.5) return;
+    var roads = hostCall('aRoads') || [];
+    if (!roads.length || typeof env.pathPoint !== 'function') return;
+    var p = playerPos(), candidates = [], i, road, pt, x, z, d;
+    for (i = 0; i < CLOSURE_ANCHOR_TRIES && candidates.length < CLOSURE_PROOF_TRIES; i++) {
+      road = roads[Math.floor(rng() * roads.length)];
+      if (!road || !road.pts) continue;
+      pt = hostCall('pathPoint', { road: road, t: 0.25 + rng() * 0.5 });
+      if (!pt || !fin(pt.x)) continue;
+      x = pt.x + pt.dz * 11; z = pt.z - pt.dx * 11;
+      d = dist(p.x, p.z, x, z);
+      if (d < 450 || d > 700) continue;
+      if (hostCall('footBlocked', { x: x + pt.dz * 15, z: z - pt.dx * 15 })) continue;
+      candidates.push({ x: x, z: z, hx: pt.dx, hz: pt.dz, road: road,
+        area: hostCall('areaAt', { x: x, z: z }) || null, street: hostCall('streetAt', { x: x, z: z }) || null });
+    }
+    counters.closureAttemptAnchors += candidates.length;
+    for (i = 0; i < candidates.length; i++) {
+      var res = requestClosure(candidates[i], { auto: true, allowDowngrade: false });
+      if (res.ok) { counters.closureAutoStarted++; return; }
+      if (res.reason !== 'closure-unproven') return;
+    }
+  }
+  function tick() {
+    if (!enabled) return null;
+    var t = now();
+    if (t - lastTickAt < TICK_EVERY && counters.ticks > 0) return null;
+    lastTickAt = t;
+    counters.ticks++;
+    var day = hostCall('day');
+    if (fin(day)) {
+      if (daySeen !== null && day !== daySeen) {
+        subtypeCdUntil = {}; history = [];
+        lastClosureAttemptAt = -1e9;
+      }
+      daySeen = day;
+    }
+    sampleTraffic(t);
+    var st = syncEvents(t);
+    maybeClosureAttempt(t, st);
+    return null;
+  }
+  function census() {
+    var c = counters, out = {}, k;
+    for (k in c) {
+      out[k] = (c[k] && typeof c[k] === 'object') ? Object.assign({}, c[k]) : c[k];
+    }
+    out.continuationRate = c.junctionEnds ? +(c.continuations / c.junctionEnds).toFixed(3) : null;
+    out.declineRate = c.junctionEnds ? +(c.declines / c.junctionEnds).toFixed(3) : null;
+    return out;
+  }
+  function state() {
+    return {
+      version: VERSION, enabled: enabled, killKey: KILL_KEY, wrapsInstalled: { nextRoad: wrapsInstalled.nextRoad,
+        cap: wrapsInstalled.cap }, routeCheckAugmented: !!api._augmented, census: census(), heldBlocks: heldCount,
+      activeClosures: activeClosures.map(function (a) {
+        return { id: a.id, x: Math.round(a.x), z: Math.round(a.z), edgeId: a.edgeId };
+      }), pendingClosures: pendingClosures.length, proofCache: proofCache.length, history: history.slice(),
+      lastEventAudit: lastAudit, stationTruth: stationAnchors(), fireAttendance: 'absent-documented',
+      patrolWeightingRestored: false, officerPaceTouched: false, heatTouched: false };
+  }
+  function off() {
+    enabled = false;
+    for (var id in heldByIncident) releaseBlock(id);
+    pendingClosures = []; activeClosures = [];
+    if (restoreFn) { try { restoreFn(); } catch (e) {} restoreFn = null; }
+    wrapsInstalled.nextRoad = false; wrapsInstalled.cap = false;
+    return { ok: true, enabled: false };
+  }
+  var api = {
+    version: VERSION, killKey: KILL_KEY, enabled: function () { return enabled; },
+    tick: tick, state: state, census: census, routeCheck: routeCheck, proofClosure: routeCheck,
+    requestClosure: requestClosure, attendancePlan: attendancePlan, requestAttendance: requestAttendance,
+    stationAnchors: stationAnchors, wrapNextRoad: wrapNextRoad, wrapCap: wrapCap,
+    resetCensus: function () { counters = blankCounters(); return census(); }, off: off,
+    selfTest: function () { return selfTest(create); }, _setRestore: function (fn) { restoreFn = fn; },
+    _augmented: false, _internals: { responseDelay: responseDelay, insertionOk: insertionOk, STATIONS: STATIONS }
+  };
+  if (!enabled) {
+    api.tick = function () { return null; };
+    api.routeCheck = function () {
+      return { ok: false, reason: 'disabled', trafficReroute: false };
+    };
+    api.proofClosure = api.routeCheck;
+    api.requestClosure = function () {
+      return { ok: false, reason: 'disabled' };
+    };
+    api.attendancePlan = function () { return { ok: false, reason: 'disabled' }; };
+    api.requestAttendance = function () {
+      return { ok: false, reason: 'disabled' };
+    };
+    api.wrapNextRoad = function (inner) { return inner; };
+    api.wrapCap = function (inner) { return inner; };
+  }
+  return api;
+ }
+ function selfTest(createFn) {
+  var checks = [];
+  function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+  function stubEnv(over) {
+   var env = { enabled: true, t: 1000, drivers: [], pedList: [], requests: [], blocked: {},
+    now: function () { return env.t; }, rng: function () { return 0.5; },
+    day: function () { return 1; }, hour: function () { return 12; }, heat: function () { return 0; },
+    player: function () { return { x: 0, z: 0 }; }, traffic: function () { return env.drivers; }, peds: function () { return env.pedList; },
+    police: function () { return { x: -30, z: -216, mode: 'patrol', busy: false }; },
+    mission: function () { return null; }, losClear: function () { return true; },
+    trafficApi: function () { return env.tApi; }, arbiter: function () { return env.arb; },
+    aRoads: function () { return []; }, pathPoint: function () { return null; }, footBlocked: function () { return false; },
+    areaAt: function () { return 'deeplish'; }, streetAt: function () { return 'Tweedale Street'; } };
+   env.tApi = { snap: function (x, z) { return { x: x, z: z, edgeId: 'e:' + Math.round(x / 100), cls: 'B', len: 200, gap: 11 }; },
+    route: function (from, to) { var mid = 'e:' + Math.round(((from.x + to.x) / 2) / 100);
+     var d = dist(from.x, from.z, to.x, to.z);
+     if (env.blocked[mid]) return env.detour === false ? null : { distance: d * 1.4, edgeIds: ['alt:1'] };
+     return { distance: d, edgeIds: [mid] }; }, blockEdge: function (id) { env.blocked[id] = 1; },
+    unblockEdge: function (id) { delete env.blocked[id]; }, state: function () { return { blockedEdges: Object.keys(env.blocked) }; } };
+   env.arbState = { active: [], cooldowns: {}, daily: {}, history: [], deferred: 0,
+    cleanup: { orphans: 0 }, directors: { en37Active: 0 }, lastReason: null };
+   env.arb = { state: function () { return env.arbState; }, request: function (kind, opts) { env.requests.push({ kind: kind, opts: opts });
+     return { ok: true, id: env.requests.length, kind: kind, subtype: opts && opts.subtype }; }, cancel: function () { return true; } };
+   if (over) for (var k in over) env[k] = over[k];
+   return env;
+  }
+  var anchor = { x: 500, z: 0, hx: 1, hz: 0 };
+  (function () {
+   var env = stubEnv(); var api = createFn(env);
+   check('closure proof refuses anchorless request', api.routeCheck(null).reason === 'anchor-required');
+   var proof = api.routeCheck(anchor);
+   check('detour proof ok, reroute false pre-wrap, block released',
+    proof.ok && proof.trafficReroute === false && Object.keys(env.blocked).length === 0);
+   api.wrapNextRoad(function () { return true; });
+   check('cached proof gains trafficReroute post-wrap', api.routeCheck(anchor).trafficReroute === true);
+   var res = api.requestClosure(anchor, {});
+   check('proven closure via arbiter + pending veto anchor', res.ok && res.kind === 'closure' && api.state().pendingClosures === 1);
+   var d2 = { x: 420, z: 0, hdx: 1, hdz: 0, road: 'a', t: 1, dir: 1, spd: 40 };
+   var veto = api.wrapNextRoad(function (d) { d.road = 'closed'; d.t = 0; return true; });
+   check('junction veto reverts into-closure continuation',
+    veto(d2, 1) === false && d2.road === 'a' && api.census().closureEntryVetoes === 1);
+  })();
+  (function () {
+   var env = stubEnv(); env.detour = false; var api = createFn(env);
+   api.wrapNextRoad(function () { return true; });
+   var res = api.requestClosure(anchor, {});
+   check('unproven closure downgrades to partial works', res.ok && res.downgraded && env.requests[0].kind === 'works');
+   var env2 = stubEnv(); env2.detour = false; var api2 = createFn(env2);
+   api2.wrapNextRoad(function () { return true; });
+   check('unproven closure refused if downgrade disallowed',
+    !api2.requestClosure(anchor, { allowDowngrade: false }).ok && env2.requests.length === 0);
+  })();
+  (function () {
+   var env = stubEnv(); var api = createFn(env);
+   var fire = api.requestAttendance('fire', anchor, {});
+   check('fire refused honestly, never staged as tow', !fire.ok && fire.reason === 'fire-staging-absent' && env.requests.length === 0);
+   var amb = api.attendancePlan('ambulance', anchor, { witnessed: false });
+   check('ambulance placeholder-900 flagged, unwitnessed report bound',
+    amb.serviceSource === 'placeholder-900-no-station' && amb.reportDelay >= 25);
+   env.drivers = [{ x: 400, z: 0, nr44Service: 'ambulance' }];
+   var amb2 = api.attendancePlan('ambulance', anchor, { witnessed: true });
+   check('ambulance live NR44 slot preferred, witnessed report 4', amb2.serviceDistance === 100 && amb2.reportDelay === 4);
+   var tow = api.attendancePlan('tow', anchor, { witnessed: true });
+   check('tow real lot anchor, raw distance, travel clamped', tow.serviceDistance > 4000 && tow.travelDelay === 75);
+   var pol = api.attendancePlan('police', anchor, { witnessed: true });
+   check('police live unit + real station anchor',
+    pol.serviceSource === 'live-unit-position' && pol.station.x === -30 && pol.station.z === -216);
+   var busy = createFn(stubEnv({ police: function () {
+    return { x: 0, z: 0, mode: 'chase', busy: true }; } }));
+   check('police busy refused, no seizure', busy.requestAttendance('police', anchor, {}).reason === 'police-busy');
+   var mz = createFn(stubEnv({ mission: function () {
+    return { protected: true, zone: { x: 500, z: 0, radius: 220 } }; } }));
+   check('mission zone blocks proof + attendance', mz.routeCheck(anchor).reason === 'mission-zone' &&
+    !mz.requestAttendance('tow', anchor, {}).ok);
+  })();
+  (function () {
+   var env = stubEnv(); var api = createFn(env);
+   var driver = { x: 100, z: 0, hdx: 1, hdz: 0, road: 'a', t: 1, dir: 1, spd: 40 };
+   api.wrapNextRoad(function (d) { d.road = 'b'; d.t = 0; return true; })(driver, 1);
+   api.wrapNextRoad(function () { return false; })(driver, 1);
+   var c = api.census();
+   check('junction census continuation + visible U-turn + rate',
+    c.continuations === 1 && c.visibleUTurns === 1 && c.continuationRate === 0.5);
+   env.drivers = [{ x: 0, z: 0, hdx: 1, hdz: 0, road: 'a', spd: 50 }];
+   api.tick(); env.t += 2; env.drivers[0].x = 900; api.tick();
+   check('anti-teleport census out-of-sight classification', api.census().teleportsOutOfSight === 1 && api.census().teleportsVisible === 0);
+   var off = createFn(stubEnv({ enabled: false }));
+   check('exact-off inert + patrol/pace/heat untouched', off.state().enabled === false && off.tick() === null &&
+    off.routeCheck(anchor).reason === 'disabled' && api.state().patrolWeightingRestored === false &&
+    api.state().officerPaceTouched === false && api.state().heatTouched === false);
+  })();
+  var pass = checks.filter(function (c) { return c.ok; }).length;
+  return { ok: pass === checks.length, pass: pass, fail: checks.length - pass, checks: checks };
+ }
+ var killOff = false;
+ try {
+  killOff = typeof localStorage !== 'undefined' && localStorage.getItem(KILL_KEY) === '0';
+ } catch (e) { killOff = false; }
+ var root = (typeof window !== 'undefined') ? window : null;
+ if (root && !root.__NRWave9Traffic) {
+  try {
+    var api = create({
+      enabled: !killOff, now: function () {
+        return (typeof gameT !== 'undefined' && fin(gameT)) ? gameT : 0;
+      }, day: function () {
+        return (typeof S !== 'undefined' && S && fin(S.day)) ? S.day : 1;
+      }, hour: function () {
+        return (typeof S !== 'undefined' && S && typeof nr15WorldHour === 'function') ? nr15WorldHour(S.clock) : 12;
+      }, heat: function () {
+        return (typeof S !== 'undefined' && S && fin(S.heat)) ? S.heat : 0;
+      }, player: function () {
+        var foot = (typeof footMode !== 'undefined' && footMode) ? footMode : null;
+        var ref = foot || ((typeof player !== 'undefined' && player) ? player : null);
+        return ref ? { x: ref.x || 0, z: ref.z || 0 } : { x: 0, z: 0 };
+      }, traffic: function () {
+        return (typeof traffic !== 'undefined' && Array.isArray(traffic)) ? traffic : [];
+      }, peds: function () {
+        return (typeof peds !== 'undefined' && Array.isArray(peds)) ? peds : [];
+      }, police: function () {
+        var pol = (typeof police !== 'undefined' && police) ? police : null;
+        if (!pol) return null;
+        var busy = pol.mode === 'chase' || (typeof custody !== 'undefined' && !!custody) ||
+          (typeof arrestSeq !== 'undefined' && !!arrestSeq);
+        if (!busy && root.__NRPoliceKnow && root.__NRPoliceKnow.state) {
+          try { busy = !!root.__NRPoliceKnow.state().activeDispatch; }
+          catch (e) {}
+        }
+        return { x: pol.x, z: pol.z, mode: pol.mode, busy: busy };
+      }, mission: function () {
+        var engine = root.__NRMissionEngine;
+        if (!engine || typeof engine.state !== 'function') return null;
+        var st = engine.state();
+        return st ? st.protected : null;
+      }, losClear: function (q) {
+        return (typeof combatLOS === 'function') ? !!combatLOS(q.px, q.pz, q.x, q.z) : true;
+      }, trafficApi: function () { return root.__NRTraffic || null; },
+      arbiter: function () { return root.__NREventsArbiter || null; }, aRoads: function () {
+        return (typeof A_ROADS !== 'undefined' && Array.isArray(A_ROADS)) ? A_ROADS : [];
+      }, pathPoint: function (q) {
+        return (typeof pathPoint === 'function') ? pathPoint(q.road.pts, q.t) : null;
+      }, footBlocked: function (q) {
+        return (typeof footBlocked === 'function') ? !!footBlocked(q.x, q.z) : false;
+      }, areaAt: function (q) {
+        if (typeof areaOf !== 'function') return null;
+        var a = areaOf(q.x, q.z);
+        return a ? a.id : null;
+      }, streetAt: function (q) {
+        return (typeof streetAt === 'function') ? streetAt(q.x, q.z) : null;
+      }
+    });
+    if (!killOff) {
+      var origNext = null, wrappedNext = null;
+      var origCap = null, wrappedCap = null;
+      if (typeof nr36NextRoad === 'function') {
+        origNext = nr36NextRoad;
+        wrappedNext = api.wrapNextRoad(origNext);
+        nr36NextRoad = wrappedNext;
+      }
+      if (typeof nr48TrafficCap === 'function') {
+        origCap = nr48TrafficCap;
+        wrappedCap = api.wrapCap(origCap);
+        nr48TrafficCap = wrappedCap;
+      }
+      var tApi = root.__NRTraffic;
+      if (tApi && typeof tApi.routeCheck !== 'function') {
+        tApi.routeCheck = function (anchor) {
+          return api.routeCheck(anchor);
+        };
+        tApi.routeCheck.__nrWave9 = true;
+        api._augmented = true;
+      }
+      api._setRestore(function () {
+        if (wrappedNext && typeof nr36NextRoad === 'function' && nr36NextRoad === wrappedNext) nr36NextRoad = origNext;
+        if (wrappedCap && typeof nr48TrafficCap === 'function' && nr48TrafficCap === wrappedCap) nr48TrafficCap = origCap;
+        var t2 = root.__NRTraffic;
+        if (t2 && t2.routeCheck && t2.routeCheck.__nrWave9) {
+          delete t2.routeCheck;
+        }
+        api._augmented = false;
+      });
+    }
+    root.__NRWave9Traffic = api;
+  } catch (err) {
+    try {
+      root.__NRWave9Traffic = {
+        version: VERSION, killKey: KILL_KEY, enabled: function () { return false; }, state: function () {
+          return { version: VERSION, enabled: false, error: String((err && err.message) || err) };
+        }, tick: function () { return null; }, selfTest: function () {
+          return { ok: false, pass: 0, fail: 1, checks: [{ name: 'boot', ok: false }] };
+        }, off: function () { return { ok: true, enabled: false }; }
+      };
+    } catch (x) {}
+  }
+ }
+ if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { create: create, version: VERSION, killKey: KILL_KEY, stationAnchors: stationAnchors,
+    selfTest: function () { return selfTest(create); } };
+ }
+})();
+
+/* Northern Reign TEST-BUILD Wave 9 Lane D — cockpit body types +
+   police/faction hooks. Splice raw inside the main closure,
+   immediately before the last gameReady line, AFTER wave5 cockpit
+   (67245) and wave8 charanim: this wrap is outermost, calls the
+   whole inner stack first exactly once, then overrides ONLY for
+   hatch/coupe/suv/van while COCKPIT is selected and driving.
+   Saloon stays wave5's, untouched. Bird's-eye/chase defaults,
+   cycle order and indices never move; COCKPIT is never default.
+   Kill switch dale.wave9CockpitEnabled.v1, default ON, '0' at boot
+   = inert (no wrap, exact wave8 behaviour). No new save keys, no
+   timers, no listeners, no DOM except two lazy canvases while the
+   kit is live; kit geometries/materials/textures are disposed on
+   exit, car change and off(). Mirrors are a FAKE gradient wash
+   (labelled in state()); no render targets anywhere. No fuel
+   gauge: the game has no fuel, none is invented.
+   Hooks half is read-only: price/pay/presence/patrol/witness are
+   surfaced capped with applied:false; nothing here retunes
+   prices, patrol, Heat or pace, and patrol weighting is NOT
+   restored (standing owner order). The one live consumer is
+   display-only: the centre screen shows area + faction phrase. */
+(function () {
+  'use strict';
+  var VERSION = 'wave9-cockpit-1';
+  var KILL_KEY = 'dale.wave9CockpitEnabled.v1';
+  var GENERIC_FEED = 'Cockpit not fitted to this car yet';
+  var DRESS_RE = /MC65_DRESS|RC40_GLBCAR|NR48_CHARGER|NR55_RACE_CHARGER/;
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) {
+    v = Number(v);
+    return isFinite(v) ? Math.max(a, Math.min(b, v)) : a;
+  }
+  function r3(v) { return Math.round(v * 1000) / 1000; }
+  function angDelta(a, b) {
+    var d = (b - a) % (Math.PI * 2);
+    if (d >= Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+  function ease(t) {
+    return t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  /* Body table. cabL/cabZ/cabH/bodyH/wheelR mirror makeCarMesh
+     (index 5841) verbatim so the kit is derived from the shipped
+     shell, not hand-placed per named car. Character fields are
+     presentation only. Saloon is listed for profile truth but is
+     delegated to wave5, never built here. */
+  var BODIES = {
+    hatch: { cabLFrac: .48, cabZFrac: -.02, cabH: 5.6, bodyH: 7.4,
+      wheelR: 3.4, wheel: 1.9, pillarRake: .42, screenRake: -.42,
+      benchGap: 6.2, seatW: 4.2, mirrorScale: 1, delegated: false },
+    coupe: { cabLFrac: .38, cabZFrac: .10, cabH: 5.6, bodyH: 6.6,
+      wheelR: 3.4, wheel: 1.95, pillarRake: .55, screenRake: -.55,
+      benchGap: 6.6, seatW: 4.4, mirrorScale: .95, delegated: false },
+    suv: { cabLFrac: .56, cabZFrac: .03, cabH: 7.5, bodyH: 10.5,
+      wheelR: 4.3, wheel: 2.2, pillarRake: .18, screenRake: -.25,
+      benchGap: 7.4, seatW: 4.9, mirrorScale: 1.15, delegated: false },
+    van: { cabLFrac: .73, cabZFrac: .10, cabH: 9.8, bodyH: 7.4,
+      wheelR: 3.4, wheel: 2.25, pillarRake: .10, screenRake: -.12,
+      benchGap: 0, seatW: 4.6, mirrorScale: 1.35, delegated: false },
+    saloon: { cabLFrac: .42, cabZFrac: .07, cabH: 5.6, bodyH: 7.4,
+      wheelR: 3.4, wheel: 2.05, pillarRake: .42, screenRake: -.42,
+      benchGap: 7.0, seatW: 4.4, mirrorScale: 1, delegated: true }
+  };
+  var SUPPORTED = ['hatch', 'coupe', 'suv', 'van'];
+
+  /* Derived shell + eye. Eye keeps wave5's saloon framing offsets
+     (7.66 behind the windscreen base, cabY+1.3, RHD x from width)
+     so every body frames like the proven saloon kit. */
+  function profileFor(body, w, l) {
+    var b = BODIES[body];
+    if (!b || !fin(w) || !fin(l) || w < 8 || l < 16) return null;
+    var bodyY = b.wheelR + b.bodyH / 2 - .9;
+    var cabL = l * b.cabLFrac, cabZ = l * b.cabZFrac;
+    var cabY = bodyY + b.bodyH / 2 + b.cabH / 2 - .4;
+    var dashZ = cabZ - cabL / 2;
+    return {
+      body: body, w: w, l: l, bodyY: r3(bodyY),
+      bodyTop: r3(bodyY + b.bodyH / 2),
+      cabL: r3(cabL), cabZ: r3(cabZ), cabH: b.cabH, cabY: r3(cabY),
+      roofY: r3(cabY + b.cabH / 2 + .45),
+      roofHideAbove: r3(cabY + b.cabH / 2),
+      dashZ: r3(dashZ),
+      eye: { x: r3(clamp(w * .24, 3.4, 4.6)), y: r3(cabY + 1.3),
+        z: r3(dashZ + 7.66) },
+      dashTop: r3(cabY + 1.3 - 1.7),
+      wheel: b.wheel, pillarRake: b.pillarRake,
+      screenRake: b.screenRake, benchGap: b.benchGap,
+      seatW: b.seatW, mirrorScale: b.mirrorScale,
+      delegated: b.delegated
+    };
+  }
+
+  /* Availability truth. Returns 'ok', 'delegate-saloon', or a
+     reason string. GLB dress refuses only while visible: a hidden
+     dress child means the procedural shell is what renders. */
+  function availabilityFor(spec, mesh) {
+    if (!spec || !fin(spec.w) || !fin(spec.l)) return 'no-spec';
+    var body = String(spec.body || '?');
+    if (body === 'saloon') return 'delegate-saloon';
+    if (SUPPORTED.indexOf(body) < 0) return 'body:' + body;
+    if (!profileFor(body, spec.w, spec.l)) return 'bad-dims';
+    if (!mesh || !mesh.userData || !mesh.userData.wheels) return 'no-mesh';
+    if (!mesh.userData.glassMat) return 'no-glass-tag';
+    var kids = mesh.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      var kid = kids[i];
+      if (kid && kid.visible !== false && DRESS_RE.test(kid.name || '')) {
+        return 'glb-dressed';
+      }
+    }
+    return 'ok';
+  }
+  function feedLineFor(body, reason) {
+    if (reason === 'glb-dressed') {
+      return 'Cockpit not fitted to this car yet (model body)';
+    }
+    if (reason === 'no-glass-tag' || reason === 'no-mesh') {
+      return 'Cockpit not fitted to this car yet (no interior shell)';
+    }
+    return GENERIC_FEED;
+  }
+
+  /* ---- police/faction hooks: read-only, capped, applied:false.
+     Caps intersect the wave3/wave4 consequence caps; hostile or
+     NaN ledger values are clamped, never trusted. Applying any
+     of these is a balance call listed in OWNER_DECISIONS. ---- */
+  var HOOK_CAPS = {
+    presenceFactor: [.7, 1.3], patrolThresholdDelta: [-15, 15],
+    witnessReportDelta: [-.15, .15], priceDeltaPct: [-5, 5],
+    payDeltaPct: [-5, 5]
+  };
+  var OWNER_DECISIONS = [
+    { id: 'price-pay-settlement', applied: false,
+      decision: 'Owner: approve faction price/pay (capped +/-5%) ' +
+        'being applied at settlement, and which transactions it ' +
+        'covers (goods, services, drop pay). Until then priceHook/' +
+        'payHook stay read-only suggestions; economy owns settlement.' },
+    { id: 'presence-spawn-counts', applied: false,
+      decision: 'Owner: approve presenceFactor (0.7-1.3) scaling ' +
+        'ped/crew spawn counts. Patrol threshold already moves ' +
+        'with disposition, so wiring presence into patrol spawns ' +
+        'too would double-count; pick one channel.' },
+    { id: 'patrol-weighting', applied: false,
+      decision: 'Owner: patrol area weighting (35/35/30 Deeplish/' +
+        'Newbold/elsewhere) is NOT restored, per standing order. ' +
+        'Restoring it visibly moves police presence and needs ' +
+        'your explicit word; nothing here reconnects it.' },
+    { id: 'witness-report-delta', applied: false,
+      decision: 'Owner: approve witnessReportDelta (capped ' +
+        '+/-0.15) moving witness report probability. Until then ' +
+        'it is surfaced read-only for the police lane.' },
+    { id: 'patrol-threshold-delta', applied: false,
+      decision: 'Owner: patrolThresholdDelta (capped +/-15) is ' +
+        'surfaced read-only; disposition already moves shipped ' +
+        'patrol/interception thresholds, so a second consumer ' +
+        'needs a balance call before it is wired.' }
+  ];
+  function cappedHook(name, v, dflt) {
+    var c = HOOK_CAPS[name];
+    return r3(clamp(fin(v) ? v : dflt, c[0], c[1]));
+  }
+  function hooksFor(host, area) {
+    host = host || {};
+    var out = {
+      area: area || null, applied: false, readOnly: true,
+      inert: true, reason: 'no-faction-ledger',
+      presenceFactor: 1, suggestedCount: null,
+      patrolThresholdDelta: 0, witnessReportDelta: 0,
+      price: null, pay: null, greeting: null, bannerPhrase: null,
+      gossipPressure: null,
+      patrolWeighting: { restored: false, applied: false,
+        decisionId: 'patrol-weighting' },
+      caps: HOOK_CAPS, ownerDecisions: OWNER_DECISIONS
+    };
+    var teeth = null;
+    try { teeth = typeof host.faction === 'function' ? host.faction() : null; }
+    catch (e) { teeth = null; }
+    if (!teeth || typeof teeth.consequences !== 'function') return out;
+    var tab = null;
+    try { tab = teeth.consequences(area); } catch (e) { tab = null; }
+    if (!tab || typeof tab !== 'object') { out.reason = 'no-table'; return out; }
+    out.inert = !!tab.inert;
+    out.reason = tab.inert ? (tab.reason || 'inert') : null;
+    out.area = tab.area || area || null;
+    out.presenceFactor = cappedHook('presenceFactor',
+      tab.presenceFactor, 1);
+    out.patrolThresholdDelta = cappedHook('patrolThresholdDelta',
+      tab.patrolThresholdDelta, 0);
+    out.witnessReportDelta = cappedHook('witnessReportDelta',
+      tab.witnessReportDelta, 0);
+    if (typeof teeth.priceHook === 'function') {
+      try {
+        var ph = teeth.priceHook(area, 'price', 100);
+        out.price = { pct: cappedHook('priceDeltaPct', ph && ph.pct, 0),
+          applied: false, readOnly: true };
+      } catch (e) { out.price = null; }
+    }
+    if (typeof teeth.payHook === 'function') {
+      try {
+        var yh = teeth.payHook(area, 100);
+        out.pay = { pct: cappedHook('payDeltaPct', yh && yh.pct, 0),
+          applied: false, readOnly: true };
+      } catch (e) { out.pay = null; }
+    }
+    if (typeof teeth.suggestedCount === 'function') {
+      try {
+        var sc = teeth.suggestedCount(area, 10);
+        out.suggestedCount = { base: 10,
+          suggested: fin(sc) ? Math.max(0, Math.round(sc)) : null,
+          applied: false, readOnly: true };
+      } catch (e) { out.suggestedCount = null; }
+    }
+    if (typeof teeth.greeting === 'function') {
+      try { out.greeting = teeth.greeting(area); } catch (e) { }
+    }
+    if (typeof teeth.bannerPhrase === 'function') {
+      try { out.bannerPhrase = teeth.bannerPhrase(area); } catch (e) { }
+    }
+    var gossip = null;
+    try { gossip = typeof host.gossip === 'function' ? host.gossip() : null; }
+    catch (e) { gossip = null; }
+    if (gossip && typeof gossip.pressure === 'function' && area) {
+      try {
+        var gp = gossip.pressure(area);
+        if (gp) {
+          out.gossipPressure = {
+            witnessDelta: r3(clamp(fin(gp.witnessDelta) ?
+              gp.witnessDelta : 0, -.15, .15)),
+            presenceDelta: r3(clamp(fin(gp.presenceDelta) ?
+              gp.presenceDelta : 0, -.3, .3)),
+            applied: false, readOnly: true
+          };
+        }
+      } catch (e) { out.gossipPressure = null; }
+    }
+    return out;
+  }
+
+  function create(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var counters = { calls: 0, delegated: 0, intercepts: 0,
+      entries: 0, exits: 0, builds: 0, disposes: 0, fallbacks: 0,
+      feedLines: 0, swallowArmed: 0, instrumentDraws: 0,
+      areaLookups: 0, hookErrors: 0, maxStep: 0 };
+    var idx = -1, wrapped = false, origPlace = null;
+    var live = false, owning = false, exiting = false, blendClock = 0;
+    var reason = enabled ? 'not-selected' : 'disabled';
+    var car = null, kit = null, kitBody = null, profile = null;
+    var hidden = [], hiddenVis = [];
+    var smH = null, lastMs = 0, feedKey = '';
+    var lookYaw = 0, lookPitch = 0, lookHeld = false;
+    var savedFov = null, savedNear = null, projFov = -1;
+    var instT = 0, instKey = '', mirrorNight = null;
+    var areaCache = { x: 1e9, z: 1e9, label: '', phrase: '' };
+    var pos = { x: 0, y: 0, z: 0 }, look = { x: 0, y: 0, z: 0 };
+    var fromPos = { x: 0, y: 0, z: 0 }, fromLook = { x: 0, y: 0, z: 0 };
+    var tgtPos = { x: 0, y: 0, z: 0 }, tgtLook = { x: 0, y: 0, z: 0 };
+    var dirScratch = null;
+    var playerScratch = { x: 0, z: 0, h: 0, steer: 0, vx: 0, vz: 0 };
+
+    function now() {
+      return typeof host.now === 'function' ? host.now() : Date.now();
+    }
+    function cam() {
+      try { return typeof host.camera === 'function' ? host.camera() : null; }
+      catch (e) { return null; }
+    }
+    function modeIdx() {
+      try {
+        var m = typeof host.camMode === 'function' ? host.camMode() : null;
+        return fin(m) ? Math.floor(m) : -1;
+      } catch (e) { return -1; }
+    }
+    function drivingNow() {
+      try {
+        return typeof host.driving === 'function' ? !!host.driving() : false;
+      } catch (e) { return false; }
+    }
+    function feed(msg, key) {
+      if (key === feedKey) return;
+      feedKey = key;
+      try {
+        if (typeof host.feed === 'function') {
+          host.feed(msg); counters.feedLines++;
+        }
+      } catch (e) { counters.hookErrors++; }
+    }
+    /* Spec seam: service-van tags on the mesh win over carSpec,
+       mirroring nr43Spec, so a van that ever becomes driveable
+       gets its kit; today CARS bodies are hatch/saloon/coupe/suv. */
+    function specNow(mesh) {
+      try {
+        var u = mesh && mesh.userData;
+        if (u && u.nr44Spec && fin(u.nr44Spec.w)) return u.nr44Spec;
+        if (u && u.nr40Van) return { w: 16, l: 35, body: 'van' };
+        return typeof host.spec === 'function' ? host.spec() : null;
+      } catch (e) { return null; }
+    }
+    function meshNow() {
+      try { return typeof host.mesh === 'function' ? host.mesh() : null; }
+      catch (e) { return null; }
+    }
+    function availability() {
+      if (!enabled) return 'disabled';
+      var mesh = meshNow();
+      return availabilityFor(specNow(mesh), mesh);
+    }
+
+    function makeCanvas(w, h) {
+      try {
+        if (typeof document !== 'undefined' && document.createElement) {
+          var c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          return c;
+        }
+      } catch (e) { }
+      return null;
+    }
+    function planeGeo(THREE, geos, w, h, u0, uSpan) {
+      var g = new THREE.PlaneGeometry(w, h);
+      if (uSpan < 1 && g.attributes && g.attributes.uv) {
+        var uv = g.attributes.uv;
+        for (var i = 0; i < uv.count; i++) {
+          uv.setX(i, u0 + uv.getX(i) * uSpan);
+        }
+        uv.needsUpdate = true;
+      }
+      geos.push(g);
+      return g;
+    }
+    function canvasMat(THREE, mats, canvas, fallback) {
+      var tex = null;
+      if (canvas && THREE.CanvasTexture) tex = new THREE.CanvasTexture(canvas);
+      var material = new THREE.MeshBasicMaterial(
+        tex ? { map: tex } : { color: fallback });
+      mats.push(material);
+      return { canvas: canvas, tex: tex, material: material };
+    }
+    /* Fake mirror wash: gradient + rooftop silhouette, shared by
+       all mirrors. It shows no traffic and claims none. */
+    function mirrorCanvas() {
+      var canvas = makeCanvas(256, 64);
+      if (canvas) {
+        var g = canvas.getContext('2d');
+        if (g) {
+          var grad = g.createLinearGradient(0, 0, 0, 64);
+          grad.addColorStop(0, '#8fa8bc');
+          grad.addColorStop(.52, '#c8cfc9');
+          grad.addColorStop(.58, '#5c5f5c');
+          grad.addColorStop(1, '#33363a');
+          g.fillStyle = grad; g.fillRect(0, 0, 256, 64);
+          g.fillStyle = 'rgba(40,44,52,.55)';
+          var hs = [26, 34, 22, 38, 28, 32, 24, 36];
+          for (var i = 0; i < hs.length; i++) {
+            g.fillRect(i * 32, 38 - hs[i] / 2, 30, hs[i] / 2);
+          }
+        }
+      }
+      return canvas;
+    }
+
+    /* Parametric RHD kit in eye-relative coordinates (wave5 saloon
+       offsets), scaled by the derived profile. Shared geometry
+       cache + 8 materials; every resource tracked for disposal. */
+    function buildKit(THREE, prof) {
+      var geoCache = {}, mats = [], geos = [];
+      function geo(w, h, d) {
+        var k = w + '_' + h + '_' + d;
+        if (!geoCache[k]) {
+          geoCache[k] = new THREE.BoxGeometry(w, h, d);
+          geos.push(geoCache[k]);
+        }
+        return geoCache[k];
+      }
+      function mat(col, opts) {
+        var m = new THREE.MeshLambertMaterial(
+          Object.assign({ color: col }, opts || {}));
+        mats.push(m); return m;
+      }
+      var dashMat = mat(0x22242a), padMat = mat(0x2c2f36),
+        trimMat = mat(0x14161a), seatMat = mat(0x33363e),
+        seatSideMat = mat(0x26282f), headMat = mat(0x3a3d44);
+      var group = new THREE.Group();
+      group.name = 'NR_WAVE9_COCKPIT_KIT';
+      var meshCount = 0;
+      function part(parent, g, m, x, y, z, rx, ry, rz) {
+        var mesh = new THREE.Mesh(g, m);
+        mesh.position.set(x, y, z);
+        if (rx) mesh.rotation.x = rx;
+        if (ry) mesh.rotation.y = ry;
+        if (rz) mesh.rotation.z = rz;
+        parent.add(mesh); meshCount++;
+        return mesh;
+      }
+      var W = prof.w, eye = prof.eye, isVan = prof.body === 'van';
+      var dashY = eye.y - 3.4, dashZ = eye.z - 6.0;
+      part(group, geo(W - 2.4, 2.6, 3.4), dashMat, 0, dashY, dashZ);
+      part(group, geo(W - 2.2, .7, 3.9), padMat, 0, eye.y - 2.05,
+        dashZ - .15, .06);
+      if (isVan || prof.body === 'suv') {
+        /* tall cab: lower dash panel down toward the floor so the
+           slab does not float over the body top */
+        var drop = dashY - prof.bodyTop + 1.2;
+        part(group, geo(W - 3, drop, .7), dashMat, 0,
+          dashY - drop / 2, dashZ + 1.4);
+      }
+      part(group, geo(1.7, .55, .2), trimMat, -(W / 2 - 1.9),
+        eye.y - 2.75, dashZ + 1.7);
+      part(group, geo(1.7, .55, .2), trimMat, W / 2 - 1.9,
+        eye.y - 2.75, dashZ + 1.7);
+      part(group, geo(3.4, 3.6, .8), trimMat, .2, eye.y - 4.4,
+        dashZ + 1.5);
+      var inst = canvasMat(THREE, mats, makeCanvas(512, 256), 0x101418);
+      part(group, planeGeo(THREE, geos, 4.4, 2.0, 0, .5),
+        inst.material, eye.x, eye.y - 2.85, dashZ + 1.78, -.12);
+      part(group, planeGeo(THREE, geos, 2.9, 1.9, .5, .5),
+        inst.material, .2, eye.y - 3.3, dashZ + 1.94, -.1);
+      part(group, geo(5.0, .5, 1.7), padMat, eye.x, eye.y - 1.65,
+        dashZ + 1.2, .1);
+      part(group, geo(1.1, 1.1, 2.6), trimMat, eye.x, eye.y - 3.5,
+        dashZ + 2.0, .35);
+      var wheel = new THREE.Group();
+      wheel.position.set(eye.x, eye.y - 3.05, eye.z - 2.95);
+      wheel.rotation.x = -.32;
+      group.add(wheel);
+      var rimGeo = new THREE.TorusGeometry(prof.wheel, .3, 8, 22);
+      geos.push(rimGeo);
+      part(wheel, rimGeo, trimMat, 0, 0, 0);
+      part(wheel, geo(prof.wheel * 1.8, .55, .4), dashMat, 0, -.15, .1);
+      part(wheel, geo(.55, prof.wheel * .92, .4), dashMat, 0,
+        -prof.wheel * .5, .1);
+      var hubGeo = new THREE.CylinderGeometry(.85, .85, .6, 12);
+      geos.push(hubGeo);
+      var hub = part(wheel, hubGeo, padMat, 0, 0, .15);
+      hub.rotation.x = Math.PI / 2;
+      /* UK stalks: indicator right, wiper left */
+      part(group, geo(1.5, .28, .28), trimMat, eye.x + 2.5,
+        eye.y - 2.9, eye.z - 3.5, 0, 0, -.18);
+      part(group, geo(1.5, .28, .28), trimMat, eye.x - 2.5,
+        eye.y - 2.9, eye.z - 3.5, 0, 0, .18);
+      var seatXs = [eye.x, -eye.x];
+      for (var s = 0; s < 2; s++) {
+        var sx = seatXs[s];
+        part(group, geo(prof.seatW, 1.1, 4.2), seatMat, sx,
+          eye.y - 6.0, eye.z + .8);
+        part(group, geo(prof.seatW, 5.2, 1.1), seatMat, sx,
+          eye.y - 3.4, eye.z + 3.3, .14);
+        part(group, geo(2.2, 1.7, .9), seatSideMat, sx, eye.y,
+          eye.z + 3.9, .14);
+      }
+      if (isVan) {
+        /* bulkhead behind the cab, no rear bench: a van is a van */
+        part(group, geo(W - 2.6, prof.cabH - 1, .6), seatSideMat, 0,
+          prof.cabY, eye.z + 5.4);
+        part(group, geo(W - 6, 1.6, .2), trimMat, 0, eye.y + .4,
+          eye.z + 5.05);
+        /* dash-mounted gear lever, van style */
+        part(group, geo(.35, 1.7, .35), trimMat, .2, eye.y - 3.4,
+          dashZ + 2.2, -.35);
+      } else {
+        part(group, geo(W - 3.4, 4.6, 1.2), seatSideMat, 0,
+          eye.y - 3.6, eye.z + prof.benchGap, .12);
+        part(group, geo(2.2, 1.6, 5.4), dashMat, 0, eye.y - 5.3,
+          eye.z - 1.4);
+        part(group, geo(.35, 1.7, .35), trimMat, 0, eye.y - 4.0,
+          eye.z - 2.4, -.2);
+      }
+      part(group, geo(.5, 3.4, 9.5), dashMat, W / 2 - 1.15,
+        eye.y - 4.0, eye.z - 2.0);
+      part(group, geo(.5, 3.4, 9.5), dashMat, -W / 2 + 1.15,
+        eye.y - 4.0, eye.z - 2.0);
+      var pilY = eye.y - .5, pilZ = dashZ - .5;
+      part(group, geo(.85, 6.4, .85), headMat, W / 2 - 1.7, pilY,
+        pilZ, prof.pillarRake, 0, -.1);
+      part(group, geo(.85, 6.4, .85), headMat, -W / 2 + 1.7, pilY,
+        pilZ, prof.pillarRake, 0, .1);
+      var headY = Math.min(prof.roofY - .15, eye.y + 1.85);
+      part(group, geo(W - 2.6, 1.0, .8), headMat, 0, headY, dashZ + .8);
+      part(group, geo(W - 2.6, .5, 12.5), headMat, 0, headY + .3,
+        eye.z + .8);
+      part(group, geo(4.4, .25, 1.9), padMat, eye.x, headY - .6,
+        dashZ + 1.4, .5);
+      part(group, geo(4.4, .25, 1.9), padMat, -eye.x, headY - .6,
+        dashZ + 1.4, .5);
+      var screenMat = new THREE.MeshBasicMaterial({
+        color: 0xbdd2e2, transparent: true, opacity: .07,
+        depthWrite: false
+      });
+      mats.push(screenMat);
+      part(group, planeGeo(THREE, geos, W - 3.2, 5.6, 0, 1),
+        screenMat, 0, eye.y - .4, dashZ - .75, prof.screenRake);
+      var mirror = canvasMat(THREE, mats, mirrorCanvas(), 0x6d7d8a);
+      var ms = prof.mirrorScale;
+      part(group, geo(4.6 * ms, 1.5, .45), trimMat, 0, headY - .8,
+        dashZ + 1.05);
+      part(group, planeGeo(THREE, geos, 4.25 * ms, 1.2, 0, 1),
+        mirror.material, 0, headY - .8, dashZ + 1.3);
+      var mirY = eye.y - .9, mirZ = dashZ - .14;
+      part(group, geo(.7, 1.7 * ms, 2.7), trimMat, W / 2 + .55,
+        mirY, mirZ);
+      part(group, geo(.7, 1.7 * ms, 2.7), trimMat, -W / 2 - .55,
+        mirY, mirZ);
+      var dmR = part(group, planeGeo(THREE, geos, 2.3 * ms,
+        1.35 * ms, 0, 1), mirror.material, W / 2 + .55, mirY,
+        mirZ + 1.38);
+      var dmL = part(group, planeGeo(THREE, geos, 2.3 * ms,
+        1.35 * ms, 0, 1), mirror.material, -W / 2 - .55, mirY,
+        mirZ + 1.38);
+      dmR.rotation.y = -.25; dmL.rotation.y = .25;
+      if (isVan) {
+        /* wide-angle lower segment, same fake wash */
+        part(group, planeGeo(THREE, geos, 2.3 * ms, .8, 0, 1),
+          mirror.material, W / 2 + .55, mirY - 1.6, mirZ + 1.38);
+        part(group, planeGeo(THREE, geos, 2.3 * ms, .8, 0, 1),
+          mirror.material, -W / 2 - .55, mirY - 1.6, mirZ + 1.38);
+      }
+      counters.builds++;
+      return { group: group, wheel: wheel, instrument: inst,
+        mirror: mirror, geos: geos, mats: mats,
+        meshCount: meshCount, body: prof.body };
+    }
+
+    /* Display-only faction consumer: area + phrase for the centre
+       screen, looked up at most every 40u of travel. No number in
+       the game moves because of this read. */
+    function areaLabel(p) {
+      var dx = p.x - areaCache.x, dz = p.z - areaCache.z;
+      if (dx * dx + dz * dz < 1600) return areaCache;
+      areaCache.x = p.x; areaCache.z = p.z;
+      counters.areaLookups++;
+      var row = null;
+      try {
+        row = typeof host.area === 'function' ? host.area(p.x, p.z) : null;
+      } catch (e) { row = null; }
+      areaCache.label = row && row.name ? String(row.name) : '';
+      areaCache.phrase = '';
+      if (row && row.id) {
+        var hk = hooksFor(host, row.id);
+        areaCache.phrase = hk.bannerPhrase ||
+          (hk.greeting && hk.greeting.phrase) || '';
+      }
+      return areaCache;
+    }
+    function drawInstruments(mphVal, gear, damage, night, label, phrase) {
+      if (!kit || !kit.instrument.canvas) return;
+      var key = mphVal + '|' + gear + '|' + damage + '|' +
+        (night ? 1 : 0) + '|' + label + '|' + phrase;
+      if (key === instKey) return;
+      instKey = key;
+      var g = kit.instrument.canvas.getContext('2d');
+      if (!g) return;
+      g.fillStyle = night ? '#0a0e14' : '#14181f';
+      g.fillRect(0, 0, 256, 256);
+      g.strokeStyle = '#3d4654'; g.lineWidth = 4;
+      g.beginPath(); g.arc(128, 128, 96, Math.PI * .75, Math.PI * 2.25);
+      g.stroke();
+      var frac = clamp(mphVal / 160, 0, 1);
+      var ang = Math.PI * .75 + frac * Math.PI * 1.5;
+      g.strokeStyle = '#e8b13a'; g.lineWidth = 7;
+      g.beginPath(); g.moveTo(128, 128);
+      g.lineTo(128 + Math.cos(ang) * 82, 128 + Math.sin(ang) * 82);
+      g.stroke();
+      g.fillStyle = '#f2f4f6';
+      g.font = 'bold 54px sans-serif'; g.textAlign = 'center';
+      g.fillText(String(mphVal), 128, 205);
+      g.font = '22px sans-serif'; g.fillStyle = '#9aa4ae';
+      g.fillText('mph', 128, 232);
+      g.font = 'bold 34px sans-serif'; g.fillStyle = '#7fd08a';
+      g.fillText(gear, 222, 52);
+      g.fillStyle = '#2a2f38'; g.fillRect(28, 18, 120, 12);
+      g.fillStyle = damage > 70 ? '#d21f26' : '#7fd08a';
+      g.fillRect(28, 18, 120 * clamp(1 - damage / 100, 0, 1), 12);
+      if (night) {
+        g.fillStyle = '#8fc3ff'; g.font = 'bold 26px sans-serif';
+        g.fillText('DIP', 52, 62);
+      }
+      g.fillStyle = night ? '#0d1420' : '#18202c';
+      g.fillRect(256, 0, 256, 256);
+      g.fillStyle = '#cfe0ee'; g.font = 'bold 30px sans-serif';
+      g.fillText('NORTHERN', 384, 88);
+      g.fillText('REIGN', 384, 126);
+      g.fillStyle = '#5f7186'; g.font = '20px sans-serif';
+      g.fillText('cockpit · ' + kitBody, 384, 160);
+      if (label) {
+        g.fillStyle = '#cfe0ee'; g.font = 'bold 24px sans-serif';
+        g.fillText(label.slice(0, 18).toUpperCase(), 384, 198);
+      }
+      if (phrase) {
+        g.fillStyle = '#e8b13a'; g.font = '20px sans-serif';
+        g.fillText(String(phrase).slice(0, 22), 384, 228);
+      }
+      if (kit.instrument.tex) kit.instrument.tex.needsUpdate = true;
+      counters.instrumentDraws++;
+    }
+
+    function hideExterior(mesh, prof) {
+      hidden.length = 0; hiddenVis.length = 0;
+      var glassMat = mesh.userData && mesh.userData.glassMat;
+      var bodyMat = mesh.userData && mesh.userData.bodyMat;
+      var kids = mesh.children || [];
+      for (var i = 0; i < kids.length; i++) {
+        var k = kids[i];
+        if (!k || !k.isMesh) continue;
+        var isGlass = glassMat && k.material === glassMat;
+        /* roof slab only: above the glasshouse top, over the cabin.
+           Van bulkhead/compartment (y=cabY) and boot stay. */
+        var isRoof = bodyMat && k.material === bodyMat && k.position &&
+          k.position.y > prof.roofHideAbove &&
+          Math.abs(k.position.z - prof.cabZ) < prof.cabL / 2 + 1;
+        if (isGlass || isRoof) {
+          hidden.push(k); hiddenVis.push(k.visible !== false);
+          k.visible = false;
+        }
+      }
+      return hidden.length;
+    }
+    function restoreExterior() {
+      for (var i = 0; i < hidden.length; i++) {
+        hidden[i].visible = hiddenVis[i];
+      }
+      hidden.length = 0; hiddenVis.length = 0;
+    }
+    function disposeKit() {
+      restoreExterior();
+      if (!kit) return;
+      try {
+        if (kit.group.parent) kit.group.parent.remove(kit.group);
+      } catch (e) { counters.hookErrors++; }
+      var i;
+      for (i = 0; i < kit.geos.length; i++) {
+        if (kit.geos[i].dispose) kit.geos[i].dispose();
+      }
+      for (i = 0; i < kit.mats.length; i++) {
+        if (kit.mats[i].map && kit.mats[i].map.dispose) {
+          kit.mats[i].map.dispose();
+        }
+        if (kit.mats[i].dispose) kit.mats[i].dispose();
+      }
+      kit = null; kitBody = null; instKey = ''; mirrorNight = null;
+      counters.disposes++;
+    }
+    function restoreProjection() {
+      var c = cam();
+      if (c && savedFov !== null) {
+        c.fov = savedFov; c.near = savedNear;
+        if (c.updateProjectionMatrix) c.updateProjectionMatrix();
+      }
+      savedFov = null; savedNear = null; projFov = -1;
+    }
+    function endLive(countExit) {
+      if (live && countExit) counters.exits++;
+      live = false; owning = false; exiting = false;
+      disposeKit();
+      restoreProjection();
+      car = null; profile = null; smH = null;
+      lookYaw = 0; lookPitch = 0;
+    }
+    function moveToward(p, t, cap) {
+      var dx = t.x - p.x, dy = t.y - p.y, dz = t.z - p.z;
+      var d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d <= cap || d === 0) { p.x = t.x; p.y = t.y; p.z = t.z; return d; }
+      var k = cap / d;
+      p.x += dx * k; p.y += dy * k; p.z += dz * k;
+      return cap;
+    }
+    function captureDir(c, base, out) {
+      var dx = 0, dy = 0, dz = -1;
+      try {
+        if (c.getWorldDirection && host.THREE && host.THREE.Vector3) {
+          if (!dirScratch) dirScratch = new host.THREE.Vector3();
+          c.getWorldDirection(dirScratch);
+          dx = dirScratch.x; dy = dirScratch.y; dz = dirScratch.z;
+        }
+      } catch (e) { counters.hookErrors++; }
+      out.x = base.x + dx * 60; out.y = base.y + dy * 60;
+      out.z = base.z + dz * 60;
+    }
+    function captureFrom(c) {
+      pos.x = c.position.x; pos.y = c.position.y; pos.z = c.position.z;
+      fromPos.x = pos.x; fromPos.y = pos.y; fromPos.z = pos.z;
+      captureDir(c, pos, look);
+      fromLook.x = look.x; fromLook.y = look.y; fromLook.z = look.z;
+    }
+    function applyCamera(c) {
+      c.position.set(pos.x, pos.y, pos.z);
+      if (c.lookAt) c.lookAt(look.x, look.y, look.z);
+    }
+    /* Call inner once, swallowing wave5's generic not-fitted line
+       when this lane has assessed the car itself (takeover or a
+       specific truth line). Narrow: exact string, one call. */
+    function callInner(args, swallow) {
+      if (!origPlace) return undefined;
+      if (swallow && typeof host.withFeedSwallowed === 'function') {
+        var self = this;
+        return host.withFeedSwallowed(GENERIC_FEED, function () {
+          counters.swallowArmed++;
+          return origPlace.apply(self, args);
+        });
+      }
+      return origPlace.apply(this, args);
+    }
+
+    function place(cx, cz, h, tilt, hMin, hMax) {
+      counters.calls++;
+      var args = [cx, cz, h, tilt, hMin, hMax];
+      if (!enabled || idx < 0) {
+        counters.delegated++;
+        return callInner.call(this, args, false);
+      }
+      var tNow = now();
+      var dt = clamp((tNow - (lastMs || tNow)) / 1000, 0, .05);
+      lastMs = tNow;
+      var selected = modeIdx() === idx;
+      var mesh = selected ? meshNow() : null;
+      var spec = selected ? specNow(mesh) : null;
+      var avail = selected ? availabilityFor(spec, mesh) : 'not-selected';
+      var driving = selected && drivingNow();
+      var assessed = driving && spec &&
+        SUPPORTED.indexOf(String(spec.body || '')) >= 0;
+      var r;
+      try {
+        r = callInner.call(this, args, assessed);
+      } catch (e) {
+        counters.hookErrors++;
+        if (owning) endLive(true);
+        throw e;
+      }
+      try {
+        if (!selected) {
+          feedKey = '';
+          if (owning && !exiting) {
+            exiting = true; blendClock = 0;
+            fromPos.x = pos.x; fromPos.y = pos.y; fromPos.z = pos.z;
+            fromLook.x = look.x; fromLook.y = look.y; fromLook.z = look.z;
+            reason = 'not-selected';
+          }
+          if (owning) {
+            var c0 = cam();
+            if (!c0) { endLive(true); counters.delegated++; return r; }
+            tgtPos.x = c0.position.x; tgtPos.y = c0.position.y;
+            tgtPos.z = c0.position.z;
+            captureDir(c0, tgtPos, tgtLook);
+            blendClock += dt;
+            var e0 = ease(Math.min(1, blendClock / .6));
+            var bx = fromPos.x + (tgtPos.x - fromPos.x) * e0;
+            var by = fromPos.y + (tgtPos.y - fromPos.y) * e0;
+            var bz = fromPos.z + (tgtPos.z - fromPos.z) * e0;
+            var lx = fromLook.x + (tgtLook.x - fromLook.x) * e0;
+            var ly = fromLook.y + (tgtLook.y - fromLook.y) * e0;
+            var lz = fromLook.z + (tgtLook.z - fromLook.z) * e0;
+            var sx = tgtPos.x, sy = tgtPos.y, sz = tgtPos.z;
+            tgtPos.x = bx; tgtPos.y = by; tgtPos.z = bz;
+            moveToward(pos, tgtPos, 45);
+            tgtPos.x = sx; tgtPos.y = sy; tgtPos.z = sz;
+            var slx = tgtLook.x, sly = tgtLook.y, slz = tgtLook.z;
+            tgtLook.x = lx; tgtLook.y = ly; tgtLook.z = lz;
+            moveToward(look, tgtLook, 90);
+            tgtLook.x = slx; tgtLook.y = sly; tgtLook.z = slz;
+            applyCamera(c0);
+            counters.intercepts++;
+            if (blendClock >= .6 &&
+                Math.abs(pos.x - tgtPos.x) < .5 &&
+                Math.abs(pos.y - tgtPos.y) < .5 &&
+                Math.abs(pos.z - tgtPos.z) < .5) {
+              endLive(true);
+              if (origPlace) origPlace(cx, cz, h, tilt, hMin, hMax);
+            }
+          } else {
+            reason = 'not-selected';
+            counters.delegated++;
+          }
+          return r;
+        }
+        if (!driving) {
+          reason = 'foot';
+          if (owning) endLive(true);
+          counters.fallbacks++; counters.delegated++;
+          return r;
+        }
+        if (avail !== 'ok') {
+          reason = avail;
+          if (owning) endLive(true);
+          counters.fallbacks++; counters.delegated++;
+          if (assessed) {
+            feed(feedLineFor(spec.body, avail),
+              'unavail:' + spec.body + ':' + avail);
+          }
+          return r;
+        }
+        var c = cam();
+        var p = null;
+        try {
+          p = typeof host.player === 'function' ?
+            host.player(playerScratch) : null;
+        } catch (e) { p = null; }
+        if (!c || !p || !fin(p.x) || !fin(p.z) || !fin(p.h) ||
+            !host.THREE) {
+          reason = 'no-player';
+          if (owning) endLive(true);
+          counters.delegated++;
+          return r;
+        }
+        reason = 'ok';
+        if (!owning) {
+          captureFrom(c);
+          owning = true; exiting = false; live = true;
+          blendClock = 0; smH = p.h; car = mesh;
+          counters.entries++;
+          feed('Cockpit — tap camera to change view', 'enter');
+          if (savedFov === null) {
+            savedFov = fin(c.fov) ? c.fov : 55;
+            savedNear = fin(c.near) ? c.near : 2.5;
+          }
+        } else if (exiting) {
+          exiting = false; blendClock = 0;
+          fromPos.x = pos.x; fromPos.y = pos.y; fromPos.z = pos.z;
+          fromLook.x = look.x; fromLook.y = look.y; fromLook.z = look.z;
+        }
+        if (car !== mesh || kitBody !== spec.body) {
+          disposeKit(); car = mesh;
+        }
+        profile = profileFor(spec.body, spec.w, spec.l);
+        if (!kit) {
+          kit = buildKit(host.THREE, profile);
+          kitBody = spec.body;
+          mesh.add(kit.group);
+          hideExterior(mesh, profile);
+        } else if (kit.group.parent !== mesh) {
+          mesh.add(kit.group);
+        }
+        if (smH === null) smH = p.h;
+        else smH += angDelta(smH, p.h) * (1 - Math.exp(-6 * dt));
+        var lag = clamp(angDelta(p.h, smH), -.044, .044);
+        var calm = 1;
+        try {
+          calm = typeof host.calm === 'function' ?
+            clamp(host.calm(), 0, 1) : 1;
+        } catch (e) { calm = 1; }
+        var mphVal = 0;
+        try {
+          mphVal = typeof host.mph === 'function' ? host.mph() : 0;
+        } catch (e) { mphVal = 0; }
+        if (!fin(mphVal)) mphVal = 0;
+        var spd = clamp(Math.abs(mphVal) / 108, 0, 1);
+        var steer = clamp(p.steer, -1, 1);
+        if (!lookHeld) {
+          var decay = Math.exp(-2.5 * dt);
+          lookYaw *= decay; lookPitch *= decay;
+        }
+        var yawOff = lag + steer * .105 * spd * calm + lookYaw;
+        var cosH = Math.cos(p.h), sinH = Math.sin(p.h);
+        var meshY = mesh.position && fin(mesh.position.y) ?
+          mesh.position.y : 0;
+        var eye = profile.eye;
+        tgtPos.x = p.x + eye.x * cosH - eye.z * sinH;
+        tgtPos.y = meshY + eye.y;
+        tgtPos.z = p.z + eye.x * sinH + eye.z * cosH;
+        var lh = p.h + yawOff;
+        var pitch = -.07 + lookPitch;
+        tgtLook.x = tgtPos.x + Math.sin(lh) * 60;
+        tgtLook.y = tgtPos.y + Math.tan(pitch) * 60;
+        tgtLook.z = tgtPos.z - Math.cos(lh) * 60;
+        var reducedMotion = false;
+        try {
+          reducedMotion = typeof host.reduced === 'function' &&
+            !!host.reduced();
+        } catch (e) { reducedMotion = false; }
+        if (blendClock < .6 && !reducedMotion) {
+          blendClock += dt;
+          var e1 = ease(Math.min(1, blendClock / .6));
+          tgtPos.x = fromPos.x + (tgtPos.x - fromPos.x) * e1;
+          tgtPos.y = fromPos.y + (tgtPos.y - fromPos.y) * e1;
+          tgtPos.z = fromPos.z + (tgtPos.z - fromPos.z) * e1;
+          tgtLook.x = fromLook.x + (tgtLook.x - fromLook.x) * e1;
+          tgtLook.y = fromLook.y + (tgtLook.y - fromLook.y) * e1;
+          tgtLook.z = fromLook.z + (tgtLook.z - fromLook.z) * e1;
+          moveToward(pos, tgtPos, 45);
+          moveToward(look, tgtLook, 90);
+        } else if (reducedMotion) {
+          blendClock = .6;
+          pos.x = tgtPos.x; pos.y = tgtPos.y; pos.z = tgtPos.z;
+          look.x = tgtLook.x; look.y = tgtLook.y; look.z = tgtLook.z;
+        } else {
+          blendClock = .6;
+          var capScale = Math.min(3, dt * 60) || 1;
+          var step = moveToward(pos, tgtPos, 45 * capScale);
+          if (step > counters.maxStep) counters.maxStep = step;
+          moveToward(look, tgtLook, 90 * capScale);
+        }
+        applyCamera(c);
+        var wantFov = 64 + 5 * spd * calm;
+        if (Math.abs(wantFov - projFov) > .05 || c.near !== .6) {
+          projFov = wantFov;
+          c.fov = wantFov; c.near = .6;
+          if (c.updateProjectionMatrix) c.updateProjectionMatrix();
+        }
+        if (kit && kit.wheel) kit.wheel.rotation.z = -steer * 2.4;
+        instT -= dt;
+        if (instT <= 0) {
+          instT = .1;
+          var vf = fin(p.vx) && fin(p.vz) ?
+            p.vx * sinH - p.vz * cosH : 0;
+          var gear = vf < -4 ? 'R' : (Math.abs(vf) <= 4 ? 'N' : 'D');
+          var dmg = 0, night = false;
+          try {
+            dmg = typeof host.damage === 'function' ?
+              Math.round(clamp(host.damage(), 0, 100)) : 0;
+            night = typeof host.night === 'function' ? !!host.night() : false;
+          } catch (e) { }
+          var lab = areaLabel(p);
+          drawInstruments(Math.round(Math.abs(mphVal)), gear, dmg,
+            night, lab.label, lab.phrase);
+          /* cheap honest mirror improvement: night tint only, no
+             redraw, no render target */
+          if (kit && mirrorNight !== night) {
+            mirrorNight = night;
+            var mm = kit.mirror.material;
+            if (mm && mm.color && mm.color.setHex) {
+              mm.color.setHex(night ? 0x5a6a7a : 0xffffff);
+            }
+          }
+        }
+        counters.intercepts++;
+      } catch (err) {
+        counters.hookErrors++;
+        reason = 'error:' + String(err && err.message || err);
+        try { endLive(true); } catch (e2) { }
+        return r;
+      }
+      return r;
+    }
+
+    function install() {
+      if (!enabled) { reason = 'disabled'; return false; }
+      try {
+        var views = typeof host.views === 'function' ? host.views() : null;
+        idx = -1;
+        if (views) {
+          for (var i = 0; i < views.length; i++) {
+            if (views[i] && views[i].name === 'COCKPIT') { idx = i; break; }
+          }
+        }
+        if (idx < 0) {
+          /* wave5 cockpit killed/absent: never resurrect the view */
+          reason = 'no-cockpit-view';
+          return false;
+        }
+        if (typeof host.getCamPlace === 'function' &&
+            typeof host.setCamPlace === 'function') {
+          var cur = host.getCamPlace();
+          if (typeof cur === 'function' && cur !== place) {
+            origPlace = cur;
+            host.setCamPlace(place);
+            wrapped = true;
+          } else if (cur === place) {
+            wrapped = true;
+          }
+        }
+        reason = 'not-selected';
+        return wrapped;
+      } catch (e) {
+        counters.hookErrors++;
+        reason = 'install-error:' + String(e && e.message || e);
+        return false;
+      }
+    }
+    function off() {
+      endLive(false);
+      var unwrapped = false;
+      try {
+        if (wrapped && typeof host.getCamPlace === 'function' &&
+            host.getCamPlace() === place &&
+            typeof host.setCamPlace === 'function' && origPlace) {
+          host.setCamPlace(origPlace);
+          unwrapped = true;
+        }
+      } catch (e) { counters.hookErrors++; }
+      wrapped = false;
+      enabled = false; reason = 'disabled';
+      return { unwrapped: unwrapped, idx: idx };
+    }
+    function on() {
+      enabled = true;
+      var ok = install();
+      return { installed: ok, idx: idx, reason: reason };
+    }
+    function setEnabled(onFlag) {
+      return onFlag ? on().installed : (off(), false);
+    }
+    function setLook(yaw, pitch, held) {
+      lookYaw = clamp(yaw, -1.22, 1.22);
+      lookPitch = clamp(pitch, -.44, .31);
+      lookHeld = !!held;
+      return { yaw: lookYaw, pitch: lookPitch };
+    }
+    function state() {
+      var mesh = meshNow();
+      var spec = specNow(mesh);
+      return {
+        version: VERSION, enabled: enabled, killKey: KILL_KEY,
+        idx: idx, wrapped: wrapped, live: live, owning: owning,
+        exiting: exiting, reason: reason,
+        body: spec ? String(spec.body || '?') : null,
+        supported: SUPPORTED.slice(),
+        delegatedBody: 'saloon',
+        availability: availability(),
+        built: !!kit, kitBody: kitBody,
+        meshCount: kit ? kit.meshCount : 0,
+        hiddenParts: hidden.length,
+        profile: profile || (spec ?
+          profileFor(String(spec.body || ''), spec.w, spec.l) : null),
+        mirrors: 'fake-gradient',
+        fuelGauge: false,
+        patrolWeightingRestored: false,
+        hooksApplied: false,
+        counters: Object.assign({}, counters)
+      };
+    }
+    function selfTest() {
+      var checks = [];
+      function check(name, ok, detail) {
+        checks.push({ name: name, ok: !!ok, detail: String(detail || '') });
+      }
+      check('kill-key', KILL_KEY === 'dale.wave9CockpitEnabled.v1', KILL_KEY);
+      check('version', VERSION === 'wave9-cockpit-1', VERSION);
+      var dims = { hatch: [15, 29], coupe: [16, 35], suv: [19, 38],
+        van: [16, 35], saloon: [16, 36] };
+      SUPPORTED.concat(['saloon']).forEach(function (b) {
+        var prof = profileFor(b, dims[b][0], dims[b][1]);
+        check('profile-' + b, !!prof && prof.eye.x > 0 &&
+          prof.dashTop < prof.eye.y - 1.5 &&
+          prof.roofHideAbove < prof.roofY &&
+          prof.eye.y < prof.roofY,
+          prof ? JSON.stringify(prof.eye) : 'null');
+      });
+      var sal = profileFor('saloon', 16, 36);
+      check('saloon-eye-matches-wave5',
+        Math.abs(sal.eye.x - 3.84) < .01 &&
+        Math.abs(sal.eye.y - 13.6) < .01 &&
+        Math.abs(sal.eye.z - 2.62) < .05, JSON.stringify(sal.eye));
+      check('van-eye-above-hatch',
+        profileFor('van', 16, 35).eye.y >
+        profileFor('hatch', 15, 29).eye.y + 1.5, '');
+      check('suv-eye-highest',
+        profileFor('suv', 19, 38).eye.y >
+        profileFor('van', 16, 35).eye.y, '');
+      check('availability-saloon-delegates',
+        availabilityFor({ body: 'saloon', w: 16, l: 36 }, null) ===
+        'delegate-saloon', '');
+      check('availability-unknown-body',
+        availabilityFor({ body: 'bus', w: 17, l: 44 }, null) ===
+        'body:bus', '');
+      var hk = hooksFor({}, 'deeplish');
+      check('hooks-inert-applied-false',
+        hk.applied === false && hk.readOnly === true &&
+        hk.patrolWeighting.restored === false &&
+        hk.ownerDecisions.length === OWNER_DECISIONS.length, '');
+      check('never-default-index', idx !== 2 && idx !== 6,
+        'idx ' + idx + ' (CLASSIC 2 / CHASE 6 untouched)');
+      check('install-state', !enabled || wrapped ||
+        reason === 'no-cockpit-view', reason);
+      var ok = checks.every(function (c) { return c.ok; });
+      return { ok: ok, version: VERSION, enabled: enabled, checks: checks };
+    }
+
+    install();
+    return {
+      version: VERSION, killKey: KILL_KEY,
+      supported: SUPPORTED.slice(),
+      idx: function () { return idx; },
+      place: place, off: off, on: on, setEnabled: setEnabled,
+      setLook: setLook, availability: availability,
+      hooks: function (area) { return hooksFor(host, area); },
+      ownerDecisions: OWNER_DECISIONS,
+      state: state, selfTest: selfTest,
+      _create: create
+    };
+  }
+
+  var core = {
+    version: VERSION, killKey: KILL_KEY, bodies: BODIES,
+    supported: SUPPORTED.slice(), hookCaps: HOOK_CAPS,
+    ownerDecisions: OWNER_DECISIONS,
+    profileFor: profileFor, availabilityFor: availabilityFor,
+    feedLineFor: feedLineFor, hooksFor: hooksFor, create: create
+  };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = core;
+  }
+  if (typeof window === 'undefined') return;
+
+  var nrW9Enabled = true;
+  try {
+    if (typeof localStorage !== 'undefined' &&
+        localStorage.getItem(KILL_KEY) === '0') nrW9Enabled = false;
+  } catch (e) { }
+  var nrW9Api = null;
+  try {
+    nrW9Api = create({
+      enabled: nrW9Enabled,
+      THREE: typeof THREE !== 'undefined' ? THREE : null,
+      views: function () {
+        return typeof CAM_VIEWS !== 'undefined' ? CAM_VIEWS : null;
+      },
+      getCamPlace: function () {
+        return typeof camPlace === 'function' ? camPlace : null;
+      },
+      setCamPlace: function (fn) { camPlace = fn; },
+      camera: function () {
+        return typeof camera !== 'undefined' ? camera : null;
+      },
+      camMode: function () {
+        return typeof camModeIdx === 'function' ? camModeIdx() : null;
+      },
+      driving: function () {
+        if (typeof S === 'undefined' || !S || !S.playing || S.paused) {
+          return false;
+        }
+        if (typeof footMode === 'undefined' || footMode) return false;
+        if (typeof arrestSeq !== 'undefined' && arrestSeq) return false;
+        if (typeof custody !== 'undefined' && custody) return false;
+        try {
+          if (window.__DALE_RACE && window.__DALE_RACE.active &&
+              window.__DALE_RACE.active()) return false;
+        } catch (e) { }
+        return true;
+      },
+      spec: function () {
+        return typeof carSpec === 'function' ? carSpec() : null;
+      },
+      mesh: function () {
+        return typeof player !== 'undefined' && player ? player.mesh : null;
+      },
+      player: function (out) {
+        if (typeof player === 'undefined' || !player) return null;
+        out.x = player.x; out.z = player.z; out.h = player.h;
+        out.steer = player.steer; out.vx = player.vx; out.vz = player.vz;
+        return out;
+      },
+      mph: function () {
+        return typeof mph === 'function' ? mph() : 0;
+      },
+      damage: function () {
+        return typeof S !== 'undefined' && S ? S.carDamage : 0;
+      },
+      night: function () {
+        try {
+          return typeof S !== 'undefined' && S && fin(S.clock) &&
+            (S.clock < 360 || S.clock > 1140);
+        } catch (e) { return false; }
+      },
+      calm: function () {
+        try {
+          return (typeof S !== 'undefined' && S && S.ui &&
+            S.ui.nr16Calm === 1) ? .24 : 1;
+        } catch (e) { return 1; }
+      },
+      reduced: function () {
+        try {
+          return !!(window.matchMedia &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        } catch (e) { return false; }
+      },
+      feed: function (msg) {
+        if (typeof feedPush === 'function') feedPush(msg, '', 2600);
+      },
+      withFeedSwallowed: function (exact, fn) {
+        if (typeof feedPush !== 'function') return fn();
+        var orig = feedPush;
+        feedPush = function (text) {
+          if (text === exact) return;
+          return orig.apply(this, arguments);
+        };
+        try { return fn(); } finally { feedPush = orig; }
+      },
+      area: function (x, z) {
+        return typeof areaOf === 'function' ? areaOf(x, z) : null;
+      },
+      faction: function () { return window.__NRFactionTeeth || null; },
+      gossip: function () { return window.__NRGossip || null; },
+      now: function () {
+        return (typeof performance !== 'undefined' && performance.now) ?
+          performance.now() : Date.now();
+      }
+    });
+  } catch (e) {
+    nrW9Api = {
+      version: VERSION, killKey: KILL_KEY, core: core,
+      state: function () {
+        return { version: VERSION, enabled: false,
+          reason: 'wire-error:' + String(e && e.message || e) };
+      },
+      selfTest: function () {
+        return { ok: false, version: VERSION, checks: [] };
+      },
+      off: function () { return { unwrapped: false }; }
+    };
+  }
+  if (nrW9Api && !nrW9Api.core) nrW9Api.core = core;
+  try { window.__NRWave9Cockpit = nrW9Api; } catch (e) { }
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -80852,7 +84897,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave8-contracts-5';
+  var VERSION = 'wave9-contracts-6';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -80964,7 +85009,11 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave8GossipEnabled.v1': 'flag-on',
     'dale.wave8NpcAiEnabled.v1': 'flag-on',
     'dale.wave8CharAnimEnabled.v1': 'flag-on',
-    'dale.wave8Gossip.v1': 'mirror'
+    'dale.wave8Gossip.v1': 'mirror',
+    'dale.wave9MissionsEnabled.v1': 'flag-on',
+    'dale.wave9EconEnabled.v1': 'flag-on',
+    'dale.wave9TrafficEnabled.v1': 'flag-on',
+    'dale.wave9CockpitEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -81050,7 +85099,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
       'nr-motion L41013', 'nr-npcs L42349', 'fix-art L45606', 'wave3-pose-bus-setter', 'wave8-named-dwell', 'wave8-named-restore'],
     camPlace: ['base L2659', 'd50-driving L22728', 'cc-camera L24002',
       'pitch-v30.88 L25644', 'v2-camfix L38500', 'nr-motion L40901',
-      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore'],
+      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost'],
     findInteract: ['base L10105', 's3-steal L15343', 'leader-car L15602',
       'parley-gate L21908', 'tl85-target-lock L34154', 'wave6-bughunt-reconcile'],
     doInteract: ['base L10120', 'cv36 L18162', 'en37 L18824',
@@ -81242,7 +85291,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 87,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 91,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
