@@ -78,13 +78,15 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - name: Download Xcode project (release asset, mode=artifact)
+      - uses: actions/checkout@v4
+        if: inputs.mode == 'artifact'
+      - name: Reassemble Xcode project (mode=artifact, repo parts)
         if: inputs.mode == 'artifact'
         run: |
           set -euo pipefail
           mkdir -p xcode-project
-          curl -fL --retry 3 -o /tmp/xcode-project.zip \
-            "https://github.com/${{ github.repository }}/releases/download/nr-ios-xcode-v1/xcode-project.zip"
+          cat unity/xcode-parts/part-* > /tmp/xcode-project.zip
+          echo "bb8ffb59a8b2cebb302ba5d3c96f7709  /tmp/xcode-project.zip" | md5sum -c -
           unzip -q /tmp/xcode-project.zip -d xcode-project
       - name: Download Xcode project (run artifact, mode=unity-export)
         if: inputs.mode != 'artifact'
