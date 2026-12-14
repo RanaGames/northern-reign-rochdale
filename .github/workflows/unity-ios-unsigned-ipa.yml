@@ -18,13 +18,16 @@
 name: Unity iOS unsigned IPA (sideload)
 
 "on":
+  push:
+    branches: [main]
+    paths: [".github/workflows/unity-ios-unsigned-ipa.yml"]
   workflow_dispatch:
     inputs:
       mode:
         description: "unity-export = GameCI exports Xcode project; artifact = reuse uploaded Xcode project artifact"
         type: choice
         options: [unity-export, artifact]
-        default: unity-export
+        default: artifact
       project_path:
         description: "Unity project path in repo"
         type: string
@@ -40,7 +43,7 @@ concurrency:
 
 jobs:
   export-xcode:
-    if: inputs.mode == 'unity-export'
+    if: (inputs.mode || 'artifact') == 'unity-export'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -74,14 +77,14 @@ jobs:
 
   package-ipa:
     needs: [export-xcode]
-    if: always() && (inputs.mode == 'artifact' || needs.export-xcode.result == 'success')
+    if: always() && ((inputs.mode || 'artifact') == 'artifact' || needs.export-xcode.result == 'success')
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        if: inputs.mode == 'artifact'
+        if: (inputs.mode || 'artifact') == 'artifact'
       - name: Reassemble Xcode project (mode=artifact, repo parts)
-        if: inputs.mode == 'artifact'
+        if: (inputs.mode || 'artifact') == 'artifact'
         run: |
           set -euo pipefail
           mkdir -p xcode-project
@@ -89,7 +92,7 @@ jobs:
           echo "bb8ffb59a8b2cebb302ba5d3c96f7709  /tmp/xcode-project.zip" | md5sum -c -
           unzip -q /tmp/xcode-project.zip -d xcode-project
       - name: Download Xcode project (run artifact, mode=unity-export)
-        if: inputs.mode != 'artifact'
+        if: (inputs.mode || 'artifact') != 'artifact'
         uses: actions/download-artifact@v4
         with:
           name: nr-ios-xcode-project
