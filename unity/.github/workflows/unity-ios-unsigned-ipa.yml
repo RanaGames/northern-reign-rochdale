@@ -1,0 +1,138 @@
+# Northern Reign Unity — UNSIGNED .ipa for free-Apple-ID sideloading
+# (SideStore / AltStore / AltLoad sign on-device; see ../../SIDELOAD-ROUTE.md).
+#
+# IMPORTANT: GitHub only runs workflows from the REPO ROOT .github/workflows/.
+# Copy this file there when adopting. Paths assume the unity/ folder sits at
+# the repo root (override project_path input otherwise).
+#
+# Two stages:
+#   1. Unity (GameCI, ubuntu) exports the Xcode project. Needs Unity licence
+#      secrets (UNITY_LICENSE / UNITY_EMAIL / UNITY_PASSWORD) OR use
+#      mode=xcode-project-artifact with a project exported on the VM
+#      (self-hosted licence lives there; Personal licence is machine-bound).
+#   2. macOS runner compiles UNSIGNED (CODE_SIGNING_ALLOWED=NO) and packages
+#      Payload/*.app -> NorthernReign-unsigned.ipa artifact. No Apple
+#      account, no certificates, no $99. Signing happens on the phone.
+#
+# Cost: public repo = free macOS minutes; private = 10x billing.
+name: Unity iOS unsigned IPA (sideload)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "unity-export = GameCI exports Xcode project; artifact = reuse uploaded Xcode project artifact"
+        type: choice
+        options: [unity-export, artifact]
+        default: unity-export
+      project_path:
+        description: "Unity project path in repo"
+        type: string
+        default: "unity/NorthernReignUnity"
+      xcode_artifact:
+        description: "Artifact name holding exported Xcode project (mode=artifact)"
+        type: string
+        default: "nr-ios-xcode-project"
+
+concurrency:
+  group: unity-ios-unsigned-ipa
+  cancel-in-progress: false
+
+jobs:
+  export-xcode:
+    if: inputs.mode == 'unity-export'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/cache@v4
+        with:
+          path: ${{ inputs.project_path }}/Library
+          key: Library-iOS-${{ hashFiles(format('{0}/Assets/**', inputs.project_path), format('{0}/Packages/**', inputs.project_path), format('{0}/ProjectSettings/**', inputs.project_path)) }}
+          restore-keys: Library-iOS-
+      - name: Export Xcode project (Unity)
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: ${{ inputs.project_path }}
+          unityVersion: 6000.3.30f1
+          targetPlatform: iOS
+          buildMethod: NorthernReign.EditorTools.BuildScript.BuildIosXcodeProject
+          buildsPath: build
+      - name: Upload Xcode project
+        uses: actions/upload-artifact@v4
+        with:
+          name: nr-ios-xcode-project
+          path: build/iOS
+          if-no-files-found: error
+          retention-days: 14
+
+  package-ipa:
+    needs: [export-xcode]
+    if: always() && (inputs.mode == 'artifact' || needs.export-xcode.result == 'success')
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Download Xcode project (release asset, mode=artifact)
+        if: inputs.mode == 'artifact'
+        run: |
+          set -euo pipefail
+          mkdir -p xcode-project
+          curl -fL --retry 3 -o /tmp/xcode-project.zip \
+            "https://github.com/${{ github.repository }}/releases/download/nr-ios-xcode-v1/xcode-project.zip"
+          unzip -q /tmp/xcode-project.zip -d xcode-project
+      - name: Download Xcode project (run artifact, mode=unity-export)
+        if: inputs.mode != 'artifact'
+        uses: actions/download-artifact@v4
+        with:
+          name: nr-ios-xcode-project
+          path: xcode-project
+      - name: Locate .xcodeproj
+        id: locate
+        run: |
+          set -euo pipefail
+          PROJ=$(find xcode-project -maxdepth 3 -name "*.xcodeproj" | head -1)
+          test -n "$PROJ" || { echo "No .xcodeproj found"; find xcode-project -maxdepth 2 | head -50; exit 1; }
+          echo "project=$PROJ" >> "$GITHUB_OUTPUT"
+          echo "dir=$(dirname "$PROJ")" >> "$GITHUB_OUTPUT"
+          xcodebuild -list -project "$PROJ"
+      - name: Build unsigned .app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "${{ steps.locate.outputs.project }}" \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package unsigned .ipa
+        run: |
+          set -euo pipefail
+          APP=$(find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 2 -name "*.app" | head -1)
+          test -n "$APP" || { echo "No .app produced"; exit 1; }
+          echo "App: $APP"
+          # Sanity: must be a device (arm64) build, not simulator.
+          file "$APP/$(basename "$APP" .app)" || true
+          rm -rf Payload NorthernReign-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry NorthernReign-unsigned.ipa Payload
+          ls -lh NorthernReign-unsigned.ipa
+          unzip -l NorthernReign-unsigned.ipa | head -20
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: NorthernReign-unsigned-ipa
+          path: NorthernReign-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,84 @@
+# Northern Reign Capacitor FALLBACK — UNSIGNED .ipa for free sideloading.
+# Same on-device signing as the Unity route (see ../../SIDELOAD-ROUTE.md).
+# WARNING: Capacitor = WKWebView, same WebKit memory ceiling as Safari.
+# This packages the web build as an app; it does NOT fix white-screen.
+# Unity unsigned IPA is the primary route.
+#
+# GitHub only runs workflows from REPO ROOT .github/workflows/ — copy there.
+# Paths assume ios-app/ at repo root, game at test-build/index.html,
+# cast models at cast-preview/ (northern-reign-rochdale layout).
+name: Capacitor iOS unsigned IPA (sideload fallback)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      ios_app_path:
+        description: "Capacitor ios-app folder in repo"
+        type: string
+        default: "ios-app"
+      game_html:
+        description: "Game HTML path relative to ios-app/"
+        type: string
+        default: "../test-build/index.html"
+      cast_dir:
+        description: "Cast GLB folder relative to ios-app/"
+        type: string
+        default: "../cast-preview"
+
+concurrency:
+  group: capacitor-ios-unsigned-ipa
+  cancel-in-progress: false
+
+jobs:
+  package-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ${{ inputs.ios_app_path }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ inputs.ios_app_path }}/package-lock.json
+      - name: Install + sync game into www
+        run: |
+          set -euo pipefail
+          npm ci
+          GAME_HTML="${{ inputs.game_html }}" CAST_DIR="${{ inputs.cast_dir }}" \
+            bash scripts/sync-game.sh
+          npx cap sync ios
+      - name: Build unsigned .app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package unsigned .ipa
+        run: |
+          set -euo pipefail
+          APP=$(find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 2 -name "*.app" | head -1)
+          test -n "$APP" || { echo "No .app produced"; exit 1; }
+          echo "App: $APP"
+          rm -rf Payload NorthernReignWeb-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry NorthernReignWeb-unsigned.ipa Payload
+          ls -lh NorthernReignWeb-unsigned.ipa
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: NorthernReignWeb-unsigned-ipa
+          path: ${{ inputs.ios_app_path }}/NorthernReignWeb-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,31 @@
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+*.csproj
+*.sln
+*.suo
+*.user
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+.DS_Store
+*.apk
+*.aab
+*.ipa
+# Embedded registry packages: VM-only workaround (UPM extraction chown fails
+# in this container). CI/normal machines resolve these from manifest.json.
+NorthernReignUnity/Packages/com.unity.burst/
+NorthernReignUnity/Packages/com.unity.cloud.gltfast/
+NorthernReignUnity/Packages/com.unity.collections/
+NorthernReignUnity/Packages/com.unity.inputsystem/
+NorthernReignUnity/Packages/com.unity.mathematics/
+NorthernReignUnity/Packages/com.unity.nuget.mono-cecil/
+NorthernReignUnity/Packages/com.unity.test-framework.performance/

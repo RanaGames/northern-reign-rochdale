@@ -1,0 +1,33 @@
+# Northern Reign Unity — Android APK via GameCI.
+# Move to repo root .github/workflows/ when the Unity project gets its own repo
+# (or adjust projectPath). Licence: see FEASIBILITY.md — new Personal licences
+# may not produce a portable .ulf; alternatives listed there.
+name: Unity Android
+on:
+  workflow_dispatch:
+  push:
+    paths: ["NorthernReignUnity/**"]
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: true }
+      - uses: actions/cache@v4
+        with:
+          path: NorthernReignUnity/Library
+          key: Library-Android-${{ hashFiles('NorthernReignUnity/Packages/manifest.json') }}
+      - uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: NorthernReignUnity
+          unityVersion: 6000.3.30f1
+          targetPlatform: Android
+          androidExportType: androidPackage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NorthernReign-Android
+          path: build/Android

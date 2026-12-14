@@ -1,0 +1,73 @@
+# Northern Reign Unity — iOS TestFlight, two jobs:
+#  1) GameCI on Ubuntu builds the Xcode project (Unity iOS module).
+#  2) macOS runner compiles/signs with Xcode and uploads to TestFlight.
+# Apple Developer Program ($99/yr) is the gate — same enrolment as the
+# Capacitor route. Signing secrets shared with that pipeline where possible.
+name: Unity iOS TestFlight
+on:
+  workflow_dispatch:
+jobs:
+  build-xcode-project:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: true }
+      - uses: actions/cache@v4
+        with:
+          path: NorthernReignUnity/Library
+          key: Library-iOS-${{ hashFiles('NorthernReignUnity/Packages/manifest.json') }}
+      - uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: NorthernReignUnity
+          unityVersion: 6000.3.30f1
+          targetPlatform: iOS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NorthernReign-XcodeProject
+          path: build/iOS
+  sign-and-upload:
+    needs: build-xcode-project
+    runs-on: macos-15
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: NorthernReign-XcodeProject, path: xcode }
+      - name: Install signing certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+        run: |
+          echo "$APPLE_CERTIFICATE" | base64 --decode > cert.p12
+          security create-keychain -p actions build.keychain
+          security import cert.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security list-keychains -s build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p actions build.keychain
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "$APPLE_PROVISIONING_PROFILE" | base64 --decode \
+            > ~/Library/MobileDevice/Provisioning\ Profiles/northernreign.mobileprovision
+      - name: Archive and export IPA
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cd xcode
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone \
+            -configuration Release -archivePath build/NorthernReign.xcarchive \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive
+          xcodebuild -exportArchive -archivePath build/NorthernReign.xcarchive \
+            -exportOptionsPlist ExportOptions.plist -exportPath build/ipa
+      - name: Upload to TestFlight
+        env:
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "$APP_STORE_CONNECT_API_KEY" | base64 --decode \
+            > ~/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8
+          xcrun altool --upload-app -f xcode/build/ipa/*.ipa -t ios \
+            --apiKey "$APP_STORE_CONNECT_KEY_ID" --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
