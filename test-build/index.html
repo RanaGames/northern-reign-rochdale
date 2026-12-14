@@ -2971,11 +2971,11 @@ var NR84SFX_DATA={"grab":"SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzAAAAAAAAAA
 var NR84SFX={ctx:null,buffers:Object.create(null),loops:Object.create(null),voices:0,stamp:Object.create(null),master:null,step:0,engineOn:false,gear:null,moving:false,surface:null,pin:null,decode:null};
 function nrPackSync(){var a=NR84SFX;if(a.ctx!==AC){a.ctx=AC;a.buffers=Object.create(null);a.decode={ctx:AC,queue:[],pending:Object.create(null),failed:Object.create(null),active:0,warmed:false};a.loops=Object.create(null);a.stamp=Object.create(null);a.voices=0;a.master=null;a.engineOn=false;a.gear=null;a.moving=false;a.surface=null;}if(!a.master){a.master=AC.createGain();a.master.gain.value=1;a.master.connect(nr62Bus());}return a;}
 // MP3 decoding is asynchronous. Never create a source with a null buffer or replay stale events.
-function nrPackPump(a,d){if(a.decode!==d||a.ctx!==AC||!nr62On())return;while(d.active<2&&d.queue.length){let key=d.queue.shift();d.active++;let done=false;function finish(b){if(done)return;done=true;d.active--;delete d.pending[key];if(a.decode!==d||a.ctx!==AC)return;if(b)a.buffers[key]=b;else d.failed[key]=true;nrPackPump(a,d);}try{let bin=atob(NR84SFX_DATA[key]),bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);d.ctx.decodeAudioData(bytes.buffer,function(b){finish(b);},function(){finish(null);});}catch(e){finish(null);}}}
+function nrPackPump(a,d){if(a.decode!==d||a.ctx!==AC||!nr62On())return;while(d.active<2&&d.queue.length){let key=d.queue.shift();d.active++;let done=false;function finish(b){if(done)return;done=true;d.active--;delete d.pending[key];if(a.decode!==d||a.ctx!==AC)return;if(b){a.buffers[key]=b;delete NR84SFX_DATA[key];}else d.failed[key]=true;nrPackPump(a,d);}try{let bin=atob(NR84SFX_DATA[key]),bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);d.ctx.decodeAudioData(bytes.buffer,function(b){finish(b);},function(){finish(null);});}catch(e){finish(null);}}}
 function nrPackQueue(a,key,urgent){var d=a.decode;if(!d||!NR84SFX_DATA[key]||a.buffers[key]||d.failed[key])return;if(d.pending[key]){if(urgent){var i=d.queue.indexOf(key);if(i>0){d.queue.splice(i,1);d.queue.unshift(key);}}return;}d.pending[key]=true;if(urgent)d.queue.unshift(key);else d.queue.push(key);}
 function nrPackWarm(){if(!nr62On())return;var a=nrPackSync(),d=a.decode;if(!d.warmed){d.warmed=true;var priority=['engine_idle_loop','engine_cruise_loop','engine_high_rev_loop','countdown_tick','start','checkpoint','final_lap','finish','ignition','gear_shift','two_tone_loop','distant_ring_road_loop','rain_on_pavement_loop'];priority.concat(Object.keys(NR84SFX_DATA)).forEach(function(k){nrPackQueue(a,k,false);});}nrPackPump(a,d);}
 function nrPackBuffer(key){var a=nrPackSync();if(a.buffers[key])return a.buffers[key];nrPackQueue(a,key,true);nrPackPump(a,a.decode);return null;}
-function nrPackPlay(key,gain,sp,rate,cd){if(!nr62On()||!NR84SFX_DATA[key])return false;try{var a=nrPackSync(),t=AC.currentTime;sp=sp||{gain:1,pan:0};if(sp.gain<.008)return true;if(a.voices>=12||t-(a.stamp[key]===undefined?-100:a.stamp[key])<(cd||.12))return true;var b=nrPackBuffer(key);if(!b)return false;var n=AC.createBufferSource(),g=AC.createGain(),pan=AC.createStereoPanner?AC.createStereoPanner():null;n.buffer=b;n.playbackRate.value=rate||1;g.gain.value=Math.max(0,gain*sp.gain);n.connect(g);if(pan){pan.pan.value=sp.pan;g.connect(pan);pan.connect(a.master);}else g.connect(a.master);a.stamp[key]=t;a.voices++;var context=AC;n.onended=function(){if(a.ctx===context)a.voices=Math.max(0,a.voices-1);try{n.disconnect();g.disconnect();if(pan)pan.disconnect();}catch(e){}};n.start();return true;}catch(e){return false;}}
+function nrPackPlay(key,gain,sp,rate,cd){if(!nr62On()||(!NR84SFX_DATA[key]&&!nrPackSync().buffers[key]))return false;try{var a=nrPackSync(),t=AC.currentTime;sp=sp||{gain:1,pan:0};if(sp.gain<.008)return true;if(a.voices>=12||t-(a.stamp[key]===undefined?-100:a.stamp[key])<(cd||.12))return true;var b=nrPackBuffer(key);if(!b)return false;var n=AC.createBufferSource(),g=AC.createGain(),pan=AC.createStereoPanner?AC.createStereoPanner():null;n.buffer=b;n.playbackRate.value=rate||1;g.gain.value=Math.max(0,gain*sp.gain);n.connect(g);if(pan){pan.pan.value=sp.pan;g.connect(pan);pan.connect(a.master);}else g.connect(a.master);a.stamp[key]=t;a.voices++;var context=AC;n.onended=function(){if(a.ctx===context)a.voices=Math.max(0,a.voices-1);try{n.disconnect();g.disconnect();if(pan)pan.disconnect();}catch(e){}};n.start();return true;}catch(e){return false;}}
 function nrPackLoop(key,gain,rate){if(!AC)return false;try{var a=nrPackSync(),q=a.loops[key],t=AC.currentTime;gain=nr62On()?Math.max(0,gain):0;if(gain<.001){if(q){try{q.n.stop();q.n.disconnect();q.g.disconnect();}catch(e){}delete a.loops[key];}return false;}if(!q){var b=nrPackBuffer(key);if(!b)return false;var n=AC.createBufferSource(),g=AC.createGain();n.buffer=b;n.loop=true;g.gain.value=0;n.connect(g);g.connect(a.master);n.start();q=a.loops[key]={n:n,g:g};}q.g.gain.setTargetAtTime(gain,t,.09);q.n.playbackRate.setTargetAtTime(rate||1,t,.10);return true;}catch(e){return false;}}
 function nrPackMotorOff(){var a=NR84SFX;['engine_idle_loop','engine_cruise_loop','engine_high_rev_loop'].forEach(function(k){if(a.loops[k])nrPackLoop(k,0,1);});a.engineOn=false;a.gear=null;a.moving=false;a.surface=null;}
 function nrPackQuiet(){var a=NR84SFX;Object.keys(a.loops).forEach(function(k){nrPackLoop(k,0,1);});nrPackMotorOff();}
@@ -28636,9 +28636,9 @@ if(!window.__MC65){
 
  /* ---------------- templates ---------------- */
  var TPL={};
- function mcTplGolf(){if(TPL.golf)return TPL.golf;var P=mcParseGLB(MC65_B64.golf,null);TPL.golf={outer:mcFit(P.root,Math.PI,36),paintName:'CarPaint',wheelR:2.7};return TPL.golf;}
- function mcTplC63(){if(TPL.c63)return TPL.c63;var P=mcParseGLB(MC65_B64.c63,null);TPL.c63={outer:mcFit(P.root,Math.PI,36),paintName:'Material.006',wheelR:3.1};return TPL.c63;}
- function mcTplPanamera(){if(TPL.panamera)return TPL.panamera;var P=mcParseGLB(MC65_B64.panamera,null);
+ function mcTplGolf(){if(TPL.golf)return TPL.golf;var P=mcParseGLB(MC65_B64.golf,null);MC65_B64.golf=null;TPL.golf={outer:mcFit(P.root,Math.PI,36),paintName:'CarPaint',wheelR:2.7};return TPL.golf;}
+ function mcTplC63(){if(TPL.c63)return TPL.c63;var P=mcParseGLB(MC65_B64.c63,null);MC65_B64.c63=null;TPL.c63={outer:mcFit(P.root,Math.PI,36),paintName:'Material.006',wheelR:3.1};return TPL.c63;}
+ function mcTplPanamera(){if(TPL.panamera)return TPL.panamera;var P=mcParseGLB(MC65_B64.panamera,null);MC65_B64.panamera=null;
   /* v30.83: the source's blank plates are emissive x10 — they would glow
      like lamps. Tone the plate material to a soft sheen at template build
      (the materials are shared by every clone of the template, so this one
@@ -28655,8 +28655,8 @@ if(!window.__MC65){
      body material (roughness 0.294) already uses. */
   P.mats.forEach(function(m){if(m&&m.roughness!=null&&m.roughness<0.05&&!m.transparent)m.roughness=0.32;});
   TPL.panamera={outer:mcFit(P.root,Math.PI/2,36),paintName:null,wheelR:0};return TPL.panamera;}
- function mcTplNC1(){if(TPL.nc1)return TPL.nc1;var P=mcParseGLB(P62_B64.saloon,null);TPL.nc1={outer:mcFit(P.root,Math.PI,36),paintName:'Blue',wheelR:0};return TPL.nc1;}
- function mcTplNC2(){if(TPL.nc2)return TPL.nc2;var P=mcParseGLB(MC65_B64.nc2,null);TPL.nc2={outer:mcFit(P.root,Math.PI,36),paintName:'LightBlue',wheelR:0};return TPL.nc2;}
+ function mcTplNC1(){if(TPL.nc1)return TPL.nc1;var P=mcParseGLB(P62_B64.saloon,null);P62_B64.saloon=null;TPL.nc1={outer:mcFit(P.root,Math.PI,36),paintName:'Blue',wheelR:0};return TPL.nc1;}
+ function mcTplNC2(){if(TPL.nc2)return TPL.nc2;var P=mcParseGLB(MC65_B64.nc2,null);MC65_B64.nc2=null;TPL.nc2={outer:mcFit(P.root,Math.PI,36),paintName:'LightBlue',wheelR:0};return TPL.nc2;}
  function mcTplKay(kind,hex){
   var k=kind+':'+hex;
   if(MC.kayCache[k])return MC.kayCache[k];
@@ -28666,7 +28666,7 @@ if(!window.__MC65){
  }
  var M5P=null;
  function mcM5Instance(paintHex){
-  if(!M5P)M5P=mcParseFlat(RC40_GLB_B64);
+  if(!M5P){M5P=mcParseFlat(RC40_GLB_B64);RC40_GLB_B64=null;}
   var mats=M5P.defs.map(function(d){
    var pbr=(d&&d.pbrMetallicRoughness)||{};
    var m=new THREE.MeshStandardMaterial({color:0xffffff,roughness:(pbr.roughnessFactor!=null?pbr.roughnessFactor:0.6),metalness:(pbr.metalnessFactor!=null?pbr.metalnessFactor:0.1),envMapIntensity:0.9});
@@ -72907,6 +72907,2966 @@ install();
   if (typeof window !== 'undefined') window.__NR_WAVE7_STREET = api;
 })();
 
+/* ============================================================================
+   NORTHERN REIGN test-build — CRASHFIX LANE A: sizing funnel + ratio owner
+   + crash-loop guard (fixes 1 + 2 + 4 + minimap-restore from
+   wave7-crash-audit/CRASH-AUDIT.md; detail in lane-a-context-resize.md).
+
+   Baseline inspected: index.html md5 90453c4445968e975862b5a209183873
+   (Wave 7, post-EV91; 75,156 lines). Line refs below are that file.
+
+   HQ SPLICE: raw JS inside the main closure, immediately BEFORE the exact
+   whole line at column 0 (unique in the baseline, L72910):
+
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+
+   i.e. AFTER cast (L46384), PerfGov (L47103), settings-fix wrapper
+   (L47294) and ATMOS (L54402), with renderer / NRHot / nr15Perf / NR86 /
+   GFX16 / viewW / viewH / fitCamera / nrHotPixel / nrHotMax / nr86Cap /
+   drawMinimap / S in closure scope. NOT a separate <script>: those names
+   do not exist outside the main IIFE. drawRing is NOT in scope (menu-layer
+   script, L73176) — see forceMinimap() below.
+
+   WHAT WAS WRONG (plain words):
+   1. Every resize event reallocated the WebGL drawing buffer TWICE
+      (L16262: setPixelRatio + setSize; in Three r186 setPixelRatio itself
+      calls setSize, and setSize reassigns canvas.width/height even when
+      nothing changed). iOS fires resize in bursts (URL bar, rotation), so
+      the spike lands exactly when memory is tightest — the Dec-12
+      settings bug class, still live on the resize path.
+   2. Two governors fought over pixel ratio: nr15 (L11460, cap steps
+      -0.10/+0.05, ceiling nrHotMax 1.35) vs PerfGov setPixelCap
+      (L47145, mobile ladder 1.10/1.00/0.85). PerfGov only ever lowered
+      nr15Perf.cap but wrote the renderer ratio directly on restore
+      steps, so nr15/resize/gfxApply snapped it back down: oscillation
+      reallocs every ~1-2 s near thresholds. Cast had no true ceiling
+      either, and PerfGov's 1 s interval kept running during context
+      loss, able to setPixelRatio on the lost canvas (no NRHot.lost
+      guard, L47203).
+   3. The Dec-12 settings fix (wrapper L47343) has one hole: the tier
+      button calls closure gfxApply() directly (L14299), bypassing the
+      wrapper, so nrsf.lastTier goes stale and the first settings-open
+      after a tier toggle does the full double-realloc + dispose once.
+   4. Context-loss recovery (L3390/L3391) never saved, the overlay Reload
+      button (L3386) never saved, there was no crash-loop guard (a
+      reload after a white screen booted at full caps again), no
+      restore timeout/escalation if Safari never restores, and nothing
+      forced a minimap redraw after restore (black ring in the video).
+
+   WHAT THIS DOES:
+   A. SINGLE SIZING FUNNEL at the actuator: renderer.setPixelRatio /
+      setSize / setDrawingBufferSize are wrapped, so EVERY caller
+      (resize L16262, gfxApply L14292 incl. the direct tier-toggle call,
+      nr15 L11468, PerfGov L47151, restore L3391) funnels through one
+      apply. Same-tick pairs coalesce on a microtask; resize bursts
+      debounce 150 ms trailing (500 ms max wait). Apply is a no-op when
+      buffer px + ratio + CSS size are unchanged, else exactly ONE
+      realloc: setPixelRatio XOR setSize, or setDrawingBufferSize when
+      both change (plus manual style sync, which that API skips).
+      While NRHot.lost, sizing is deferred, never applied to the lost
+      canvas; the restore handler forces the pending apply.
+   B. ONE RATIO OWNER: effective cap = min(desired cap [nr15Perf.cap on
+      tier 0 / NR86.highCap on tier 1], PerfGov ladder ceiling, cast
+      1.10 while cast is active, degraded-boot 0.90, nrHotMax(tier)).
+      Intercepted ratio requests can only lower the result, never raise
+      it past the owner (that is what kills the PerfGov-restore snap).
+      nr86Cap is wrapped so nr15 steps respect the ceiling. When the
+      PerfGov ceiling rises, nr15Perf.cap is repaired +0.05 toward it
+      (it was pinned down by PerfGov's monotonic min() writes), so
+      recovery is gradual, not a snap. Owner caps/look preserved: no
+      cap value is raised above what Wave 7 already allows.
+   C. FASTER BURST REACTION, NO OSCILLATION: a 250 ms poll of
+      __NRPerfGov.state() sheds one PerfGov ladder step (forceStep)
+      after 2 consecutive burst polls (intervalEma > 48 ms or
+      renderMsEma > 18 ms) — roughly 0.75-1.25 s into a sustained
+      burst vs PerfGov's own >=2 s and nr15's >=4 s. Shed-only (PerfGov
+      still owns restore), 8 s cooldown, re-arm hysteresis (EMA must
+      fall back under 38/11 ms), grace after play-start/restore/tier
+      toggle, and a hard NRHot.lost guard.
+   D. CRASH-LOOP GUARD: sessionStorage crash counter + boot-state
+      marker. A context loss, or a boot that finds the previous boot
+      never reached a clean mark (jetsam/white-reload shape), makes
+      the next boot degraded: cap 0.90, cast off, grade filter off.
+      After 120 s of accumulated clean playing (no loss) the session
+      is marked clean, the counter clears, and a degraded boot steps
+      back up (cast/filter restored unless PerfGov/cast state says
+      otherwise, ratio re-derived through the funnel).
+   E. SAVE + ESCALATION + MINIMAP: __SAVE35.saveNow() in the
+      webglcontextlost handler and before the overlay Reload button
+      reloads; at 10 s / 25 s still-lost, overlay text escalates and
+      WEBGL_lose_context.restoreContext() is attempted; on restore,
+      drawMinimap() + ring redraw are forced immediately and again at
+      +350 ms (layout settle), so the ring cannot stay black.
+   F. TIER-TOGGLE HOLE: after a #setGfxBtn click (which ran gfxApply
+      directly), __GFX16.apply() is called once so the settings
+      wrapper syncs nrsf.lastTier immediately; the funnel absorbs the
+      sizing as a no-op, so the next settings-open is label-only.
+
+   Kill switch: localStorage 'dale.crashfixSizingEnabled.v1' === '0'
+   installs NOTHING (no wraps, listeners, timers or storage writes) —
+   exact Wave 7 behaviour; only the inert state()/selfTest() API below
+   is exposed. Default ON.
+   No save keys/sections, no gameplay numbers, no Tasks/EditHUD/parley
+   surface touched. Diagnostics: window.__NRCrashfixSizing.state().
+   ============================================================================ */
+(function () {
+  'use strict';
+  var root = typeof window !== 'undefined' ? window :
+    (typeof globalThis !== 'undefined' ? globalThis : this);
+  if (root.__NRCrashfixSizing && root.__NRCrashfixSizing.installed) return;
+
+  var VERSION = 'crashfix-sizing-1';
+  var KILL_KEY = 'dale.crashfixSizingEnabled.v1';
+  var SS_COUNT = 'dale.crashfixSizing.crashCount.v1';
+  var SS_STATE = 'dale.crashfixSizing.bootState.v1';
+  var SS_AT = 'dale.crashfixSizing.lastCrashAt.v1';
+  var DEBOUNCE_MS = 150;      /* trailing resize debounce (audit fix 1) */
+  var MAX_WAIT_MS = 500;      /* continuous resize still lands */
+  var POLL_MS = 250;
+  var CLEAN_PLAY_MS = 120000; /* clean playing before step-up / clean mark */
+  var CAST_CEILING = 1.10;
+  var DEGRADED_CEILING = 0.90;
+  var BURST_COOLDOWN_MS = 8000;
+  var GRACE_MS = 3000;
+
+  /* ---------- pure helpers (also exercised by selfTest) ---------- */
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function ceilingOf(perfCap, castActive, degraded, tierMax) {
+    var c = Infinity;
+    if (fin(perfCap)) c = Math.min(c, perfCap);
+    if (castActive) c = Math.min(c, CAST_CEILING);
+    if (degraded) c = Math.min(c, DEGRADED_CEILING);
+    if (fin(tierMax)) c = Math.min(c, tierMax);
+    return c;
+  }
+  /* Decide the single realloc (or none) for a target size/ratio.
+     internalW/H = CSS size the renderer internally holds (what a bare
+     setPixelRatio would re-use); buffer px alone is not enough, because
+     a style-only change would leave that internal size stale. */
+  function decideApply(curRatio, internalW, internalH, w, h, ratio) {
+    var ratioDiff = Math.abs(curRatio - ratio) > 0.0001;
+    var sizeDiff = internalW !== w || internalH !== h;
+    if (!ratioDiff && !sizeDiff) return 'noop';
+    if (ratioDiff && !sizeDiff) return 'ratio';
+    if (!ratioDiff && sizeDiff) return 'size';
+    return 'both';
+  }
+  function isOscillation(prevDir, prevAt, dir, now) {
+    return !!(prevDir && dir && prevDir !== dir && now - prevAt <= 10000);
+  }
+  /* Boot-state machine: 'booting' = previous page never proved clean
+     (jetsam / white reload / reload mid-boot); 'crashed' = a loss was
+     already counted by the lost handler, do not double-count. */
+  function crashBootDecision(prevState, prevCount) {
+    var count = fin(prevCount) && prevCount > 0 ? Math.floor(prevCount) : 0;
+    var counted = false;
+    if (prevState === 'booting') { count++; counted = true; }
+    return { count: count, degraded: count >= 1, counted: counted };
+  }
+
+  var ST = {
+    enabled: true, installed: false, errors: 0, lastError: null,
+    resizeEvents: 0, reallocsAvoided: 0, reallocsApplied: 0,
+    ratioChanges: 0, oscillations: 0, losses: 0, degradedBoots: 0,
+    funnelCalls: 0, debouncedApplies: 0, deferredWhileLost: 0,
+    ceilingRepairs: 0, burstSheds: 0, tierSyncs: 0,
+    savesOnLoss: 0, savesBeforeReload: 0, saveFailures: 0,
+    forceRestoreAttempts: 0, minimapForces: 0, cleanStepUps: 0,
+    degradedEnforcements: 0,
+    degraded: false, crashCount: 0, cleanPlayMs: 0, cleanMarked: false,
+    perfCeiling: null, castActive: false, ceiling: null,
+    lastRatio: null, lastDir: 0, lastRatioAt: 0
+  };
+  function err(e) { ST.errors++; ST.lastError = String(e && e.message || e); }
+  function nowMs() {
+    try { if (root.performance && root.performance.now) return root.performance.now(); } catch (e) {}
+    return Date.now();
+  }
+  function store(name) {
+    try { return root[name] || null; } catch (e) { return null; }
+  }
+  function ssGet(k) { var s = store('sessionStorage'); try { return s ? s.getItem(k) : null; } catch (e) { return null; } }
+  function ssSet(k, v) { var s = store('sessionStorage'); try { if (s) s.setItem(k, v); } catch (e) {} }
+  function ssDel(k) { var s = store('sessionStorage'); try { if (s) s.removeItem(k); } catch (e) {} }
+
+  /* ---------- closure-scope seams (typeof-guarded, Wave 7 names) ---------- */
+  function gRenderer() { try { if (typeof renderer !== 'undefined' && renderer) return renderer; } catch (e) {} return null; }
+  function gNRHot() { try { if (typeof NRHot !== 'undefined' && NRHot) return NRHot; } catch (e) {} return null; }
+  function gNr15() { try { if (typeof nr15Perf !== 'undefined' && nr15Perf) return nr15Perf; } catch (e) {} return null; }
+  function gNR86() { try { if (typeof NR86 !== 'undefined' && NR86) return NR86; } catch (e) {} return null; }
+  function gTier() {
+    try { if (typeof GFX16 !== 'undefined' && GFX16 && fin(GFX16.tier)) return GFX16.tier; } catch (e) {}
+    var hot = gNRHot(); return hot && hot.high ? 1 : 0;
+  }
+  function gViewW() { try { if (typeof viewW === 'function') return viewW(); } catch (e) {} return null; }
+  function gViewH() { try { if (typeof viewH === 'function') return viewH(); } catch (e) {} return null; }
+  function gPixel(cap) {
+    try { if (typeof nrHotPixel === 'function') return nrHotPixel(cap); } catch (e) {}
+    var dpr = fin(root.devicePixelRatio) ? root.devicePixelRatio : 1;
+    return Math.min(dpr, cap);
+  }
+  function gTierMax() {
+    try { if (typeof nrHotMax === 'function') return nrHotMax(gTier()); } catch (e) {}
+    return null;
+  }
+  function gPlaying() {
+    try { return !!(typeof S !== 'undefined' && S && S.playing && !S.paused); } catch (e) { return false; }
+  }
+  function gLost() { var hot = gNRHot(); return !!(hot && hot.lost); }
+
+  /* ---------- ceiling ownership ---------- */
+  var prevPerfCeiling = null;
+  function perfState() {
+    try {
+      var gov = root.__NRPerfGov;
+      if (gov && typeof gov.state === 'function') return gov.state();
+    } catch (e) { err(e); }
+    return null;
+  }
+  function castIsActive() {
+    try {
+      var cast = root.__NRCast;
+      if (!cast || !cast.enabled || cast.contextLost) return false;
+      var loaded = cast.loaded || {};
+      for (var k in loaded) if (loaded[k]) return true;
+      if (cast.stats && cast.stats.swaps > 0) return true;
+    } catch (e) {}
+    return false;
+  }
+  function refreshCeilings() {
+    var ps = perfState();
+    var perfCap = ps && fin(ps.pixelCap) ? ps.pixelCap : null;
+    var castActive = castIsActive();
+    var ceiling = ceilingOf(perfCap, castActive, ST.degraded, gTierMax());
+    var perfRose = fin(prevPerfCeiling) && fin(perfCap) && perfCap > prevPerfCeiling + 1e-9;
+    var changed = ST.ceiling === null || Math.abs((fin(ceiling) ? ceiling : 99) -
+      (fin(ST.ceiling) ? ST.ceiling : 99)) > 1e-9 || castActive !== ST.castActive;
+    ST.perfCeiling = perfCap;
+    ST.castActive = castActive;
+    ST.ceiling = fin(ceiling) ? ceiling : null;
+    if (perfRose) {
+      /* nr15Perf.cap was pinned down by PerfGov's monotonic min() writes;
+         repair one nr15-sized step toward the risen ceiling instead of
+         snapping the renderer straight to it (the old fight). */
+      var p = gNr15();
+      if (p && fin(p.cap) && p.cap < perfCap - 1e-9) {
+        p.cap = Math.min(perfCap, p.cap + 0.05);
+        ST.ceilingRepairs++;
+        changed = true;
+      }
+    }
+    prevPerfCeiling = perfCap;
+    return changed;
+  }
+  function desiredCap() {
+    var tier = gTier();
+    if (tier === 1) { var n86 = gNR86(); if (n86 && fin(n86.highCap)) return n86.highCap; }
+    var p = gNr15();
+    if (p && fin(p.cap)) return p.cap;
+    return 1.10;
+  }
+  function effectiveRatio(requested) {
+    var cap = desiredCap();
+    if (fin(ST.ceiling)) cap = Math.min(cap, ST.ceiling);
+    var ratio = gPixel(cap);
+    /* An intercepted request may lower the ratio (restore fallback,
+       governor step) but never raise it past the owner. */
+    if (fin(requested) && requested > 0) ratio = Math.min(ratio, requested);
+    return ratio;
+  }
+
+  /* ---------- the funnel ---------- */
+  var origSetPixelRatio = null, origSetSize = null, origSetDrawing = null;
+  var applying = false;
+  var internalW = null, internalH = null;
+  var pending = null; /* {ratioReq,w,h,intercepted,since,debounced} */
+  var microToken = 0, debounceTimer = null;
+
+  function ensurePending(intercepted) {
+    if (!pending) pending = { ratioReq: null, w: null, h: null, intercepted: false, since: nowMs(), debounced: false };
+    if (intercepted) pending.intercepted = true;
+    return pending;
+  }
+  function scheduleMicro() {
+    if (debounceTimer !== null) return; /* resize settling wins */
+    var token = ++microToken;
+    var run = function () { if (token === microToken) applyNow('micro'); };
+    if (typeof root.queueMicrotask === 'function') root.queueMicrotask(run);
+    else if (typeof Promise !== 'undefined') Promise.resolve().then(run);
+    else root.setTimeout(run, 0);
+  }
+  function scheduleDebounce() {
+    var p = ensurePending(false);
+    p.debounced = true;
+    microToken++; /* cancel any queued microtask apply */
+    if (debounceTimer !== null) root.clearTimeout(debounceTimer);
+    var wait = Math.min(DEBOUNCE_MS, Math.max(0, MAX_WAIT_MS - (nowMs() - p.since)));
+    debounceTimer = root.setTimeout(function () {
+      debounceTimer = null;
+      ST.debouncedApplies++;
+      applyNow('debounce');
+    }, wait);
+  }
+  function applyNow(reason) {
+    if (!pending && reason !== 'force') return false;
+    if (gLost()) { ST.deferredWhileLost++; return false; } /* restore forces it */
+    var r = gRenderer();
+    if (!r || !r.domElement) { pending = null; return false; }
+    var p = pending || { ratioReq: null, w: null, h: null, intercepted: false };
+    pending = null;
+    try {
+      refreshCeilings();
+      var w = gViewW(), h = gViewH();
+      if (!fin(w) || w <= 0) w = fin(p.w) ? p.w : internalW;
+      if (!fin(h) || h <= 0) h = fin(p.h) ? p.h : internalH;
+      if (!fin(w) || !fin(h) || w <= 0 || h <= 0) return false;
+      if (internalW === null) { internalW = w; internalH = h; }
+      var ratio = effectiveRatio(p.ratioReq);
+      var curRatio = typeof r.getPixelRatio === 'function' ? r.getPixelRatio() : ratio;
+      var decision = decideApply(curRatio, internalW, internalH, w, h, ratio);
+      if (decision === 'noop') {
+        if (p.intercepted) ST.reallocsAvoided++;
+        return true;
+      }
+      try { if (typeof fitCamera === 'function') fitCamera(); } catch (e) {}
+      applying = true;
+      try {
+        if (decision === 'ratio') {
+          origSetPixelRatio.call(r, ratio);
+        } else if (decision === 'size') {
+          origSetSize.call(r, w, h);
+        } else if (origSetDrawing) {
+          /* both changed: one realloc, then the style sync that
+             setDrawingBufferSize skips (setSize would have done it) */
+          origSetDrawing.call(r, w, h, ratio);
+          if (r.domElement.style) {
+            r.domElement.style.width = w + 'px';
+            r.domElement.style.height = h + 'px';
+          }
+        } else {
+          origSetPixelRatio.call(r, ratio); /* pre-r186 fallback, still guarded */
+          origSetSize.call(r, w, h);
+        }
+      } finally { applying = false; }
+      internalW = w; internalH = h;
+      ST.reallocsApplied++;
+      if (Math.abs(curRatio - ratio) > 0.0001) {
+        ST.ratioChanges++;
+        var dir = ratio > curRatio ? 1 : -1, t = nowMs();
+        if (isOscillation(ST.lastDir, ST.lastRatioAt, dir, t)) ST.oscillations++;
+        ST.lastDir = dir; ST.lastRatioAt = t;
+      }
+      ST.lastRatio = ratio;
+      try { if (typeof nr14Readout === 'function') nr14Readout(); } catch (e) {}
+      return true;
+    } catch (e) { err(e); return false; }
+  }
+  function intercept(kind, a, b, c) {
+    ST.funnelCalls++;
+    var p = ensurePending(true);
+    if (kind === 'ratio' && fin(a)) p.ratioReq = a;
+    if (kind === 'size') { if (fin(a)) p.w = a; if (fin(b)) p.h = b; }
+    if (kind === 'drawing') {
+      if (fin(a)) p.w = a; if (fin(b)) p.h = b; if (fin(c)) p.ratioReq = c;
+    }
+    scheduleMicro();
+  }
+
+  /* ---------- save / minimap / overlay helpers ---------- */
+  function saveNowCounted(which) {
+    try {
+      var sv = root.__SAVE35;
+      if (sv && typeof sv.saveNow === 'function') {
+        var ok = sv.saveNow();
+        if (ok) { if (which === 'loss') ST.savesOnLoss++; else ST.savesBeforeReload++; }
+        else ST.saveFailures++; /* e.g. menu-only: svSave refuses by design */
+        return !!ok;
+      }
+    } catch (e) { err(e); ST.saveFailures++; }
+    return false;
+  }
+  function forceRing() {
+    /* drawRing lives in the menu-layer script (L73176), out of closure
+       scope; use it if HQ ever exposes it, else replicate its exact
+       crop of the shipped #minimap canvas into #h24mm. */
+    try {
+      if (typeof root.drawRing === 'function') { root.drawRing(); return; }
+      var doc = root.document; if (!doc || !doc.getElementById) return;
+      var cv = doc.getElementById('h24mm'), src = doc.getElementById('minimap');
+      if (!cv || !src || !src.width || cv.offsetParent === null) return;
+      var g = cv.getContext && cv.getContext('2d'); if (!g) return;
+      var C = 224, R = 112;
+      g.save(); g.beginPath(); g.arc(R, R, R - 1, 0, 7); g.clip();
+      g.fillStyle = '#0d1218'; g.fillRect(0, 0, C, C);
+      g.drawImage(src, 26.5 * src.width / 172, 6.5 * src.height / 132,
+        119 * src.width / 172, 119 * src.height / 132, 0, 0, C, C);
+      g.restore();
+    } catch (e) { err(e); }
+  }
+  function forceMinimap() {
+    try { if (typeof drawMinimap === 'function') drawMinimap(); } catch (e) { err(e); }
+    forceRing();
+    ST.minimapForces++;
+  }
+  function overlaySay(text) {
+    try {
+      var doc = root.document;
+      var ov = doc && doc.getElementById && doc.getElementById('nrHotRecovery');
+      var p = ov && ov.querySelector && ov.querySelector('p');
+      if (p) p.textContent = text;
+    } catch (e) {}
+  }
+  function tryForceRestore() {
+    ST.forceRestoreAttempts++;
+    try {
+      var r = gRenderer();
+      var gl = r && r.getContext && r.getContext();
+      var ext = gl && gl.getExtension && gl.getExtension('WEBGL_lose_context');
+      if (ext && ext.restoreContext) ext.restoreContext();
+    } catch (e) { err(e); }
+  }
+
+  /* ---------- degraded boot / clean step-up ---------- */
+  var weDisabledCast = false, weShedFilter = false;
+  function enforceDegraded() {
+    try {
+      var cast = root.__NRCast;
+      if (cast && cast.enabled) { cast.enabled = false; weDisabledCast = true; ST.degradedEnforcements++; }
+    } catch (e) { err(e); }
+    try {
+      if (!weShedFilter && root.__NRGrade && root.__NRGrade.setFilter) {
+        root.__NRGrade.setFilter(false); weShedFilter = true;
+      }
+      var r = gRenderer();
+      if (r && r.domElement && r.domElement.style && r.domElement.style.filter) {
+        r.domElement.style.filter = '';
+      }
+    } catch (e) { err(e); }
+  }
+  function stepUpFromDegraded() {
+    ST.degraded = false;
+    ST.cleanStepUps++;
+    try {
+      var cast = root.__NRCast;
+      if (weDisabledCast && cast && !cast.contextLost) cast.enabled = true;
+      weDisabledCast = false;
+    } catch (e) { err(e); }
+    try {
+      var ps = perfState();
+      if (weShedFilter && root.__NRGrade && root.__NRGrade.setFilter &&
+          (!ps || !fin(ps.step) || ps.step === 0)) {
+        root.__NRGrade.setFilter(true); /* PerfGov still owns shedding above step 0 */
+      }
+      weShedFilter = false;
+    } catch (e) { err(e); }
+    refreshCeilings();
+    ensurePending(false);
+    scheduleMicro();
+  }
+  function markClean() {
+    if (ST.cleanMarked) return;
+    ST.cleanMarked = true;
+    ssSet(SS_STATE, 'clean');
+    ssDel(SS_COUNT); ssDel(SS_AT);
+    ST.crashCount = 0;
+    if (ST.degraded) stepUpFromDegraded();
+  }
+
+  /* ---------- burst watcher ---------- */
+  var burstStreak = 0, burstRearmed = true, lastBurstShedAt = -1e9;
+  var graceUntil = 0, wasPlaying = false;
+  function burstTick() {
+    if (gLost()) { burstStreak = 0; return; } /* PerfGov guard, our side */
+    var playing = gPlaying();
+    if (playing && !wasPlaying) graceUntil = Math.max(graceUntil, nowMs() + GRACE_MS);
+    wasPlaying = playing;
+    if (!playing) { burstStreak = 0; return; }
+    var ps = perfState();
+    if (!ps || !fin(ps.frames) || ps.frames < 60) return;
+    var iv = fin(ps.intervalEmaMs) ? ps.intervalEmaMs : 0;
+    var rm = fin(ps.renderCpuMsEma) ? ps.renderCpuMsEma : 0;
+    if (iv > 0 && iv < 38 && rm < 11) burstRearmed = true;
+    if (nowMs() < graceUntil) { burstStreak = 0; return; }
+    var burst = iv > 48 || rm > 18;
+    burstStreak = burst ? burstStreak + 1 : 0;
+    if (burstStreak >= 2 && burstRearmed && fin(ps.step) && ps.step < 4 &&
+        nowMs() - lastBurstShedAt >= BURST_COOLDOWN_MS) {
+      try {
+        if (root.__NRPerfGov && root.__NRPerfGov.forceStep) {
+          root.__NRPerfGov.forceStep(ps.step + 1); /* existing ladder order/look */
+          ST.burstSheds++;
+          lastBurstShedAt = nowMs();
+          burstRearmed = false;
+          burstStreak = 0;
+          graceUntil = nowMs() + GRACE_MS;
+        }
+      } catch (e) { err(e); }
+    }
+  }
+
+  /* ---------- poll: ceilings, clean session, degraded enforcement ---------- */
+  function pollTick() {
+    try {
+      if (refreshCeilings()) { ensurePending(false); scheduleMicro(); }
+      if (ST.degraded) enforceDegraded();
+      if (gPlaying() && !gLost()) {
+        ST.cleanPlayMs += POLL_MS;
+        if (ST.cleanPlayMs >= CLEAN_PLAY_MS) markClean();
+      }
+      burstTick();
+    } catch (e) { err(e); }
+  }
+
+  /* ---------- context loss / restore ---------- */
+  var escalationTimers = [];
+  function clearEscalation() {
+    escalationTimers.forEach(function (t) { root.clearTimeout(t); });
+    escalationTimers = [];
+  }
+  function onLost() {
+    ST.losses++;
+    ST.cleanPlayMs = 0;
+    ST.cleanMarked = false;
+    saveNowCounted('loss');
+    ST.crashCount = (fin(ST.crashCount) ? ST.crashCount : 0) + 1;
+    ssSet(SS_COUNT, String(ST.crashCount));
+    ssSet(SS_STATE, 'crashed');
+    ssSet(SS_AT, String(Date.now()));
+    graceUntil = nowMs() + GRACE_MS;
+    clearEscalation();
+    escalationTimers.push(root.setTimeout(function () {
+      if (!gLost()) return;
+      overlaySay('Still waiting for graphics to recover. Your progress has ' +
+        'been saved. If this does not clear in a few seconds, tap Reload.');
+      tryForceRestore();
+    }, 10000));
+    escalationTimers.push(root.setTimeout(function () {
+      if (!gLost()) return;
+      overlaySay('Graphics has not recovered yet. Your progress has been ' +
+        'saved — tap Reload to restart the game safely.');
+      tryForceRestore();
+    }, 25000));
+  }
+  function onRestored() {
+    clearEscalation();
+    graceUntil = nowMs() + 5000;
+    burstStreak = 0;
+    refreshCeilings();
+    ensurePending(false);
+    pending.ratioReq = null; /* requests made while lost are stale; owner re-derives */
+    applyNow('force'); /* deferred sizing lands once, at the degraded cap */
+    forceMinimap();
+    root.setTimeout(forceMinimap, 350); /* after HUD layout settles */
+  }
+
+  /* ---------- state / self-test ---------- */
+  function state() {
+    var r = gRenderer();
+    return {
+      version: VERSION, enabled: ST.enabled, installed: ST.installed,
+      killKey: KILL_KEY,
+      resizeEvents: ST.resizeEvents,
+      reallocsAvoided: ST.reallocsAvoided,
+      reallocsApplied: ST.reallocsApplied,
+      ratioChanges: ST.ratioChanges,
+      oscillations: ST.oscillations,
+      losses: ST.losses,
+      degradedBoots: ST.degradedBoots,
+      funnelCalls: ST.funnelCalls,
+      debouncedApplies: ST.debouncedApplies,
+      deferredWhileLost: ST.deferredWhileLost,
+      ceilingRepairs: ST.ceilingRepairs,
+      burstSheds: ST.burstSheds,
+      tierSyncs: ST.tierSyncs,
+      savesOnLoss: ST.savesOnLoss,
+      savesBeforeReload: ST.savesBeforeReload,
+      saveFailures: ST.saveFailures,
+      forceRestoreAttempts: ST.forceRestoreAttempts,
+      minimapForces: ST.minimapForces,
+      cleanStepUps: ST.cleanStepUps,
+      degraded: ST.degraded, crashCount: ST.crashCount,
+      cleanPlayMs: ST.cleanPlayMs, cleanMarked: ST.cleanMarked,
+      perfCeiling: ST.perfCeiling, castActive: ST.castActive,
+      ceiling: ST.ceiling, desiredCap: ST.installed ? desiredCap() : null,
+      pixelRatio: r && r.getPixelRatio ? r.getPixelRatio() : null,
+      canvas: r && r.domElement ? [r.domElement.width, r.domElement.height] : null,
+      errors: ST.errors, lastError: ST.lastError
+    };
+  }
+  function selfTest() {
+    var checks = [];
+    function check(name, ok, detail) { checks.push({ name: name, ok: !!ok, detail: detail || '' }); }
+    check('ceiling-perf-ladder', ceilingOf(1.00, false, false, 1.35) === 1.00);
+    check('ceiling-cast-true-110', ceilingOf(1.35, true, false, 1.35) === 1.10);
+    check('ceiling-degraded-090', ceilingOf(1.10, true, true, 1.35) === 0.90);
+    check('ceiling-tier-max', ceilingOf(null, false, false, 1.05) === 1.05);
+    check('decide-noop', decideApply(1.10, 844, 390, 844, 390, 1.10) === 'noop');
+    check('decide-ratio-xor', decideApply(1.10, 844, 390, 844, 390, 1.00) === 'ratio');
+    check('decide-size-xor', decideApply(1.10, 844, 390, 390, 844, 1.10) === 'size');
+    check('decide-both-single', decideApply(1.10, 844, 390, 390, 844, 1.00) === 'both');
+    check('oscillation-flip-10s', isOscillation(1, 1000, -1, 5000) === true);
+    check('oscillation-slow-ok', isOscillation(1, 1000, -1, 20000) === false);
+    var d1 = crashBootDecision('booting', 0);
+    check('crash-unclean-boot-degraded', d1.degraded && d1.count === 1 && d1.counted);
+    var d2 = crashBootDecision('crashed', 1);
+    check('crash-counted-once', d2.degraded && d2.count === 1 && !d2.counted);
+    var d3 = crashBootDecision('clean', 0);
+    check('crash-clean-boot-normal', !d3.degraded && d3.count === 0);
+    var d4 = crashBootDecision(null, 0);
+    check('crash-first-boot-normal', !d4.degraded && d4.count === 0);
+    check('kill-key', KILL_KEY === 'dale.crashfixSizingEnabled.v1');
+    check('state-shape', typeof state().reallocsAvoided === 'number' &&
+      typeof state().degradedBoots === 'number');
+    var ok = checks.every(function (c) { return c.ok; });
+    return { ok: ok, version: VERSION, enabled: ST.enabled, checks: checks };
+  }
+
+  /* ---------- kill switch: '0' = inert, exact Wave 7 ---------- */
+  var killed = false;
+  try {
+    var ls = store('localStorage');
+    if (ls && ls.getItem(KILL_KEY) === '0') killed = true;
+  } catch (e) {}
+  if (killed) {
+    ST.enabled = false;
+    root.__NRCrashfixSizing = { version: VERSION, installed: false, state: state, selfTest: selfTest };
+    return;
+  }
+
+  /* ---------- install ---------- */
+  try {
+    var r0 = gRenderer();
+    if (!r0 || typeof r0.setPixelRatio !== 'function' || typeof r0.setSize !== 'function') {
+      ST.enabled = false;
+      root.__NRCrashfixSizing = { version: VERSION, installed: false, state: state, selfTest: selfTest };
+      return;
+    }
+
+    /* crash-loop decision before anything can load cast / grade */
+    var decision = crashBootDecision(ssGet(SS_STATE), parseInt(ssGet(SS_COUNT) || '0', 10));
+    ST.crashCount = decision.count;
+    ST.degraded = decision.degraded;
+    if (decision.degraded) ST.degradedBoots = 1;
+    ssSet(SS_COUNT, String(ST.crashCount));
+    ssSet(SS_STATE, 'booting'); /* until 120 s clean playing marks it clean */
+
+    /* funnel wraps (actuator level: every caller, incl. direct gfxApply) */
+    origSetPixelRatio = r0.setPixelRatio;
+    origSetSize = r0.setSize;
+    origSetDrawing = typeof r0.setDrawingBufferSize === 'function' ? r0.setDrawingBufferSize : null;
+    internalW = gViewW(); internalH = gViewH();
+    ST.lastRatio = typeof r0.getPixelRatio === 'function' ? r0.getPixelRatio() : null;
+    r0.setPixelRatio = function (ratio) {
+      if (applying) return origSetPixelRatio.call(r0, ratio);
+      intercept('ratio', ratio);
+    };
+    r0.setSize = function (w, h) {
+      if (applying) return origSetSize.call(r0, w, h);
+      intercept('size', w, h);
+    };
+    if (origSetDrawing) {
+      r0.setDrawingBufferSize = function (w, h, ratio) {
+        if (applying) return origSetDrawing.call(r0, w, h, ratio);
+        intercept('drawing', w, h, ratio);
+      };
+    }
+
+    /* nr15 steps respect the ceiling (nr86Cap L3532, closure binding) */
+    try {
+      if (typeof nr86Cap === 'function' && !nr86Cap.__crashfixSizing) {
+        var origNr86Cap = nr86Cap;
+        var wrappedNr86Cap = function (tier, cap, avg, slow, fast) {
+          if (gLost()) return cap;
+          refreshCeilings();
+          var next = origNr86Cap(tier, cap, avg, slow, fast);
+          if (fin(ST.ceiling)) next = Math.min(next, ST.ceiling);
+          return next;
+        };
+        wrappedNr86Cap.__crashfixSizing = true;
+        nr86Cap = wrappedNr86Cap;
+      }
+    } catch (e) { err(e); }
+
+    /* resize: original handler (L16262) already ran and fed the funnel;
+       convert its pending apply into the 150 ms trailing debounce. */
+    if (root.addEventListener) {
+      root.addEventListener('resize', function () {
+        ST.resizeEvents++;
+        ensurePending(false);
+        scheduleDebounce();
+      });
+      var driftCheck = function () { ensurePending(false); scheduleDebounce(); };
+      root.addEventListener('orientationchange', driftCheck);
+      if (root.document && root.document.addEventListener) {
+        root.document.addEventListener('fullscreenchange', driftCheck);
+        root.document.addEventListener('visibilitychange', function () {
+          if (!root.document.hidden) driftCheck();
+        });
+      }
+    }
+
+    /* save before overlay Reload (capture, before its onclick reloads)
+       + tier-toggle lastTier sync (bubble, after the button handler) */
+    if (root.document && root.document.addEventListener) {
+      root.document.addEventListener('click', function (e) {
+        try {
+          var t = e && e.target;
+          var btn = t && t.closest ? t.closest('#nrHotRecovery button') : null;
+          if (btn) {
+            if (ssGet(SS_STATE) !== 'crashed') {
+              ST.crashCount++;
+              ssSet(SS_COUNT, String(ST.crashCount));
+              ssSet(SS_STATE, 'crashed');
+              ssSet(SS_AT, String(Date.now()));
+            }
+            saveNowCounted('reload');
+          }
+        } catch (err2) { err(err2); }
+      }, true);
+      root.document.addEventListener('click', function (e) {
+        try {
+          var t = e && e.target;
+          if (t && t.closest && t.closest('#setGfxBtn')) {
+            graceUntil = nowMs() + GRACE_MS;
+            if (root.__GFX16 && typeof root.__GFX16.apply === 'function') {
+              root.__GFX16.apply(); /* syncs nrsf.lastTier; funnel no-ops sizing */
+              ST.tierSyncs++;
+            }
+          }
+        } catch (err2) { err(err2); }
+      }, false);
+    }
+
+    /* context loss / restore (registered last: main L3390/L3391, cast
+       L47055 and interior handlers have already run when ours fire) */
+    if (r0.domElement && r0.domElement.addEventListener) {
+      r0.domElement.addEventListener('webglcontextlost', onLost);
+      r0.domElement.addEventListener('webglcontextrestored', onRestored);
+    }
+
+    if (ST.degraded) enforceDegraded();
+    refreshCeilings();
+    graceUntil = nowMs() + 5000;
+    root.setInterval(pollTick, POLL_MS);
+    ensurePending(false);
+    scheduleMicro(); /* reconcile boot size/ratio once; no-op if already right */
+    ST.installed = true;
+  } catch (e) {
+    err(e);
+  }
+  root.__NRCrashfixSizing = {
+    version: VERSION, installed: ST.installed, state: state, selfTest: selfTest
+  };
+})();
+
+/* =====================================================================
+   NORTHERN REIGN TEST-BUILD — CRASHFIX LANE B: MEMORY BURSTS
+   (audit fixes 3 + 7, wave7-crash-audit/CRASH-AUDIT.md + lane-b)
+
+   HQ SPLICE: insert this whole block raw inside the main closure,
+   immediately BEFORE the exact whole line (unique, L72910 in
+   index.html md5 90453c4445968e975862b5a209183873):
+
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+
+   i.e. after Wave 7 street, last layer before gameReady. Every seam
+   it wraps is already defined there; no timer it cares about has
+   fired yet (main script is still executing synchronously).
+
+   Kill switch: localStorage 'dale.crashfixBurstsEnabled.v1' === '0'
+   -> fully inert (no wraps, no intervals; only state()/selfTest()
+   exposed). Default ON. HQ: register key in CONTRACTS + golden
+   allowlist in the same change.
+
+   WHY THE SEAMS LOOK LIKE THIS (inspected Wave 7, not assumed):
+   cast loadOne/fetchAsset/warmTemplate and MC65 mcParseGLB/mcScan/
+   mcTplKay/mcUndress live inside their own IIFEs (cast L46384,
+   MC65 L28474) — unreachable from any splice point in the main
+   closure, and MC65's 900 ms interval calls internal mcScan, not
+   window.__MC65.scan. So this layer works the shared primitives
+   those IIFEs must pass through, plus public surfaces:
+     cast   -> window.fetch (single-flight queue + LOD validation +
+               image pre-decode), CAST.warmed hold until texture
+               onload + 1 frame, URL/Image blob tracking.
+     cars   -> menu-idle pre-parse one template per idle slice via
+               __MC65.raceDress/raceRelease + __P62.raceDress (so
+               the first in-game 900 ms scan finds templates cached
+               instead of parsing 0.82–1.86 MB GLBs mid-drive),
+               THREE.Texture 512 cap on mobile, blob revoke on
+               image load, scene poll for Kay LRU-4 GPU eviction +
+               paint-material dispose on undress.
+     job    -> acceptCall (Line drop) / acceptJob wraps: pin,
+               label, route chevrons + objective spread a frame
+               apart; nr15PerfTick governor frozen 2 s (same seam
+               as car-entry hardening L40872).
+     rooms  -> generic venue rooms + safe house CPU-prebuilt one
+               per menu-idle slice; NR11.rooms LRU-3 dispose on
+               exit. Hero/Fareed rooms are IIFE-private: deferred,
+               evidence in NOTES.md.
+   No balance/content/look changes. Named identities untouched;
+   Sunny stays whatever the cast layer serves (placeholder fig on
+   any failure); Wave 6 degrade-on-404 preserved byte-for-byte
+   (non-OK responses pass through unwrapped).
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var KILL_KEY = 'dale.crashfixBurstsEnabled.v1';
+  var VERSION = 'crashfix-bursts-1';
+  var LOD_MAX_BYTES = 8 * 1024 * 1024;   /* served 35k LOD ~1.1–1.3 MB */
+  var SINGLE_MAX_BYTES = 12 * 1024 * 1024; /* kobe.glb ~5.9 MB */
+  var LOD_MAX_TRIS = 150000;             /* served 35k; full hero 1.3M+ */
+  var TEX_MAX = 512;
+  var KAY_LRU_MAX = 4;
+  var ROOM_LRU_MAX = 3;
+  var GOV_FREEZE_MS = 2000;
+  var CAST_JOB_TIMEOUT_MS = 45000;
+
+  var enabled = true;
+  try {
+    if (typeof localStorage !== 'undefined' &&
+        localStorage.getItem(KILL_KEY) === '0') enabled = false;
+  } catch (e) {}
+
+  var ST = {
+    enabled: enabled, errors: 0, lastError: null, wraps: {},
+    castActive: 0, castMaxConcurrent: 0, castQueueDepth: 0,
+    castQueueMax: 0, castQueuedTotal: 0, castJobsDone: 0,
+    validationsRejected: 0, validationReasons: {},
+    castPredecoded: 0, warmHeld: 0, warmReleased: 0,
+    carParsesChunked: 0, carParseMaxMs: 0, carPrewarmSkipped: 0,
+    kayCacheSize: 0, kayEvictions: 0,
+    blobTracked: 0, blobRevokes: 0, texCapped: 0, paintDisposed: 0,
+    jobAcceptSpreads: 0, governorSkipped: 0, governorFreezeUntil: 0,
+    interiorPrebuilt: 0, interiorEvicted: 0, idleTasksLeft: 0
+  };
+  function err(e) { ST.errors++; ST.lastError = String(e && e.message || e); }
+  function nowMs() {
+    return (typeof performance !== 'undefined' && performance.now)
+      ? performance.now() : Date.now();
+  }
+  function isMobile() {
+    try { if (typeof NRHot !== 'undefined' && NRHot) return !!NRHot.mobile; } catch (e) {}
+    try { if (window.__NRCast) return !!window.__NRCast.mobile; } catch (e) {}
+    try {
+      return /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent || '') ||
+        (navigator.maxTouchPoints > 1 &&
+         Math.min(screen.width || 999, screen.height || 999) < 900);
+    } catch (e) { return false; }
+  }
+  var MOBILE = isMobile();
+
+  /* ---------- pure helpers (selfTest / node-test surface) ---------- */
+  function glbJson(buf) {
+    var dv = new DataView(buf);
+    if (buf.byteLength < 20 || dv.getUint32(0, true) !== 0x46546C67) return null;
+    var jl = dv.getUint32(12, true);
+    if (20 + jl > buf.byteLength) return null;
+    var txt = new TextDecoder().decode(new Uint8Array(buf, 20, jl));
+    return { json: JSON.parse(txt), binOff: 20 + jl + 8 };
+  }
+  function triCount(json) {
+    var tris = 0;
+    (json.meshes || []).forEach(function (m) {
+      (m.primitives || []).forEach(function (pr) {
+        var ai = (pr.indices != null) ? pr.indices
+          : (pr.attributes && pr.attributes.POSITION);
+        var acc = (ai != null && json.accessors) ? json.accessors[ai] : null;
+        if (acc && acc.count) tris += Math.floor(acc.count / 3);
+      });
+    });
+    return tris;
+  }
+  /* Returns null if acceptable, else a rejection reason string. */
+  function validateGLB(buf, opts) {
+    opts = opts || {};
+    var maxBytes = opts.lod ? LOD_MAX_BYTES : SINGLE_MAX_BYTES;
+    if (!buf || !buf.byteLength) return 'empty';
+    if (buf.byteLength > maxBytes) return 'bytes:' + buf.byteLength;
+    var g = null;
+    try { g = glbJson(buf); } catch (e) { return 'json'; }
+    if (!g) return 'magic';
+    var tris = triCount(g.json);
+    if (tris > LOD_MAX_TRIS) return 'tris:' + tris;
+    return null;
+  }
+  function capDims(w, h, max) {
+    if (!w || !h || Math.max(w, h) <= max) return null;
+    var k = max / Math.max(w, h);
+    return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)) };
+  }
+  /* LRU: touch key, return keys to evict beyond max (oldest first,
+     skipping keys in `pinned`). Mutates order array. */
+  function lruTouch(order, key, max, pinned) {
+    var i = order.indexOf(key);
+    if (i >= 0) order.splice(i, 1);
+    order.push(key);
+    var evict = [];
+    while (order.length > max) {
+      var victim = null;
+      /* never evict the just-touched key (it is last) */
+      for (var j = 0; j < order.length - 1; j++) {
+        if (!pinned || !pinned[order[j]]) { victim = order[j]; break; }
+      }
+      if (!victim) break;
+      order.splice(order.indexOf(victim), 1);
+      evict.push(victim);
+    }
+    return evict;
+  }
+
+  function selfTest() {
+    var checks = [];
+    function ck(name, ok, detail) {
+      checks.push({ name: name, ok: !!ok, detail: detail || '' });
+    }
+    ck('kill-key', KILL_KEY === 'dale.crashfixBurstsEnabled.v1');
+    ck('capDims-over', JSON.stringify(capDims(1024, 512, 512)) === '{"w":512,"h":256}');
+    ck('capDims-under', capDims(256, 256, 512) === null);
+    var order = ['a', 'b', 'c', 'd'];
+    var ev = lruTouch(order, 'e', 4, {});
+    ck('lru-evicts-oldest', ev.join() === 'a' && order.join() === 'b,c,d,e');
+    var order2 = ['a', 'b', 'c', 'd'];
+    var ev2 = lruTouch(order2, 'e', 4, { a: 1, b: 1, c: 1, d: 1 });
+    ck('lru-pinned-kept', ev2.length === 0 && order2.length === 5);
+    /* minimal GLB: 1 mesh, indices count 105000*3 = 105k tris (ok),
+       and 400k tris (reject) */
+    function mkGlb(tris, pad) {
+      var json = JSON.stringify({ meshes: [{ primitives: [{ indices: 0 }] }],
+        accessors: [{ count: tris * 3 }] });
+      while (json.length % 4) json += ' ';
+      var buf = new ArrayBuffer(20 + json.length + 8 + (pad || 0));
+      var dv = new DataView(buf), u8 = new Uint8Array(buf);
+      dv.setUint32(0, 0x46546C67, true); dv.setUint32(12, json.length, true);
+      for (var i = 0; i < json.length; i++) u8[20 + i] = json.charCodeAt(i);
+      return buf;
+    }
+    ck('validate-35k-lod-ok', validateGLB(mkGlb(35000), { lod: true }) === null);
+    ck('validate-full-hero-rejected',
+       /^tris:/.test(validateGLB(mkGlb(1340000), { lod: true }) || ''));
+    ck('validate-bad-magic', validateGLB(new ArrayBuffer(32), { lod: true }) === 'magic');
+    ck('single-flight-counter-sane', ST.castMaxConcurrent <= 1,
+       'max=' + ST.castMaxConcurrent);
+    ck('kay-lru-bound', KAY_LRU_MAX === 4 && ST.kayCacheSize <= 64);
+    var pass = checks.filter(function (c) { return c.ok; }).length;
+    return { pass: pass, fail: checks.length - pass, checks: checks };
+  }
+
+  var api = {
+    version: VERSION,
+    state: function () {
+      var s = {};
+      Object.keys(ST).forEach(function (k) { s[k] = ST[k]; });
+      s.mobile = MOBILE;
+      s.validationReasons = Object.assign({}, ST.validationReasons);
+      s.wraps = Object.assign({}, ST.wraps);
+      s.governorFrozenMsLeft = Math.max(0,
+        Math.round(ST.governorFreezeUntil - nowMs()));
+      return s;
+    },
+    selfTest: selfTest,
+    _test: {
+      validateGLB: validateGLB, triCount: triCount, capDims: capDims,
+      lruTouch: lruTouch, KILL_KEY: KILL_KEY,
+      pollDressed: function () { return pollDressed(); },
+      runIdleSlice: function () { return runIdleSlice(); },
+      idleQueueLength: function () { return idleQueue.length; }
+    }
+  };
+  if (typeof window !== 'undefined') window.__NRCrashfixBursts = api;
+  if (!enabled) return; /* inert: state/selfTest only */
+
+  /* =================================================================
+     1. BLOB URL TRACKING + REVOKE-ON-IMAGE-LOAD
+     Every createObjectURL site in the build is single-image except
+     the save download (anchor href, already revoked L44159) — the
+     img-src hook below never touches that one. Cast already revokes
+     (L46475); double-revoke is guarded by the tracked map.
+     ================================================================= */
+  var origCreate = null, origRevoke = null;
+  var trackedBlobs = {}; /* url -> {castJob, loaded} */
+  try {
+    if (typeof URL !== 'undefined' && URL.createObjectURL) {
+      origCreate = URL.createObjectURL.bind(URL);
+      origRevoke = URL.revokeObjectURL.bind(URL);
+      URL.createObjectURL = function (blob) {
+        var url = origCreate(blob);
+        var job = (activeCastJob && activeCastJob.bufferDelivered &&
+                   !activeCastJob.done) ? activeCastJob : null;
+        trackedBlobs[url] = { castJob: job, loaded: false };
+        if (job) job.blobPending++;
+        ST.blobTracked++;
+        return url;
+      };
+      URL.revokeObjectURL = function (url) {
+        var rec = trackedBlobs[url];
+        if (rec) {
+          delete trackedBlobs[url];
+          /* cast revokes its own texture blobs on load (L46475) —
+             that still completes the warm wait */
+          if (rec.castJob && rec.castJob.blobPending > 0)
+            rec.castJob.blobPending--;
+        }
+        return origRevoke(url);
+      };
+      ST.wraps.blobUrl = true;
+    }
+  } catch (e) { err(e); }
+
+  function revokeTracked(url) {
+    var rec = trackedBlobs[url];
+    if (!rec) return false;
+    delete trackedBlobs[url];
+    try { origRevoke(url); } catch (e) {}
+    ST.blobRevokes++;
+    if (rec.castJob && rec.castJob.blobPending > 0) rec.castJob.blobPending--;
+    return true;
+  }
+  try {
+    var imgProto = (typeof HTMLImageElement !== 'undefined')
+      ? HTMLImageElement.prototype : null;
+    var srcDesc = imgProto &&
+      Object.getOwnPropertyDescriptor(imgProto, 'src');
+    if (srcDesc && srcDesc.set && srcDesc.configurable) {
+      Object.defineProperty(imgProto, 'src', {
+        configurable: true, enumerable: srcDesc.enumerable,
+        get: srcDesc.get,
+        set: function (v) {
+          if (typeof v === 'string' && trackedBlobs[v]) {
+            var url = v, img = this;
+            var done = function () {
+              img.removeEventListener('load', done);
+              img.removeEventListener('error', done);
+              revokeTracked(url);
+            };
+            img.addEventListener('load', done);
+            img.addEventListener('error', done);
+          }
+          return srcDesc.set.call(this, v);
+        }
+      });
+      ST.wraps.imgSrc = true;
+    }
+  } catch (e) { err(e); }
+
+  /* =================================================================
+     2. CAST SINGLE-FLIGHT QUEUE + LOD VALIDATION + WARM HOLD
+     fetchAsset (L46688) is the only cast network path. Desktop
+     parts for one name share one job; a different name queues
+     until the active job is loaded AND warmed AND its textures
+     have fired onload + 1 rendered frame. That closes the
+     chiko+sunny proximity stack (L47006) and the roadman overlap
+     without touching cast internals or identities.
+     ================================================================= */
+  var activeCastJob = null;
+  var castWaiters = []; /* {name, resolve} */
+  var CAST_URL = /(you|chiko|sunny|roadman|kobe)(-lod\.glb|\.part\d+|\.glb)(\?|#|$)/;
+
+  function castUrlInfo(url) {
+    if (typeof url !== 'string') return null;
+    if (url.indexOf('cast-preview') < 0) {
+      /* CAST.base may be overridden; still match bare asset names */
+      try {
+        var base = window.__NRCast && window.__NRCast.base;
+        if (!base || url.indexOf(base) !== 0) return null;
+      } catch (e) { return null; }
+    }
+    var m = CAST_URL.exec(url);
+    if (!m) return null;
+    return { name: m[1], lod: m[2] === '-lod.glb', part: m[2].indexOf('.part') === 0 };
+  }
+
+  function releaseCastJob(job, why) {
+    if (!job || job.done) return;
+    job.done = true;
+    if (job.watchTimer) { clearInterval(job.watchTimer); job.watchTimer = null; }
+    /* never leave warmed held false on a loaded template */
+    try {
+      var CAST = window.__NRCast;
+      if (CAST && CAST.loaded[job.name] && job.heldWarmed) {
+        CAST.warmed[job.name] = true; ST.warmReleased++;
+      }
+    } catch (e) {}
+    if (job.hiddenPrims) {
+      job.hiddenPrims.forEach(function (o) { try { o.visible = true; } catch (e) {} });
+      job.hiddenPrims = [];
+    }
+    if (activeCastJob === job) activeCastJob = null;
+    ST.castActive = activeCastJob ? 1 : 0;
+    ST.castJobsDone++;
+    job.releaseWhy = why;
+    /* pump next distinct waiter */
+    while (castWaiters.length) {
+      var w = castWaiters.shift();
+      ST.castQueueDepth = castWaiters.length;
+      w.resolve();
+      break; /* one at a time; it re-enters fetchWrap and claims */
+    }
+  }
+
+  function startWarmWatch(job) {
+    if (job.watchTimer) return;
+    var readySinceFrame = 0;
+    job.watchTimer = setInterval(function () {
+      try {
+        var CAST = window.__NRCast;
+        if (!CAST) { releaseCastJob(job, 'no-cast'); return; }
+        if (CAST.contextLost || CAST.errors[job.name]) {
+          releaseCastJob(job, CAST.contextLost ? 'context-lost' : 'cast-error');
+          return;
+        }
+        if (nowMs() - job.startedAt > CAST_JOB_TIMEOUT_MS) {
+          releaseCastJob(job, 'timeout'); return;
+        }
+        if (!CAST.loaded[job.name]) return;
+        /* template parsed; hold swap gate until textures landed.
+           syncLeader/syncPool never check CAST.warmed (only
+           syncPlayer L46849 does), so also hold any skinned prim
+           whose map image has not loaded yet — first visible draw
+           then cannot pay the texture upload. Restored on release. */
+        if (job.blobPending > 0) {
+          try {
+            if (typeof scene !== 'undefined' && scene && scene.traverse) {
+              job.hiddenPrims = job.hiddenPrims || [];
+              scene.traverse(function (o) {
+                if (!o.isSkinnedMesh || !o.visible || !o.material) return;
+                var map = o.material.map, img = map && map.image;
+                if (img && !(img.naturalWidth || img.width) &&
+                    job.hiddenPrims.indexOf(o) < 0) {
+                  o.visible = false; job.hiddenPrims.push(o);
+                }
+              });
+            }
+          } catch (e) {}
+          if (CAST.warmed[job.name]) {
+            CAST.warmed[job.name] = false;
+            if (!job.heldWarmed) { job.heldWarmed = true; ST.warmHeld++; }
+          }
+          readySinceFrame = 0;
+          return;
+        }
+        /* textures onload done (or none): one rendered frame more.
+           warmTick needs 4 frames in-scene; if it already finished
+           before textures, we held warmed=false above and restore
+           after this frame. If warmTick is still counting, its own
+           completion sets warmed=true with textures already ready. */
+        if (!readySinceFrame) {
+          readySinceFrame = 1;
+          var raf = (typeof requestAnimationFrame !== 'undefined')
+            ? requestAnimationFrame : function (cb) { setTimeout(cb, 16); };
+          raf(function () { readySinceFrame = 2; });
+          return;
+        }
+        if (readySinceFrame === 2 &&
+            (CAST.warmed[job.name] || job.heldWarmed)) {
+          releaseCastJob(job, 'warmed');
+        }
+      } catch (e) { err(e); releaseCastJob(job, 'watch-error'); }
+    }, 50);
+  }
+
+  /* Decode embedded images before handing the buffer to the cast
+     parser, so its own Image onloads land inside the 4-frame warm
+     instead of after it. Sequential (single-flight), timeout-safe,
+     failures ignored — cast path then behaves exactly as shipped. */
+  function predecodeImages(buf) {
+    return new Promise(function (resolve) {
+      var done = false;
+      function fin() { if (!done) { done = true; resolve(); } }
+      try {
+        var g = glbJson(buf);
+        if (!g || !g.json.images || !g.json.images.length) return fin();
+        var imgs = g.json.images, left = imgs.length;
+        setTimeout(fin, 8000);
+        imgs.forEach(function (im) {
+          try {
+            var bv = g.json.bufferViews[im.bufferView];
+            var bytes = new Uint8Array(buf,
+              g.binOff + (bv.byteOffset || 0), bv.byteLength);
+            var url = origCreate(new Blob([bytes],
+              { type: im.mimeType || 'image/png' }));
+            var img = new Image();
+            img.onload = img.onerror = function () {
+              try { origRevoke(url); } catch (e) {}
+              if (--left <= 0) { ST.castPredecoded++; fin(); }
+            };
+            img.src = url;
+          } catch (e) { if (--left <= 0) fin(); }
+        });
+      } catch (e) { fin(); }
+    });
+  }
+
+  try {
+    if (typeof window !== 'undefined' && window.fetch) {
+      var origFetch = window.fetch.bind(window);
+      var fetchWrap = function (input, init) {
+        var url = (typeof input === 'string') ? input
+          : (input && input.url) || '';
+        var info = castUrlInfo(url);
+        if (!info) return origFetch(input, init);
+        if (activeCastJob && activeCastJob.name !== info.name &&
+            !activeCastJob.done) {
+          ST.castQueuedTotal++;
+          return new Promise(function (resolve) {
+            castWaiters.push({ name: info.name, resolve: resolve });
+            ST.castQueueDepth = castWaiters.length;
+            if (ST.castQueueDepth > ST.castQueueMax)
+              ST.castQueueMax = ST.castQueueDepth;
+          }).then(function () { return fetchWrap(input, init); });
+        }
+        if (!activeCastJob || activeCastJob.done) {
+          activeCastJob = {
+            name: info.name, startedAt: nowMs(), blobPending: 0,
+            bufferDelivered: false, heldWarmed: false, done: false,
+            watchTimer: null
+          };
+          ST.castActive = 1;
+          if (ST.castActive > ST.castMaxConcurrent)
+            ST.castMaxConcurrent = ST.castActive;
+        }
+        var job = activeCastJob;
+        return origFetch(input, init).then(function (resp) {
+          if (!resp || !resp.ok) {
+            /* Wave 6 degrade-on-404: untouched response, gate freed
+               (no parse burst follows a failed fetch). */
+            setTimeout(function () { releaseCastJob(job, 'http-' +
+              (resp && resp.status)); }, 0);
+            return resp;
+          }
+          return {
+            ok: resp.ok, status: resp.status, headers: resp.headers,
+            arrayBuffer: function () {
+              return resp.arrayBuffer().then(function (buf) {
+                var validate = MOBILE && (info.lod || !info.part);
+                if (validate) {
+                  var reason = validateGLB(buf, { lod: info.lod });
+                  if (reason) {
+                    ST.validationsRejected++;
+                    var rk = reason.split(':')[0];
+                    ST.validationReasons[rk] =
+                      (ST.validationReasons[rk] || 0) + 1;
+                    releaseCastJob(job, 'rejected:' + reason);
+                    /* same shape as a failed fetch: cast catch sets
+                       variant='lod-missing', procedural fig stays */
+                    throw new Error('crashfix LOD rejected ' + reason);
+                  }
+                }
+                var deliver = function () {
+                  job.bufferDelivered = true;
+                  startWarmWatch(job);
+                  return buf;
+                };
+                if (!info.part && origCreate) {
+                  return predecodeImages(buf).then(deliver);
+                }
+                return deliver();
+              });
+            },
+            text: resp.text ? resp.text.bind(resp) : undefined
+          };
+        }, function (e) {
+          releaseCastJob(job, 'fetch-error');
+          throw e;
+        });
+      };
+      window.fetch = fetchWrap;
+      ST.wraps.fetch = (window.fetch === fetchWrap);
+    }
+  } catch (e) { err(e); }
+
+  /* =================================================================
+     3. MOBILE 512 TEXTURE CAP (car textures)
+     MC65 mcMat (L28536) and P62 (L27567) build THREE.Texture from
+     full-size images; cast already caps at 512. CanvasTexture is
+     a separate constructor — ground/facade/label canvases are NOT
+     touched. Images still loading at construction (NR48 L38092)
+     are swapped to a capped canvas on load.
+     ================================================================= */
+  try {
+    if (MOBILE && typeof THREE !== 'undefined' && THREE.Texture &&
+        !THREE.Texture.__crashfixCapped) {
+      var OrigTexture = THREE.Texture;
+      var downscale = function (img) {
+        var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        var d = capDims(w, h, TEX_MAX);
+        if (!d) return null;
+        var cv = document.createElement('canvas');
+        cv.width = d.w; cv.height = d.h;
+        cv.getContext('2d').drawImage(img, 0, 0, d.w, d.h);
+        return cv;
+      };
+      var CappedTexture = function (image) {
+        var args = Array.prototype.slice.call(arguments);
+        var capped = null;
+        try { if (image) capped = downscale(image); } catch (e) {}
+        if (capped) { args[0] = capped; ST.texCapped++; }
+        var tex = new (Function.prototype.bind.apply(OrigTexture,
+          [null].concat(args)))();
+        if (!capped && image && typeof image.addEventListener === 'function' &&
+            !(image.naturalWidth || image.width)) {
+          image.addEventListener('load', function () {
+            try {
+              var c2 = downscale(image);
+              if (c2 && tex.image === image) {
+                tex.image = c2; tex.needsUpdate = true; ST.texCapped++;
+              }
+            } catch (e) {}
+          });
+        }
+        return tex;
+      };
+      CappedTexture.prototype = OrigTexture.prototype;
+      CappedTexture.__crashfixCapped = true;
+      THREE.Texture = CappedTexture;
+      ST.wraps.texture = true;
+    }
+  } catch (e) { err(e); }
+
+  /* =================================================================
+     4. MENU-IDLE PRE-PARSE (cars) + PRE-BUILD (generic interiors)
+     One task per idle slice, never while playing unpaused. If the
+     owner starts instantly, remaining tasks simply stay queued and
+     first use parses on demand exactly as shipped — never worse.
+     Kay templates are NOT pre-parsed: colour is unknown ahead and
+     pre-warming a guessed colour would add a resident template.
+     ================================================================= */
+  var idleQueue = [];
+  var idleScheduled = false;
+  function dummyMesh() {
+    var m = new THREE.Group();
+    var geo = new THREE.BoxGeometry(1, 1, 1);
+    var mat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+    m.add(new THREE.Mesh(geo, mat));
+    m.add(new THREE.Mesh(geo, mat)); /* children[1] = body slot */
+    m.userData = {};
+    return m;
+  }
+  function carTask(label, key) {
+    return { label: label, run: function () {
+      if (!window.__MC65 || !window.__MC65.raceDress) return 'skip';
+      if (window.__MC65.on && !window.__MC65.on()) {
+        ST.carPrewarmSkipped++; return 'skip-off';
+      }
+      var m = dummyMesh();
+      var kind = window.__MC65.raceDress(m, key);
+      if (kind) window.__MC65.raceRelease(m);
+      return kind || 'skip';
+    } };
+  }
+  idleQueue.push(carTask('golf', 'golfr'));
+  idleQueue.push(carTask('nc1-saloon', 'coupe'));
+  idleQueue.push(carTask('nc2-hot', 'hot'));
+  idleQueue.push(carTask('c63', 'c63'));
+  idleQueue.push(carTask('panamera', 'panamera'));
+  idleQueue.push(carTask('m5', 'saloon'));
+  idleQueue.push({ label: 'p62-fleet', run: function () {
+    if (!window.__P62 || !window.__P62.raceDress) return 'skip';
+    var m = dummyMesh();
+    var rec = window.__P62.raceDress(m);
+    if (rec && window.__P62.raceUndress) window.__P62.raceUndress(rec);
+    return 'p62';
+  } });
+  ['shop', 'pub', 'market', 'barber', 'food'].forEach(function (kind) {
+    idleQueue.push({ label: 'room-' + kind, run: function () {
+      if (typeof nr11BuildRoom !== 'function') return 'skip';
+      if (typeof NR11 !== 'undefined' && NR11.rooms &&
+          NR11.rooms.has(kind)) return 'already';
+      nr11BuildRoom(kind);
+      ST.interiorPrebuilt++;
+      return kind;
+    } });
+  });
+  /* safe house deliberately NOT prebuilt: nr98Build reads avatar
+     colours from NR65.character() at build time (L3656); building
+     at menu could bake stale colours. Generic rooms carry no
+     avatar, so they are safe to prebuild. */
+  ST.idleTasksLeft = idleQueue.length;
+
+  function playingNow() {
+    try {
+      return !!(typeof S !== 'undefined' && S && S.playing && !S.paused);
+    } catch (e) { return false; }
+  }
+  function runIdleSlice() {
+    if (!idleQueue.length) { ST.idleTasksLeft = 0; return 'empty'; }
+    if (playingNow() ||
+        (typeof document !== 'undefined' && document.hidden)) {
+      return 'deferred-playing';
+    }
+    var task = idleQueue.shift();
+    var t0 = nowMs(), result = 'skip';
+    try { result = task.run(); } catch (e) { err(e); result = 'error'; }
+    var ms = nowMs() - t0;
+    if (task.label.indexOf('room-') !== 0 && result !== 'skip' &&
+        result !== 'skip-off' && result !== 'error') {
+      ST.carParsesChunked++;
+      if (ms > ST.carParseMaxMs) ST.carParseMaxMs = Math.round(ms);
+    }
+    ST.idleTasksLeft = idleQueue.length;
+    return task.label + ':' + result;
+  }
+  function scheduleIdle() {
+    if (idleScheduled || !idleQueue.length) return;
+    idleScheduled = true;
+    var cb = function () {
+      idleScheduled = false;
+      var r = runIdleSlice();
+      if (!idleQueue.length) return;
+      if (r === 'deferred-playing') setTimeout(scheduleIdle, 2000);
+      else scheduleIdle();
+    };
+    if (typeof requestIdleCallback !== 'undefined') {
+      requestIdleCallback(cb, { timeout: 3000 });
+    } else setTimeout(cb, 600);
+  }
+  setTimeout(scheduleIdle, 1200);
+
+  /* =================================================================
+     5. KAY LRU-4 (GPU eviction) + PAINT-MATERIAL DISPOSE
+     MC.kayCache / mcUndress are IIFE-private; dressed tags on scene
+     cars (userData.__mc65) are the observable surface. Poll 700 ms
+     (scan is 900 ms). Eviction disposes geometry/material/texture
+     GPU residency for colours beyond 4 that no live car wears;
+     CPU attribute arrays stay in the internal template cache, so
+     a re-dress re-uploads instead of breaking. Paint clones
+     (name-matched, or all M5 instance mats) dispose when their
+     tag leaves the scene — the ordinary-undress leak (L28748).
+     ================================================================= */
+  var PAINT_NAMES = { CarPaint: 1, 'Material.006': 1, Blue: 1, LightBlue: 1 };
+  var kayOrder = [];            /* kind:paint, LRU order */
+  var kayResources = {};        /* key -> {geos:[],mats:[],texs:[]} */
+  var seenTags = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;
+  var paintByTag = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+  var livePaint = [];           /* {tag, mats:[...]} awaiting undress */
+
+  function collectResources(grp, paintOnly, kind) {
+    var geos = [], mats = [], texs = [];
+    if (!grp || !grp.traverse) return { geos: geos, mats: mats, texs: texs };
+    grp.traverse(function (o) {
+      if (!o.isMesh || !o.material) return;
+      var mat = o.material;
+      if (paintOnly && kind !== 'm5' && !PAINT_NAMES[mat.name]) return;
+      if (!paintOnly && o.geometry && geos.indexOf(o.geometry) < 0)
+        geos.push(o.geometry);
+      if (mats.indexOf(mat) < 0) mats.push(mat);
+      if (!paintOnly && mat.map && texs.indexOf(mat.map) < 0)
+        texs.push(mat.map);
+    });
+    return { geos: geos, mats: mats, texs: texs };
+  }
+  function disposeList(list) {
+    var n = 0;
+    (list || []).forEach(function (x) {
+      try { if (x && x.dispose) { x.dispose(); n++; } } catch (e) {}
+    });
+    return n;
+  }
+  function pollDressed() {
+    var liveTags = [], liveKay = {};
+    try {
+      if (typeof scene === 'undefined' || !scene || !scene.children)
+        return 'no-scene';
+      scene.children.forEach(function (m) {
+        var tag = m && m.userData && m.userData.__mc65;
+        if (!tag) return;
+        liveTags.push(tag);
+        if (tag.kind === 'kayh' || tag.kind === 'kayw') {
+          var key = tag.kind + ':' + tag.paint;
+          liveKay[key] = 1;
+          if (!kayResources[key])
+            kayResources[key] = collectResources(tag.grp, false, tag.kind);
+          var evict = lruTouch(kayOrder, key, KAY_LRU_MAX, liveKay);
+          evict.forEach(function (k) {
+            var r = kayResources[k];
+            if (r) {
+              disposeList(r.texs); disposeList(r.mats); disposeList(r.geos);
+              delete kayResources[k];
+            }
+            ST.kayEvictions++;
+          });
+        }
+        if (seenTags && !seenTags.has(tag)) {
+          seenTags.add(tag);
+          var res = collectResources(tag.grp, true, tag.kind);
+          if (res.mats.length) livePaint.push({ tag: tag, mats: res.mats });
+        }
+      });
+      ST.kayCacheSize = kayOrder.length;
+      /* paint dispose: tag no longer live */
+      for (var i = livePaint.length - 1; i >= 0; i--) {
+        if (liveTags.indexOf(livePaint[i].tag) < 0) {
+          ST.paintDisposed += disposeList(livePaint[i].mats);
+          livePaint.splice(i, 1);
+        }
+      }
+    } catch (e) { err(e); }
+    return 'ok';
+  }
+  setInterval(pollDressed, 700);
+  ST.wraps.dressedPoll = true;
+
+  /* =================================================================
+     6. JOB-ACCEPT BURST SPREADING + GOVERNOR FREEZE 2 s
+     acceptCall = Line drop (L9636, the video session-1 shape);
+     acceptJob = side jobs (L9687). Internals (job state, rival
+     spawn, sfx, toast) stay synchronous — only the visual stack
+     spreads: frame 0 accept, +1 pin, +2 pin label, +3 route
+     chevrons + objective line. updateMarkers wrap enforces the
+     label/route hold (it re-shows both every frame otherwise).
+     ================================================================= */
+  var deferStage = 99; /* 99 = no spread in flight */
+  try {
+    if (typeof nr15PerfTick === 'function') {
+      var origPerfTick = nr15PerfTick;
+      var perfWrap = function (ms, active) {
+        if (active && nowMs() < ST.governorFreezeUntil) {
+          ST.governorSkipped++;
+          try {
+            if (typeof nr15PerfReset === 'function') nr15PerfReset();
+          } catch (e) {}
+          return;
+        }
+        return origPerfTick(ms, active);
+      };
+      nr15PerfTick = perfWrap;
+      ST.wraps.governor = (nr15PerfTick === perfWrap);
+    }
+  } catch (e) { err(e); }
+
+  try {
+    if (typeof updateMarkers === 'function') {
+      var origUpdateMarkers = updateMarkers;
+      var markersWrap = function (fx, fz) {
+        var r = origUpdateMarkers(fx, fz);
+        try {
+          if (deferStage < 3) {
+            if (deferStage < 2 &&
+                typeof pinLabel !== 'undefined' && pinLabel)
+              pinLabel.visible = false;
+            if (typeof guideChevs !== 'undefined' && guideChevs)
+              guideChevs.forEach(function (c) { c.visible = false; });
+          }
+        } catch (e) {}
+        return r;
+      };
+      updateMarkers = markersWrap;
+      ST.wraps.updateMarkers = (updateMarkers === markersWrap);
+    }
+  } catch (e) { err(e); }
+
+  function spreadAccept(objHtml) {
+    ST.jobAcceptSpreads++;
+    ST.governorFreezeUntil = nowMs() + GOV_FREEZE_MS;
+    deferStage = 0;
+    var objEl = null;
+    try { objEl = document.getElementById('objLine'); } catch (e) {}
+    try {
+      if (typeof pinGroup !== 'undefined' && pinGroup)
+        pinGroup.visible = false;
+    } catch (e) {}
+    var raf = (typeof requestAnimationFrame !== 'undefined')
+      ? requestAnimationFrame : function (cb) { setTimeout(cb, 16); };
+    raf(function () {           /* +1 frame: pin cone/ring */
+      deferStage = 1;
+      try {
+        if (typeof pinGroup !== 'undefined' && pinGroup &&
+            ((typeof job !== 'undefined' && job) ||
+             (typeof sideJob !== 'undefined' && sideJob)))
+          pinGroup.visible = true;
+      } catch (e) {}
+      raf(function () {         /* +2 frames: pin label */
+        deferStage = 2;
+        raf(function () {       /* +3 frames: route + objective */
+          deferStage = 3;
+          try {
+            if (typeof updateObjective === 'function') updateObjective();
+          } catch (e) {}
+          deferStage = 99;
+        });
+      });
+    });
+    /* objective line holds its pre-accept text until +3 (the orig
+       already rewrote it; restore snapshot for the spread window) */
+    try { if (objEl && objHtml != null) objEl.innerHTML = objHtml; }
+    catch (e) {}
+  }
+  try {
+    if (typeof acceptCall === 'function') {
+      var origAcceptCall = acceptCall;
+      var acceptCallWrap = function () {
+        var before = (typeof job !== 'undefined') ? job : null;
+        var objHtml = null;
+        try { var oe = document.getElementById('objLine');
+              if (oe) objHtml = oe.innerHTML; } catch (e) {}
+        var r = origAcceptCall.apply(this, arguments);
+        try {
+          var after = (typeof job !== 'undefined') ? job : null;
+          if (after && after !== before) spreadAccept(objHtml);
+        } catch (e) { err(e); }
+        return r;
+      };
+      acceptCall = acceptCallWrap;
+      ST.wraps.acceptCall = (acceptCall === acceptCallWrap);
+    }
+  } catch (e) { err(e); }
+  try {
+    if (typeof acceptJob === 'function') {
+      var origAcceptJob = acceptJob;
+      var acceptJobWrap = function () {
+        var before = (typeof sideJob !== 'undefined') ? sideJob : null;
+        var objHtml = null;
+        try { var oe = document.getElementById('objLine');
+              if (oe) objHtml = oe.innerHTML; } catch (e) {}
+        var r = origAcceptJob.apply(this, arguments);
+        try {
+          var after = (typeof sideJob !== 'undefined') ? sideJob : null;
+          if (after && after !== before) spreadAccept(objHtml);
+        } catch (e) { err(e); }
+        return r;
+      };
+      acceptJob = acceptJobWrap;
+      ST.wraps.acceptJob = (acceptJob === acceptJobWrap);
+    }
+  } catch (e) { err(e); }
+
+  /* =================================================================
+     7. GENERIC-ROOM LRU-3 DISPOSE ON EXIT
+     NR11.rooms (L38399) is closure-visible. Evict oldest kinds
+     beyond 3 after exit; dispose unit-box geometry/materials/maps
+     (GPU residency; rebuild on next entry is the shipped path).
+     Hero/Fareed rooms: IIFE-private, deferred — see NOTES.md.
+     ================================================================= */
+  function evictRooms() {
+    try {
+      if (typeof NR11 === 'undefined' || !NR11.rooms) return;
+      while (NR11.rooms.size > ROOM_LRU_MAX) {
+        var oldest = NR11.rooms.keys().next().value;
+        if (NR11.venue && NR11.venue.kind === oldest) break;
+        var rec = NR11.rooms.get(oldest);
+        NR11.rooms.delete(oldest);
+        if (rec && rec.room && rec.room.traverse) {
+          var geos = [], mats = [], texs = [];
+          rec.room.traverse(function (o) {
+            if (!o.isMesh) return;
+            var g = o.geometry;
+            var unit = g && g.parameters && g.parameters.width === 1 &&
+              g.parameters.height === 1 && g.parameters.depth === 1;
+            if (!unit && !o.isInstancedMesh) return;
+            if (g && geos.indexOf(g) < 0) geos.push(g);
+            var mat = o.material;
+            if (mat && mats.indexOf(mat) < 0) mats.push(mat);
+            if (mat && mat.map && texs.indexOf(mat.map) < 0)
+              texs.push(mat.map);
+          });
+          disposeList(texs); disposeList(mats); disposeList(geos);
+        }
+        ST.interiorEvicted++;
+      }
+    } catch (e) { err(e); }
+  }
+  try {
+    if (typeof nr11ExitVenue === 'function') {
+      var origExitVenue = nr11ExitVenue;
+      var exitWrap = function () {
+        var r = origExitVenue.apply(this, arguments);
+        evictRooms();
+        return r;
+      };
+      nr11ExitVenue = exitWrap;
+      ST.wraps.nr11ExitVenue = (nr11ExitVenue === exitWrap);
+    }
+    if (typeof nr11Enter === 'function') {
+      var origEnter = nr11Enter;
+      var enterWrap = function () {
+        var r = origEnter.apply(this, arguments);
+        try { /* LRU touch: move entered kind to newest */
+          if (r && typeof NR11 !== 'undefined' && NR11.venue &&
+              NR11.rooms && NR11.rooms.has(NR11.venue.kind)) {
+            var k = NR11.venue.kind, rec = NR11.rooms.get(k);
+            NR11.rooms.delete(k); NR11.rooms.set(k, rec);
+          }
+        } catch (e) {}
+        return r;
+      };
+      nr11Enter = enterWrap;
+      ST.wraps.nr11Enter = (nr11Enter === enterWrap);
+    }
+  } catch (e) { err(e); }
+})();
+
+/* Crash-fix Lane D: HUD overlaps + label/marker guards (__NRCrashfixHud).
+   Audit C7/fix5 (wave7-crash-audit/CRASH-AUDIT.md): ALERT HISTORY panel
+   (#h24HistPanel, shipped left:8/top:206/width:min(300px,72vw),
+   ui-shell max-height min(320px,100%-190px)) covers the joystick zone at
+   844x390 local; speedometer (ui-3 pin right:16/bottom:152 !important)
+   runs under the right-edge phone tab (#nokiaMini x824 w20 + 44px hit
+   zone from x800). Wave 7 label cap/close-fade verified present in
+   shipped updateMarkers + __NRLabels wrap (capAt evidence in NOTES.md);
+   this layer adds a no-op-today ceiling guard so the 0.96 opacity floor
+   can never again override the close fade, and throttles the outermost
+   updateMarkers call to cut its per-frame slice/map/sort allocations
+   without duplicating the base + mission + labels-gate layers.
+   Fix, presentation only, solver-style like the Wave 5 hotfix Tasks
+   layer: the alert panel keeps its shipped spot when that spot is clear
+   of primary controls and is nudged to the nearest clear spot (height
+   cap shrunk, content scrolls) when it is not — both rotations (solving
+   is in local/game space), short or expanded. The speed cluster's
+   default moves to right:56 (clear of the phone hit zone); a user-saved
+   speed/phone layout spot is respected exactly when clear and nudged,
+   never rewritten, when it sits on the phone tab. Tasks top-centre,
+   Edit HUD 12 units and saved S.ui.pos are untouched (no new layout
+   unit; alert panel is not editable, as shipped). Parley untouched:
+   #interactBar is only read (rect), never written, no CSS for it here.
+   Splice: raw JS inside the main closure immediately before the final
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+   line (index L72910 at md5 90453c44, after Wave 7 street), so the
+   closure bindings updateMarkers/placeLabels/pinLabel/pinGroup are in
+   scope for the marker/label seam. Also DOM-safe outside the closure:
+   HUD solving still works, marker wrap reports wrapped:false.
+   Kill switch: dale.crashfixHudEnabled.v1, default ON, '0' inert
+   (nothing installed, no wrap). off() removes stylesheet, body class,
+   listeners, observers, timer and our inline positions, restores the
+   wrapped updateMarkers and re-applies the shipped layout.
+   HQ: register the kill key in CONTRACTS + golden allowlist/registry
+   (70 -> 74 with the other three crashfix keys; see golden-plan.md).
+   One figure-variable name: none used. */
+(function () {
+'use strict';
+var root = typeof window !== 'undefined' ? window :
+  (typeof globalThis !== 'undefined' ? globalThis : this);
+if (root.__NRCrashfixHud) return;
+var KILL = 'dale.crashfixHudEnabled.v1';
+var GAP = 8;            /* min clear px between a panel and a control */
+var HARD = ['stick', 'dStick42', 'steerBtns', 'fightBtns', 'pedals',
+  'interactBar', 'sideBtns', 'nokiaMini'];
+var SOFT = ['tasksPanel', 'h24TL', 'hpDock', 'sideFeed', 'nrGtaWeapon',
+  'speedCluster', 'statusDrawer'];
+var MARKER_MIN_MS = 50; /* updateMarkers throttle: ~20 Hz ceiling */
+var MARKER_JUMP = 40;   /* focus jump (world units) forces a run */
+var E = { enabled: true, installed: false, errors: 0, error: null,
+  timer: null, styleEl: null, observers: [], listeners: [], sig: '',
+  alertApplied: null, speedApplied: null,
+  alertSolves: 0, alertNudges: 0, alertOverlapArea: 0, alertHardHits: 0,
+  alertClear: true, alertRect: null, alertPlacement: null,
+  speedSolves: 0, speedNudges: 0, speedOverlapArea: 0,
+  speedClear: true, speedRect: null, phoneRect: null, speedSaved: false,
+  markerWrapped: false, markerCalls: 0, markerRun: 0, markerSkipped: 0,
+  markerAllocAvoided: 0, labelCeilingApplied: 0, labelCapApplied: 0,
+  lastMarkerMs: -1e9, lastFx: null, lastFz: null, lastPinVisible: null,
+  origUpdateMarkers: null, wrappedUpdateMarkers: null };
+function err(e) { E.errors++; E.error = String(e && e.message || e); }
+function store() {
+  try { if (typeof localStorage !== 'undefined') return localStorage; } catch (e) {}
+  return root.localStorage || null;
+}
+function isOn() {
+  if (!E.enabled) return false;
+  try { var s = store(); if (s && s.getItem(KILL) === '0') return false; } catch (e) {}
+  return true;
+}
+function doc() { return typeof document !== 'undefined' ? document : (root.document || null); }
+function $(id) { var d = doc(); try { return d ? d.getElementById(id) : null; } catch (e) { return null; } }
+function num(v, d) { var n = parseFloat(v); return isFinite(n) ? n : (d || 0); }
+function clamp(v, lo, hi) { return hi < lo ? lo : Math.max(lo, Math.min(hi, v)); }
+function nowMs() {
+  try { if (typeof performance !== 'undefined' && performance.now) return performance.now(); } catch (e) {}
+  return Date.now();
+}
+
+/* ---- pure geometry (local/game space; exported for the self-test) ---- */
+function overlapArea(a, b) {
+  var ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  var oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return (ox > 0 && oy > 0) ? ox * oy : 0;
+}
+function hits(a, b, gap) {
+  return a.x < b.x + b.w + gap && a.x + a.w + gap > b.x &&
+    a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
+}
+function localSafe(vars) {
+  vars = vars || {};
+  return { top: num(vars.sat), right: num(vars.sar),
+    bottom: num(vars.sab), left: num(vars.sal) };
+}
+function localRoot(rootRect, rot) {
+  return rot ? { x: 0, y: 0, w: rootRect.h, h: rootRect.w }
+             : { x: 0, y: 0, w: rootRect.w, h: rootRect.h };
+}
+/* Presented rect -> local rect. Rotated root is 90deg CW: local +x is
+   presented +y, local +y is presented -x. NOTE: local y uses the
+   presented WIDTH (the element's local height), matching the shipped
+   layout editor's layToLocal; the Tasks module's toLocalRect uses the
+   presented height, which misplaces non-square obstacles (fight grid,
+   pedals) in rotated mode — deliberate deviation, see NOTES.md. */
+function toLocalRect(r, rootRect, rot) {
+  if (!rot) return { x: r.x - rootRect.x, y: r.y - rootRect.y, w: r.w, h: r.h, id: r.id };
+  return { x: r.y - rootRect.y, y: rootRect.w - (r.x - rootRect.x) - r.w,
+    w: r.h, h: r.w, id: r.id };
+}
+function boundsOf(rootRect, size, safe) {
+  return {
+    x0: rootRect.x + safe.left + 6, y0: rootRect.y + safe.top + 6,
+    x1: rootRect.x + rootRect.w - safe.right - 6 - size.w,
+    y1: rootRect.y + rootRect.h - safe.bottom - 6 - size.h
+  };
+}
+/* Nearest placement to `preferred` inside the safe bounds that never
+   overlaps a hard obstacle (GAP-inflated), minimising soft-HUD overlap
+   first, then distance. Preferred wins exactly when already clear —
+   that is what keeps the shipped alert spot / a clear saved speed spot
+   pixel-exact. Same solver shape as __NRWave5Hotfix.solvePlacement. */
+function solvePlacement(inp) {
+  var rootRect = inp.root, size = inp.size, safe = inp.safe || localSafe({});
+  var hard = inp.hard || [], soft = inp.soft || [], gap = inp.gap == null ? GAP : inp.gap;
+  var bd = boundsOf(rootRect, size, safe);
+  var pref = { x: clamp(inp.preferred.x, bd.x0, bd.x1), y: clamp(inp.preferred.y, bd.y0, bd.y1) };
+  function score(x, y) {
+    var r = { x: x, y: y, w: size.w, h: size.h }, i;
+    for (i = 0; i < hard.length; i++) if (hits(r, hard[i], gap)) return null;
+    var softArea = 0;
+    for (i = 0; i < soft.length; i++) softArea += overlapArea(r, soft[i]);
+    var dx = x - pref.x, dy = y - pref.y;
+    return softArea + 2 * Math.sqrt(dx * dx + dy * dy);
+  }
+  function finish(p, pr, clear) {
+    return { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10,
+      w: size.w, h: size.h, clear: clear,
+      nudged: Math.abs(p.x - pr.x) > 0.6 || Math.abs(p.y - pr.y) > 0.6 };
+  }
+  if (score(pref.x, pref.y) != null) return finish(pref, pref, true);
+  var best = null, bestScore = Infinity;
+  function consider(x, y) {
+    x = clamp(x, bd.x0, bd.x1); y = clamp(y, bd.y0, bd.y1);
+    var s = score(x, y);
+    if (s != null && s < bestScore) { bestScore = s; best = { x: x, y: y }; }
+  }
+  var xs = {}, ys = {}, i, o;
+  function addX(v) { xs[Math.round(clamp(v, bd.x0, bd.x1))] = 1; }
+  function addY(v) { ys[Math.round(clamp(v, bd.y0, bd.y1))] = 1; }
+  addX(bd.x0); addX(bd.x1); addY(bd.y0); addY(bd.y1);
+  for (i = 0; i < hard.length + soft.length; i++) {
+    o = i < hard.length ? hard[i] : soft[i - hard.length];
+    addX(o.x - gap - size.w); addX(o.x + o.w + gap);
+    addY(o.y - gap - size.h); addY(o.y + o.h + gap);
+  }
+  var x, y;
+  for (x = bd.x0; x <= bd.x1; x += 8) addX(x);
+  for (y = bd.y0; y <= bd.y1; y += 8) addY(y);
+  var xList = Object.keys(xs), yList = Object.keys(ys);
+  for (i = 0; i < xList.length; i++)
+    for (var j = 0; j < yList.length; j++) consider(+xList[i], +yList[j]);
+  if (!best) { /* no fully-clear spot at this size: least hard overlap */
+    var least = Infinity;
+    for (i = 0; i < xList.length; i++) for (var k = 0; k < yList.length; k++) {
+      var r2 = { x: +xList[i], y: +yList[k], w: size.w, h: size.h }, area = 0;
+      for (var m = 0; m < hard.length; m++) area += overlapArea(r2, hard[m]);
+      if (area < least) { least = area; best = { x: r2.x, y: r2.y }; }
+    }
+    if (!best) best = pref;
+    return finish(best, pref, least === 0);
+  }
+  return finish(best, pref, true);
+}
+/* Alert panel: solve at measured size; if no clear spot exists, shrink
+   the height cap (content scrolls) and retry, then width, so the
+   never-cover-a-control guarantee holds at small roots too. Returns the
+   placement plus the cap the caller must apply as max-height/width. */
+function solveAlert(inp) {
+  var size = { w: Math.min(inp.size.w, inp.root.w - 16), h: inp.size.h };
+  var p = solvePlacement({ root: inp.root, size: size, safe: inp.safe,
+    hard: inp.hard, soft: inp.soft, preferred: inp.preferred });
+  while (!p.clear && size.h > 72) {
+    size = { w: size.w, h: Math.max(72, size.h - 32) };
+    p = solvePlacement({ root: inp.root, size: size, safe: inp.safe,
+      hard: inp.hard, soft: inp.soft, preferred: inp.preferred });
+  }
+  while (!p.clear && size.w > 220) {
+    size = { w: Math.max(220, size.w - 40), h: size.h };
+    p = solvePlacement({ root: inp.root, size: size, safe: inp.safe,
+      hard: inp.hard, soft: inp.soft, preferred: inp.preferred });
+  }
+  p.capW = size.w; p.capH = size.h;
+  p.shrunk = size.h < inp.size.h || size.w < inp.size.w;
+  return p;
+}
+/* ---- label cap / close-fade (mirror of shipped Wave 7 maths) ---- */
+function closeFade(d) { return clamp((d - 15) / 60, 0.3, 1); }
+function capWidthAt(d, baseW) {
+  baseW = baseW || 128;
+  var sc = Math.min(clamp(360 / (d + 180), 0.55, 1.3),
+    Math.max(34, Math.min(baseW, 0.42 * d)) / baseW);
+  return Math.round(baseW * sc * 10) / 10;
+}
+/* Restyled-label opacity ceiling: the 0.96 floor may lift a label, but
+   never past floor x close-fade. Identical to today's shipped result
+   (floor applied, then close fade multiplied back in), so the guard is
+   a no-op until some layer reorders those two operations. */
+function opacityCeiling(d) { return 0.96 * closeFade(d); }
+/* ---- marker throttle decision (pure) ---- */
+function markerShouldRun(now, lastMs, fx, fz, lastFx, lastFz, pinChanged) {
+  if (lastFx == null || pinChanged) return true;
+  if (now - lastMs >= MARKER_MIN_MS) return true;
+  var dx = fx - lastFx, dz = fz - lastFz;
+  return (dx * dx + dz * dz) >= MARKER_JUMP * MARKER_JUMP;
+}
+
+/* ---- stylesheet: speed default clear of phone tab; alert caps ---- */
+var CSS = [
+  /* default speed spot: right edge 788 at 844 wide, 12px clear of the
+     phone tab's 44px hit zone (x800), 36px clear of the tab itself.
+     :not(.lay-moved) keeps a user-saved speed spot authoritative; the
+     solver below nudges that case only if it lands on the tab. */
+  'body.nr-crashfix-hud #hud #speedCluster:not(.lay-moved){right:56px!important;left:auto!important}',
+  'body.nr-crashfix-hud #h24HistPanel{width:min(300px,calc(100% - 16px));' +
+    'max-height:min(200px,calc(100% - 190px));overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box}'
+].join('\n');
+
+/* ---- live DOM solve ---- */
+function rectOf(el) {
+  if (!el || !el.getBoundingClientRect) return null;
+  var r = el.getBoundingClientRect();
+  if (!r || !r.width || !r.height) return null;
+  var d = doc(), cs = null;
+  try { cs = d && d.defaultView && d.defaultView.getComputedStyle(el); } catch (e) {}
+  if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return null;
+  return { x: r.left, r: r.right, y: r.top, w: r.width, h: r.height };
+}
+function collect(ids, inflateNokia) {
+  var out = [], i, el, r;
+  for (i = 0; i < ids.length; i++) {
+    el = $(ids[i]); r = rectOf(el);
+    if (!r) continue;
+    if (inflateNokia && ids[i] === 'nokiaMini') { r.x -= 24; r.w += 24; } /* 44px hit zone */
+    r.id = ids[i]; out.push(r);
+  }
+  return out;
+}
+function safeVars() {
+  var d = doc(), out = {};
+  try {
+    var cs = d.defaultView.getComputedStyle(d.documentElement);
+    out = { sat: cs.getPropertyValue('--sat'), sab: cs.getPropertyValue('--sab'),
+      sal: cs.getPropertyValue('--sal'), sar: cs.getPropertyValue('--sar') };
+  } catch (e) {}
+  return out;
+}
+function savedKeys() {
+  try {
+    var lay = root.__daleLayout;
+    if (lay && typeof lay.pos === 'function') return lay.pos() || {};
+  } catch (e) {}
+  return {};
+}
+function applyInline(el, vals) {
+  for (var p in vals) {
+    try { el.style.setProperty(p, vals[p], 'important'); } catch (e) { el.style[p] = vals[p]; }
+  }
+}
+function clearInline(el, props) {
+  if (!el) return;
+  props.forEach(function (p) { try { el.style.removeProperty(p); } catch (e) {} });
+}
+function frame() {
+  var d = doc(), rootEl = $('root');
+  if (!d || !rootEl) return null;
+  var rr = rootEl.getBoundingClientRect();
+  if (!rr.width || !rr.height) return null;
+  var rootRect = { x: rr.left, y: rr.top, w: rr.width, h: rr.height };
+  var rot = d.documentElement.classList.contains('dale-rot');
+  return { d: d, rootRect: rootRect, rot: rot,
+    lRoot: localRoot(rootRect, rot), safe: localSafe(safeVars()) };
+}
+function localRects(ids, inflateNokia, fr) {
+  return collect(ids, inflateNokia).map(function (r) {
+    return toLocalRect(r, fr.rootRect, fr.rot);
+  });
+}
+function overlapVs(rect, obstacles) {
+  var area = 0, hitsN = 0, i;
+  for (i = 0; i < obstacles.length; i++) {
+    var a = overlapArea(rect, obstacles[i]);
+    if (a > 0) { area += a; hitsN++; }
+  }
+  return { area: Math.round(area), hits: hitsN };
+}
+function solveAlertNow(fr) {
+  var panel = $('h24HistPanel');
+  if (!panel || !panel.classList.contains('on')) {
+    E.alertRect = null; E.alertOverlapArea = 0; E.alertHardHits = 0;
+    E.alertClear = true;
+    return null;
+  }
+  var pr = panel.getBoundingClientRect();
+  if (!pr.width || !pr.height) return null;
+  var size = fr.rot ? { w: pr.height, h: pr.width } : { w: pr.width, h: pr.height };
+  /* If a previous solve shrank the cap, pr.height is the shrunk height;
+     preferred size is the shipped cap, so regrow when space allows. */
+  size.h = Math.max(size.h, Math.min(200, fr.lRoot.h - 190));
+  size.w = Math.max(size.w, Math.min(300, fr.lRoot.w - 16));
+  var hard = localRects(HARD, true, fr);
+  var soft = localRects(SOFT, false, fr);
+  var bar = fr.d.querySelector ? fr.d.querySelector('.bar') : null;
+  var barR = rectOf(bar);
+  if (barR) { barR.id = 'bar'; soft.push(toLocalRect(barR, fr.rootRect, fr.rot)); }
+  var preferred = { x: 8 + fr.safe.left, y: 206 + fr.safe.top };
+  var p = solveAlert({ root: fr.lRoot, size: size, safe: fr.safe,
+    hard: hard, soft: soft, preferred: preferred });
+  var rect = { x: p.x, y: p.y, w: p.capW, h: Math.min(p.capH, size.h) };
+  var ov = overlapVs(rect, hard);
+  E.alertSolves++;
+  if (p.nudged || p.shrunk) E.alertNudges++;
+  E.alertOverlapArea = ov.area; E.alertHardHits = ov.hits;
+  E.alertClear = p.clear && ov.area === 0;
+  E.alertRect = rect;
+  E.alertPlacement = { x: p.x, y: p.y, capW: p.capW, capH: p.capH,
+    nudged: p.nudged, shrunk: p.shrunk, clear: p.clear, rot: fr.rot,
+    hard: hard.map(function (o) { return o.id; }) };
+  var key = p.x + '|' + p.y + '|' + p.capW + '|' + p.capH;
+  if (E.alertApplied !== key) {
+    E.alertApplied = key;
+    applyInline(panel, { left: p.x + 'px', top: p.y + 'px',
+      right: 'auto', bottom: 'auto', transform: 'none',
+      width: p.capW + 'px', 'max-height': p.capH + 'px' });
+  }
+  return p;
+}
+function solveSpeedNow(fr) {
+  var speed = $('speedCluster'), phone = $('nokiaMini');
+  var sr = rectOf(speed), phr = rectOf(phone);
+  if (!sr || !phr) {
+    E.speedRect = null; E.phoneRect = null;
+    E.speedOverlapArea = 0; E.speedClear = true;
+    return null;
+  }
+  var speedL = toLocalRect(sr, fr.rootRect, fr.rot);
+  var phoneHit = { x: phr.x - 24, y: phr.y, w: phr.w + 24, h: phr.h, id: 'nokiaMini' };
+  var phoneL = toLocalRect(phoneHit, fr.rootRect, fr.rot);
+  E.phoneRect = phoneL;
+  var pos = savedKeys();
+  E.speedSaved = !!(pos.speed || pos.phone ||
+    (speed.classList && speed.classList.contains('lay-moved')));
+  var ov = overlapVs(speedL, [phoneL]);
+  E.speedSolves++;
+  if (ov.area === 0) {
+    /* Clear (default right:56, or a clear saved spot): exact, and drop
+       any earlier nudge so the shipped/saved spot is authoritative. */
+    if (E.speedApplied) {
+      E.speedApplied = null;
+      clearInline(speed, ['left', 'top', 'right', 'bottom', 'transform']);
+      try { if (root.__daleLayout) root.__daleLayout.apply(); } catch (e) {}
+    }
+    E.speedRect = speedL; E.speedOverlapArea = 0; E.speedClear = true;
+    return null;
+  }
+  if (fr.d.body.classList.contains('lay-edit')) {
+    /* Editor honesty: follow the finger, nudge on exit (class change
+       re-triggers the solve), stored pos never rewritten. */
+    E.speedRect = speedL; E.speedOverlapArea = ov.area; E.speedClear = false;
+    return null;
+  }
+  var hard = [phoneL].concat(localRects(
+    ['stick', 'dStick42', 'steerBtns', 'fightBtns', 'pedals'], false, fr));
+  var p = solvePlacement({ root: fr.lRoot,
+    size: { w: speedL.w, h: speedL.h }, safe: fr.safe,
+    hard: hard, soft: [], preferred: { x: speedL.x, y: speedL.y } });
+  var rect = { x: p.x, y: p.y, w: speedL.w, h: speedL.h };
+  var ov2 = overlapVs(rect, [phoneL]);
+  if (p.nudged) E.speedNudges++;
+  E.speedRect = rect; E.speedOverlapArea = ov2.area;
+  E.speedClear = p.clear && ov2.area === 0;
+  var key = p.x + '|' + p.y;
+  if (E.speedApplied !== key) {
+    E.speedApplied = key;
+    applyInline(speed, { left: p.x + 'px', top: p.y + 'px',
+      right: 'auto', bottom: 'auto', transform: 'none' });
+  }
+  return p;
+}
+function solveNow() {
+  if (!E.installed) return null;
+  try {
+    var fr = frame();
+    if (!fr) return null;
+    solveAlertNow(fr);
+    solveSpeedNow(fr);
+    return { alert: E.alertPlacement, speedClear: E.speedClear };
+  } catch (e) { err(e); return null; }
+}
+function signature() {
+  var d = doc(); if (!d || !d.body) return '';
+  var parts = [d.body.className, d.documentElement.className];
+  var ids = HARD.concat(SOFT, ['h24HistPanel']);
+  for (var i = 0; i < ids.length; i++) {
+    var r = rectOf($(ids[i]));
+    parts.push(ids[i] + (r ? ':' + Math.round(r.x) + ',' + Math.round(r.y) +
+      ',' + Math.round(r.w) + 'x' + Math.round(r.h) : ':-'));
+  }
+  var panel = $('h24HistPanel');
+  parts.push('hist:' + (panel && panel.classList.contains('on') ? 'on' : 'off'));
+  var pos = savedKeys();
+  parts.push('pos:' + (pos.speed ? pos.speed.x + ',' + pos.speed.y : '-') +
+    '/' + (pos.phone ? pos.phone.x + ',' + pos.phone.y : '-'));
+  return parts.join('|');
+}
+function tick() {
+  if (!E.installed) return;
+  try {
+    var s = signature();
+    if (s !== E.sig) { E.sig = s; solveNow(); }
+  } catch (e) { err(e); }
+}
+var schedT = null;
+function schedule() {
+  if (schedT != null) return;
+  schedT = setTimeout(function () { schedT = null; E.sig = ''; tick(); }, 0);
+}
+function listen(target, type, fn, opts) {
+  if (!target || !target.addEventListener) return;
+  target.addEventListener(type, fn, opts);
+  E.listeners.push([target, type, fn, opts]);
+}
+
+/* ---- updateMarkers throttle + label ceiling guard (closure seam) ---- */
+function labelGuard(fx, fz) {
+  var list = null;
+  try { if (typeof placeLabels !== 'undefined' && placeLabels) list = placeLabels; } catch (e) {}
+  if (!list) return;
+  for (var i = 0; i < list.length; i++) guardOne(list[i], fx, fz);
+  try { if (typeof pinLabel !== 'undefined' && pinLabel) guardOne(pinLabel, fx, fz); } catch (e) {}
+}
+function guardOne(lb, fx, fz) {
+  if (!lb || !lb.userData || !lb.userData.__nrLabel || !lb.material) return;
+  var wx = lb.userData.x, wz = lb.userData.z;
+  if (!isFinite(wx) || !isFinite(wz)) return;
+  var dx = fx - wx, dz = fz - wz;
+  var d = Math.sqrt(dx * dx + dz * dz);
+  var ceil = opacityCeiling(d);
+  if (lb.material.opacity > ceil) {
+    lb.material.opacity = ceil; E.labelCeilingApplied++;
+  }
+  var capW = capWidthAt(d, lb.userData.baseW || 128);
+  if (lb.scale && lb.scale.x > capW + 0.5) {
+    var kr = capW / lb.scale.x;
+    lb.scale.set(capW, lb.scale.y * kr, 1); E.labelCapApplied++;
+  }
+}
+function installMarkerWrap() {
+  try {
+    if (typeof updateMarkers !== 'function') return false;
+    var orig = updateMarkers;
+    var wrapped = function (fx, fz) {
+      E.markerCalls++;
+      var pinVisible = null;
+      try {
+        if (typeof pinGroup !== 'undefined' && pinGroup) pinVisible = !!pinGroup.visible;
+      } catch (e) {}
+      var pinChanged = pinVisible !== E.lastPinVisible;
+      var now = nowMs();
+      if (!markerShouldRun(now, E.lastMarkerMs, fx, fz,
+            E.lastFx, E.lastFz, pinChanged)) {
+        E.markerSkipped++;
+        var n = 0;
+        try {
+          if (typeof placeLabels !== 'undefined' && placeLabels) n = placeLabels.length;
+        } catch (e) {}
+        /* Avoided per skipped call: slice array + map array + one info
+           object per label (+ pin) + sort closure, approx n+3 objects. */
+        E.markerAllocAvoided += n + 3;
+        return undefined;
+      }
+      E.markerRun++;
+      E.lastMarkerMs = now; E.lastFx = fx; E.lastFz = fz;
+      E.lastPinVisible = pinVisible;
+      var r = orig(fx, fz);
+      try { labelGuard(fx, fz); } catch (e) { err(e); }
+      return r;
+    };
+    updateMarkers = wrapped;
+    E.origUpdateMarkers = orig;
+    E.wrappedUpdateMarkers = wrapped;
+    E.markerWrapped = true;
+    return true;
+  } catch (e) { err(e); return false; }
+}
+function removeMarkerWrap() {
+  try {
+    if (E.markerWrapped && typeof updateMarkers !== 'undefined' &&
+        updateMarkers === E.wrappedUpdateMarkers) {
+      updateMarkers = E.origUpdateMarkers;
+    }
+  } catch (e) { err(e); }
+  E.markerWrapped = false;
+  E.origUpdateMarkers = null; E.wrappedUpdateMarkers = null;
+}
+
+function install() {
+  if (E.installed || !isOn()) return false;
+  var d = doc(); if (!d || !d.body) return false;
+  E.installed = true;
+  d.body.classList.add('nr-crashfix-hud');
+  var st = d.createElement('style');
+  st.id = 'nrCrashfixHudStyle'; st.textContent = CSS;
+  (d.head || d.body).appendChild(st);
+  E.styleEl = st;
+  listen(root, 'resize', schedule);
+  listen(root, 'orientationchange', schedule);
+  listen(root, 'pointerup', schedule, true);
+  try {
+    if (typeof MutationObserver !== 'undefined') {
+      var mo = new MutationObserver(schedule);
+      mo.observe(d.body, { attributes: true, attributeFilter: ['class'] });
+      var hud = $('hud');
+      if (hud) mo.observe(hud, { attributes: true, attributeFilter: ['class'] });
+      var panel = $('h24HistPanel');
+      if (panel) mo.observe(panel, { attributes: true, attributeFilter: ['class'],
+        childList: true, subtree: true });
+      var ib = $('interactBar');
+      if (ib) mo.observe(ib, { attributes: true, attributeFilter: ['style'] });
+      E.observers.push(mo);
+    }
+  } catch (e) { err(e); }
+  if (typeof setInterval !== 'undefined') E.timer = setInterval(tick, 400);
+  installMarkerWrap();
+  E.sig = ''; tick();
+  return true;
+}
+function off() {
+  E.enabled = false;
+  if (!E.installed) return false;
+  E.installed = false;
+  var d = doc(), i;
+  if (E.timer != null && typeof clearInterval !== 'undefined') clearInterval(E.timer);
+  E.timer = null;
+  for (i = 0; i < E.observers.length; i++) try { E.observers[i].disconnect(); } catch (e) {}
+  E.observers = [];
+  for (i = 0; i < E.listeners.length; i++) {
+    try { E.listeners[i][0].removeEventListener(E.listeners[i][1], E.listeners[i][2], E.listeners[i][3]); } catch (e) {}
+  }
+  E.listeners = [];
+  if (E.styleEl && E.styleEl.remove) E.styleEl.remove();
+  E.styleEl = null;
+  if (d && d.body) d.body.classList.remove('nr-crashfix-hud');
+  clearInline($('h24HistPanel'),
+    ['left', 'top', 'right', 'bottom', 'transform', 'width', 'max-height']);
+  clearInline($('speedCluster'),
+    ['left', 'top', 'right', 'bottom', 'transform']);
+  E.alertApplied = null; E.speedApplied = null; E.sig = '';
+  removeMarkerWrap();
+  try { if (root.__daleLayout) root.__daleLayout.apply(); } catch (e) {}
+  return true;
+}
+function on() { E.enabled = true; return install(); }
+function state() {
+  var cap = null;
+  try {
+    if (root.__NRLabels && root.__NRLabels.state) cap = root.__NRLabels.state().cap;
+  } catch (e) {}
+  return { installed: E.installed, enabled: isOn(), killKey: KILL,
+    alert: { rect: E.alertRect, placement: E.alertPlacement,
+      overlapArea: E.alertOverlapArea, hardHits: E.alertHardHits,
+      clear: E.alertClear, solves: E.alertSolves, nudges: E.alertNudges },
+    speed: { rect: E.speedRect, phoneHitRect: E.phoneRect,
+      overlapArea: E.speedOverlapArea, clear: E.speedClear,
+      saved: E.speedSaved, solves: E.speedSolves, nudges: E.speedNudges },
+    markers: { wrapped: E.markerWrapped, calls: E.markerCalls,
+      run: E.markerRun, skipped: E.markerSkipped,
+      allocObjectsAvoidedEst: E.markerAllocAvoided,
+      minMs: MARKER_MIN_MS, jumpUnits: MARKER_JUMP },
+    labels: { capAt: cap, ceilingApplied: E.labelCeilingApplied,
+      capApplied: E.labelCapApplied },
+    errors: E.errors, error: E.error };
+}
+function selfTest() {
+  var checks = [], pass = 0;
+  function ck(name, cond) { checks.push(name + ':' + (cond ? 'ok' : 'FAIL')); if (cond) pass++; }
+  var R = { x: 0, y: 0, w: 844, h: 390 }, safe = localSafe({});
+  var stick = { x: 14, y: 272, w: 104, h: 104, id: 'stick' };
+  var stickR = { x: 726, y: 272, w: 104, h: 104, id: 'stick' };
+  var fightL = { x: 12, y: 222, w: 210, h: 156, id: 'fightBtns' };
+  var fightR = { x: 622, y: 222, w: 210, h: 156, id: 'fightBtns' };
+  var steer = { x: 14, y: 308, w: 144, h: 66, id: 'steerBtns' };
+  var pedalsR = { x: 632, y: 254, w: 200, h: 124, id: 'pedals' };
+  var pedalsL = { x: 12, y: 254, w: 200, h: 124, id: 'pedals' };
+  var phoneHit = { x: 800, y: 155, w: 44, h: 80, id: 'nokiaMini' };
+  var tasks = { x: 296, y: 54, w: 252, h: 168, id: 'tasksPanel' };
+  var pref = { x: 8, y: 206 };
+  ck('kill-key', KILL === 'dale.crashfixHudEnabled.v1');
+  ck('css-speed-default-right56', CSS.indexOf('#speedCluster:not(.lay-moved){right:56px!important') >= 0);
+  ck('css-no-parley', CSS.indexOf('#interactBar') < 0);
+  ck('css-alert-caps', CSS.indexOf('max-height:min(200px,calc(100% - 190px))') >= 0);
+  /* alert expanded (300x200) in every scheme: clear of hard controls */
+  var schemes = [
+    ['onfoot', [stick, fightR, phoneHit]],
+    ['joyr', [stickR, fightL, phoneHit]],
+    ['lefty', [stickR, fightL, phoneHit]],
+    ['driving', [steer, pedalsR, phoneHit]],
+    ['driving-sd42', [{ x: 14, y: 270, w: 104, h: 104, id: 'dStick42' }, pedalsR, phoneHit]],
+    ['driving-lefty', [pedalsL, { x: 686, y: 308, w: 144, h: 66, id: 'steerBtns' }, phoneHit]]
+  ];
+  schemes.forEach(function (sc) {
+    var p = solveAlert({ root: R, size: { w: 300, h: 200 }, safe: safe,
+      hard: sc[1], soft: [tasks], preferred: pref });
+    var rect = { x: p.x, y: p.y, w: p.capW, h: p.capH };
+    ck('alert-expanded-' + sc[0] + '-clear', p.clear &&
+      sc[1].every(function (o) { return !hits(rect, o, GAP); }));
+  });
+  /* alert short (300x64): shipped spot is 2px from the stick, inside
+     GAP, so it nudges to the soft-clear centre-bottom card spot
+     (x126 = stick right + GAP, below Tasks), never on a control */
+  var pShort = solveAlert({ root: R, size: { w: 300, h: 64 }, safe: safe,
+    hard: [stick, fightR, phoneHit], soft: [tasks], preferred: pref });
+  ck('alert-short-nudged-clear', pShort.clear && pShort.nudged &&
+    pShort.y + 64 <= stick.y - GAP &&
+    !hits({ x: pShort.x, y: pShort.y, w: 300, h: 64 }, stick, GAP));
+  /* alert mid (300x112): clear, never on stick */
+  var pMid = solveAlert({ root: R, size: { w: 300, h: 112 }, safe: safe,
+    hard: [stick, fightR, phoneHit], soft: [tasks], preferred: pref });
+  ck('alert-mid-clear', pMid.clear &&
+    overlapArea({ x: pMid.x, y: pMid.y, w: 300, h: 112 }, stick) === 0);
+  /* tiny root: shrink-to-fit still clears the stick */
+  var pTiny = solveAlert({ root: { x: 0, y: 0, w: 568, h: 320 },
+    size: { w: 300, h: 200 }, safe: safe,
+    hard: [{ x: 14, y: 202, w: 104, h: 104, id: 'stick' },
+           { x: 346, y: 152, w: 210, h: 156, id: 'fightBtns' }],
+    soft: [], preferred: pref });
+  ck('alert-tiny-root-clear', pTiny.clear &&
+    !hits({ x: pTiny.x, y: pTiny.y, w: pTiny.capW, h: pTiny.capH },
+      { x: 14, y: 202, w: 104, h: 104 }, GAP));
+  /* rotation conversion: presented fight grid -> exact local rect */
+  var lr = toLocalRect({ x: 12, y: 622, w: 156, h: 210 },
+    { x: 0, y: 0, w: 390, h: 844 }, true);
+  ck('toLocalRect-rot-fight', lr.x === 622 && lr.y === 222 && lr.w === 210 && lr.h === 156);
+  var ls = toLocalRect({ x: 14, y: 14, w: 104, h: 104 },
+    { x: 0, y: 0, w: 390, h: 844 }, true);
+  ck('toLocalRect-rot-stick', ls.x === 14 && ls.y === 272);
+  var lroot = localRoot({ x: 0, y: 0, w: 390, h: 844 }, true);
+  ck('localRoot-rot', lroot.w === 844 && lroot.h === 390);
+  var pRot = solveAlert({ root: lroot, size: { w: 300, h: 200 }, safe: safe,
+    hard: [ls, lr, phoneHit], soft: [tasks], preferred: pref });
+  ck('alert-rotated-same-local-spot', pRot.clear &&
+    !hits({ x: pRot.x, y: pRot.y, w: 300, h: 200 }, ls, GAP));
+  /* speed: default right:56 rect clear of phone hit zone; shipped
+     right:16 rect overlaps it; saved-on-tab nudges clear, x-only */
+  var speedDefault = { x: 844 - 56 - 76, y: 174, w: 76, h: 64 };
+  ck('speed-default-clear-phone', overlapArea(speedDefault, phoneHit) === 0 &&
+    speedDefault.x + speedDefault.w === 788);
+  var speedShipped = { x: 844 - 16 - 76, y: 174, w: 76, h: 64 };
+  ck('speed-shipped-overlaps-phone', overlapArea(speedShipped, phoneHit) > 0);
+  var pSpeed = solvePlacement({ root: R, size: { w: 76, h: 64 }, safe: safe,
+    hard: [phoneHit, pedalsR], soft: [],
+    preferred: { x: speedShipped.x, y: speedShipped.y } });
+  ck('speed-saved-nudged-clear', pSpeed.clear && pSpeed.nudged &&
+    !hits({ x: pSpeed.x, y: pSpeed.y, w: 76, h: 64 }, phoneHit, GAP));
+  var pSpeedClear = solvePlacement({ root: R, size: { w: 76, h: 64 }, safe: safe,
+    hard: [phoneHit, pedalsR], soft: [],
+    preferred: { x: speedDefault.x, y: speedDefault.y } });
+  ck('speed-clear-exact', !pSpeedClear.nudged &&
+    pSpeedClear.x === speedDefault.x && pSpeedClear.y === speedDefault.y);
+  /* Wave 7 label cap / close-fade evidence table (baseW 128) */
+  ck('capAt-widths', capWidthAt(0, 128) === 34 && capWidthAt(60, 128) === 34 &&
+    capWidthAt(120, 128) === 50.4 && capWidthAt(200, 128) === 84 &&
+    capWidthAt(400, 128) === 79.4);
+  ck('closeFade-table', closeFade(0) === 0.3 && closeFade(30) === 0.3 &&
+    closeFade(45) === 0.5 && closeFade(75) === 1 && closeFade(200) === 1);
+  ck('opacity-ceiling', Math.abs(opacityCeiling(0) - 0.288) < 1e-9 &&
+    Math.abs(opacityCeiling(60) - 0.72) < 1e-9 && opacityCeiling(200) === 0.96);
+  /* marker throttle */
+  ck('marker-first-runs', markerShouldRun(0, -1e9, 0, 0, null, null, false));
+  ck('marker-rapid-skips', !markerShouldRun(16, 0, 1, 1, 0, 0, false));
+  ck('marker-50ms-runs', markerShouldRun(50, 0, 1, 1, 0, 0, false));
+  ck('marker-jump-runs', markerShouldRun(16, 0, 40, 0, 0, 0, false));
+  ck('marker-pin-change-runs', markerShouldRun(16, 0, 1, 1, 0, 0, true));
+  return { ok: pass === checks.length, pass: pass, total: checks.length, checks: checks };
+}
+root.__NRCrashfixHud = { version: 'crashfix-hud-1', isOn: isOn,
+  state: state, selfTest: selfTest, on: on, off: off, solveNow: solveNow,
+  _pure: { overlapArea: overlapArea, hits: hits, localSafe: localSafe,
+    localRoot: localRoot, toLocalRect: toLocalRect,
+    solvePlacement: solvePlacement, solveAlert: solveAlert,
+    closeFade: closeFade, capWidthAt: capWidthAt,
+    opacityCeiling: opacityCeiling, markerShouldRun: markerShouldRun,
+    CSS: CSS, KILL: KILL, GAP: GAP, HARD: HARD, SOFT: SOFT } };
+if (typeof module !== 'undefined' && module && module.exports) {
+  module.exports = root.__NRCrashfixHud;
+}
+try { install(); } catch (e) { err(e); }
+})();
+
+/* =====================================================================
+   Northern Reign TEST-BUILD — crashfix Lane C: residency (fix 6)
+   Re-measured post-Wave7 on index.html md5 90453c4445968e975862b5a209183873.
+
+   What this module does (all failure-isolated, no save writes):
+   1. Mobile atlas tier: RT93 is the last full-res facade system
+      (1024x1024 atlas + 1024x1024 shop + 256x1024 back, L35772-L35809)
+      while Wave2 kit (L51966) and Wave7 kit (L70193) already shipped
+      half-res. On mobile only, its canvas textures are downscaled
+      in place to half dims. No system is disabled, no building loses
+      its dressing — the "one atlas system" alternative would change
+      the look of dressed streets, so the tier is the chosen route.
+   2. Mobile ground tier: ground 1860x2260 (L3732) + ground2
+      1056x2904 (L4077) downscaled in place to half dims on mobile.
+      Look-affecting, flagged, mobile-only by default.
+   3. Frees base64 banks that are provably parse-once and reachable
+      from a late module: HM80_GLB_B64 (v2, after successful parse),
+      V2HEADS fields (after head cached), RS43_SND_B64 (after both
+      buffers decoded). Closure banks (MC65/P62) and guard-blocked
+      banks (NR84/RC40/NR_CHARGER) need the HQ source patches in
+      patch-plan.md — this module does not touch them.
+   4. Removes executed payload <script> nodes (and the three.js
+      data-URI script node) so their DOM text can be released.
+      Counted separately: heap saving is engine-dependent.
+   5. Cell-partitions always-submitted static InstancedMesh sets
+      (frustumCulled=false, direct scene children) into 700u cells
+      with frustum culling, plus a heal check that restores the
+      original set if anything later mutates it. Census included.
+   6. Menu-park prewarm: chunked renderer.compile() of spawn-area
+      materials while the menu is up, so the opening pan is not the
+      first upload+compile. Aborts the moment play starts.
+   District unload is deliberately NOT done — see NOTES.md evidence.
+
+   KILL SWITCH: dale.crashfixResidencyEnabled.v1 === '0' disables all.
+   Sub-toggles (absent = default): dale.crashfixGroundTier.v1,
+   dale.crashfixAtlasTier.v1 ('0' off / '1' force any platform /
+   absent = mobile only), dale.crashfixPrewarm.v1,
+   dale.crashfixPartition.v1, dale.crashfixDomPayload.v1 ('0' off).
+   Debug: window.__NRCrashfixResidency {state(), selfTest()}.
+   Identifier census: the scene-object variable is `obj` everywhere.
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var VERSION = 'crashfix-residency-1';
+  var KILL_KEY = 'dale.crashfixResidencyEnabled.v1';
+  var CELL = 700;
+
+  /* ---------- pure helpers (node-testable) ---------- */
+  function vramMiB(px) { return px * 4 * 4 / 3 / 1048576; } /* RGBA8 + mips */
+  function cpuMiB(px) { return px * 4 / 1048576; }
+  function tierDecision(flag, mobile) {
+    if (flag === '0') return false;
+    if (flag === '1') return true;
+    return !!mobile;
+  }
+  function cellKey(x, z) {
+    return Math.floor(x / CELL) + ',' + Math.floor(z / CELL);
+  }
+  /* positions: [[x,z],...] -> {cells:{key:[indices]}, largest, spread} */
+  function bucketInstances(positions) {
+    var cells = {}, largest = 0, minX = 1e18, maxX = -1e18, minZ = 1e18, maxZ = -1e18;
+    for (var i = 0; i < positions.length; i++) {
+      var x = positions[i][0], z = positions[i][1];
+      if (!isFinite(x + z)) continue;
+      var k = cellKey(x, z);
+      (cells[k] = cells[k] || []).push(i);
+      if (cells[k].length > largest) largest = cells[k].length;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    var spread = (maxX >= minX) ? Math.hypot(maxX - minX, maxZ - minZ) : 0;
+    return { cells: cells, cellCount: Object.keys(cells).length,
+             largest: largest, spread: spread };
+  }
+  function splitWorthwhile(count, bucket) {
+    return count >= 96 && bucket.cellCount >= 4 && bucket.spread > 1800 &&
+           bucket.largest <= count * 0.75;
+  }
+  /* Exact canvas dims this module will downscale, by tier. */
+  var GROUND_DIMS = { '1860x2260': 1, '1056x2904': 1 };
+  var ATLAS_DIMS = { '1024x1024': 1, '256x1024': 1 }; /* RT93 only */
+  function textureTier(w, h) {
+    var k = w + 'x' + h;
+    if (GROUND_DIMS[k]) return 'ground';
+    if (ATLAS_DIMS[k]) return 'atlas';
+    return null;
+  }
+  var ATLAS_TABLE = [
+    { system: 'RT93', px: 1024 * 1024 * 2 + 256 * 1024 + 256 * 256 * 2 },
+    { system: 'wave2Kit', px: 1024 * 512 * 2 + 128 * 512 + 256 * 256 * 2 },
+    { system: 'wave7Kit', px: 1024 * 512 + 128 * 128 },
+    { system: 'wave7Street', px: 1024 * 1472 }
+  ];
+
+  var api = { version: VERSION, killKey: KILL_KEY,
+              _pure: { vramMiB: vramMiB, cpuMiB: cpuMiB,
+                       tierDecision: tierDecision, cellKey: cellKey,
+                       bucketInstances: bucketInstances,
+                       splitWorthwhile: splitWorthwhile,
+                       textureTier: textureTier, ATLAS_TABLE: ATLAS_TABLE } };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.__NRCrashfixResidency) return;
+
+  function flag(key) {
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+  }
+  var enabled = true; try { enabled = localStorage.getItem(KILL_KEY) !== '0'; } catch (e) {}
+  var mobile = false;
+  try {
+    mobile = (typeof NRHot !== 'undefined' && NRHot) ? !!NRHot.mobile
+      : /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+  } catch (e) {}
+  var groundTierOn = enabled && tierDecision(flag('dale.crashfixGroundTier.v1'), mobile);
+  var atlasTierOn = enabled && tierDecision(flag('dale.crashfixAtlasTier.v1'), mobile);
+  var prewarmOn = enabled && flag('dale.crashfixPrewarm.v1') !== '0';
+  var partitionOn = enabled && flag('dale.crashfixPartition.v1') !== '0';
+  var domPayloadOn = enabled && flag('dale.crashfixDomPayload.v1') !== '0';
+
+  var st = {
+    installed: true, enabled: enabled, mobile: mobile,
+    freedChars: 0, freedBanks: [], domCharsRemoved: 0, domNodesRemoved: 0,
+    groundTier: groundTierOn ? 'pending' : (mobile ? 'off-flag' : 'full-desktop'),
+    atlasTier: atlasTierOn ? 'pending' : (mobile ? 'off-flag' : 'full-desktop'),
+    texturesDownscaled: 0, texturePxBefore: 0, texturePxAfter: 0,
+    census: null, partitionedSets: 0, partitionCells: 0,
+    cullingEnabled: 0, partitionRestores: 0, partitionReasserts: 0,
+    prewarm: { state: prewarmOn ? 'waiting-menu' : 'off', compiled: 0,
+               queued: 0, aborted: 0 },
+    errors: []
+  };
+  function err(where, e) {
+    if (st.errors.length < 12) st.errors.push(where + ': ' + ((e && e.message) || e));
+  }
+  function gv(name) { try { return window[name]; } catch (e) { return undefined; } }
+  function sceneRef() {
+    try { return (typeof scene !== 'undefined') ? scene : gv('scene'); }
+    catch (e) { return gv('scene'); }
+  }
+  function playing() {
+    try {
+      var state = gv('S');
+      if (state && state.playing) return true;
+    } catch (e) {}
+    try {
+      var m = document.getElementById('menuScreen');
+      if (m && m.classList && m.classList.contains('on')) return false;
+    } catch (e) {}
+    return false;
+  }
+  function menuUp() {
+    try {
+      var m = document.getElementById('menuScreen');
+      return !!(m && m.classList && m.classList.contains('on'));
+    } catch (e) { return false; }
+  }
+  function contextLost() {
+    try { return !!(typeof NRHot !== 'undefined' && NRHot && NRHot.lost); }
+    catch (e) { return false; }
+  }
+
+  /* ---------- 1+2. texture tiers (in-place canvas downscale) ---------- */
+  var texSeen = {}; /* texture uuid -> true */
+  var texTargetsLeft = { ground: groundTierOn ? 2 : 0, atlas: atlasTierOn ? 3 : 0 };
+  function downscaleTexture(tex, tier) {
+    var img = tex.image;
+    var w = img.width, h = img.height;
+    var c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w / 2));
+    c.height = Math.max(1, Math.round(h / 2));
+    var g = c.getContext('2d');
+    g.drawImage(img, 0, 0, c.width, c.height);
+    tex.image = c;
+    if (typeof tex.dispose === 'function') tex.dispose(); /* free old GPU copy */
+    tex.needsUpdate = true;
+    img.width = 1; img.height = 1; /* release CPU backing of the original */
+    st.texturesDownscaled++;
+    st.texturePxBefore += w * h;
+    st.texturePxAfter += c.width * c.height;
+    if (texTargetsLeft[tier] > 0) texTargetsLeft[tier]--;
+  }
+  function scanTextures() {
+    if (!groundTierOn && !atlasTierOn) return;
+    if (texTargetsLeft.ground <= 0 && texTargetsLeft.atlas <= 0) return;
+    var sc = sceneRef();
+    if (!sc || typeof sc.traverse !== 'function') return;
+    var found = [];
+    sc.traverse(function (obj) {
+      var mats = obj.material ? (Array.isArray(obj.material) ? obj.material : [obj.material]) : [];
+      for (var i = 0; i < mats.length; i++) {
+        var tex = mats[i] && mats[i].map;
+        if (!tex || !tex.image || texSeen[tex.uuid]) continue;
+        var img = tex.image;
+        /* canvas textures only: car/cast textures are <img> elements */
+        if (!img || img.tagName !== 'CANVAS') continue;
+        var tier = textureTier(img.width, img.height);
+        if (!tier) continue;
+        if (tier === 'ground' && !groundTierOn) continue;
+        if (tier === 'atlas' && !atlasTierOn) continue;
+        texSeen[tex.uuid] = true;
+        found.push({ tex: tex, tier: tier });
+      }
+    });
+    /* one texture per scan tick: no stacked realloc burst */
+    if (found.length) {
+      try { downscaleTexture(found[0].tex, found[0].tier); }
+      catch (e) { err('downscale', e); }
+    }
+    if (groundTierOn) st.groundTier = texTargetsLeft.ground <= 0 ? 'mobile-half' : 'pending';
+    if (atlasTierOn) st.atlasTier = texTargetsLeft.atlas <= 0 ? 'mobile-half' : 'pending';
+  }
+
+  /* ---------- 3. free parse-once banks reachable from here ---------- */
+  function countChars(v) {
+    if (typeof v === 'string') return v.length;
+    var n = 0;
+    if (v && typeof v === 'object') {
+      Object.keys(v).forEach(function (k) {
+        if (typeof v[k] === 'string') n += v[k].length;
+      });
+    }
+    return n;
+  }
+  var banksDone = {};
+  function freeBanks() {
+    /* HM80 v2: parsed once at boot (L34285); v1 fallback already freed
+       by the one-play layer only when v2 succeeded — same guard here. */
+    if (!banksDone.hm80) {
+      try {
+        if (typeof HM80_V2_ADAM !== 'undefined' && HM80_V2_ADAM &&
+            typeof HM80_GLB_B64 === 'string') {
+          st.freedChars += HM80_GLB_B64.length;
+          HM80_GLB_B64 = null;
+          st.freedBanks.push('HM80_GLB_B64');
+          banksDone.hm80 = true;
+        }
+      } catch (e) { err('freeHM80', e); banksDone.hm80 = true; }
+    }
+    /* V2HEADS: fields read only by v2HeadGeo (L39065), which caches. */
+    if (!banksDone.v2heads) {
+      try {
+        if (typeof V2N !== 'undefined' && V2N && V2N.heads && V2N.heads.master &&
+            typeof V2HEADS !== 'undefined' && V2HEADS && V2HEADS.master) {
+          st.freedChars += countChars(V2HEADS.master);
+          V2HEADS.master = null;
+          st.freedBanks.push('V2HEADS.master');
+          banksDone.v2heads = true;
+        }
+      } catch (e) { err('freeV2Heads', e); banksDone.v2heads = true; }
+    }
+    /* RS43: warmed only after both buffers decoded (L22013); the tick
+       path never re-reads the payload while bufsCtx === AC, and AC is
+       created once (L16253: if(!AC)). */
+    if (!banksDone.rs43) {
+      try {
+        var rs = gv('__RS43');
+        if (rs && rs.warmed && typeof RS43_SND_B64 !== 'undefined' && RS43_SND_B64) {
+          st.freedChars += countChars(RS43_SND_B64);
+          RS43_SND_B64 = null;
+          st.freedBanks.push('RS43_SND_B64');
+          banksDone.rs43 = true;
+        }
+      } catch (e) { err('freeRS43', e); banksDone.rs43 = true; }
+    }
+  }
+
+  /* ---------- 4. executed payload script nodes ---------- */
+  function stripDomPayload() {
+    if (!domPayloadOn) return;
+    try {
+      var nodes = document.querySelectorAll('script');
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        var src = node.getAttribute && node.getAttribute('src');
+        var text = node.textContent || '';
+        var isThree = src && src.indexOf('data:application/javascript;base64,') === 0;
+        var isPayload = /\/\*(TS|CM|HM80|RM87|RC40|RS43|NR-CHARGER)-/.test(text.slice(0, 40)) ||
+                        /^var (TS_GLB_B64|CM_GLB_B64)=/.test(text.slice(0, 20));
+        if (!isThree && !isPayload) continue;
+        st.domCharsRemoved += isThree ? src.length : text.length;
+        st.domNodesRemoved++;
+        if (node.parentNode) node.parentNode.removeChild(node);
+      }
+    } catch (e) { err('domPayload', e); }
+  }
+
+  /* ---------- 5. census + cell partition ---------- */
+  var splits = []; /* {orig, subs, count, version, colorVersion, mat, visible} */
+  var splitQueue = [];
+  var partitionDone = false;
+  function triCount(obj) {
+    var geo = obj.geometry;
+    if (!geo) return 0;
+    var n = 0;
+    if (geo.index && geo.index.count) n = geo.index.count / 3;
+    else if (geo.attributes && geo.attributes.position) n = geo.attributes.position.count / 3;
+    if (obj.isInstancedMesh) n *= (obj.count || 0);
+    return Math.round(n);
+  }
+  function censusAndQueue() {
+    var sc = sceneRef();
+    if (!sc || typeof sc.traverse !== 'function') return;
+    var c = { frustumCulledFalse: 0, instancedFalse: 0, mergedFalse: 0,
+              alwaysSubmittedTrisEst: 0, sceneChildren: sc.children ? sc.children.length : 0 };
+    sc.traverse(function (obj) {
+      if (!obj || obj.frustumCulled !== false) return;
+      if (!obj.isMesh && !obj.isInstancedMesh) return;
+      c.frustumCulledFalse++;
+      if (obj.isInstancedMesh) c.instancedFalse++; else c.mergedFalse++;
+      if (obj.visible) c.alwaysSubmittedTrisEst += triCount(obj);
+      /* bounded static merged mesh: culling is safe and free */
+      if (partitionOn && !obj.isInstancedMesh && !obj.isSkinnedMesh &&
+          obj.matrixAutoUpdate === false && obj.geometry &&
+          typeof obj.geometry.computeBoundingSphere === 'function') {
+        try {
+          if (!obj.geometry.boundingSphere) obj.geometry.computeBoundingSphere();
+          var bs = obj.geometry.boundingSphere;
+          if (bs && isFinite(bs.radius) && bs.radius <= 1600) {
+            obj.frustumCulled = true;
+            st.cullingEnabled++;
+          }
+        } catch (e) { err('culling', e); }
+      }
+      /* split candidates: static-looking instanced sets on the scene root */
+      if (partitionOn && obj.isInstancedMesh && obj.parent === sc &&
+          obj.visible && obj.count >= 96 && obj.material &&
+          !Array.isArray(obj.material) && obj.material.colorWrite !== false &&
+          !/shadow|proxy|foliage|rain|cast|warm/i.test(obj.name || '') &&
+          obj.instanceMatrix && obj.instanceMatrix.array) {
+        splitQueue.push(obj);
+      }
+    });
+    st.census = c;
+    partitionDone = true;
+  }
+  function splitOne(obj) {
+    var arr = obj.instanceMatrix.array;
+    var positions = [];
+    for (var i = 0; i < obj.count; i++) {
+      positions.push([arr[i * 16 + 12], arr[i * 16 + 14]]);
+    }
+    var bucket = bucketInstances(positions);
+    if (!splitWorthwhile(obj.count, bucket)) return false;
+    if (typeof THREE === 'undefined') return false;
+    var m4 = new THREE.Matrix4();
+    var col = (obj.instanceColor && typeof obj.getColorAt === 'function')
+      ? new THREE.Color() : null;
+    var subs = [];
+    Object.keys(bucket.cells).forEach(function (k) {
+      var idx = bucket.cells[k];
+      var sub = new THREE.InstancedMesh(obj.geometry, obj.material, idx.length);
+      for (var j = 0; j < idx.length; j++) {
+        obj.getMatrixAt(idx[j], m4);
+        sub.setMatrixAt(j, m4);
+        if (col) { obj.getColorAt(idx[j], col); sub.setColorAt(j, col); }
+      }
+      sub.instanceMatrix.needsUpdate = true;
+      if (sub.instanceColor) sub.instanceColor.needsUpdate = true;
+      sub.frustumCulled = true;
+      sub.matrixAutoUpdate = false;
+      sub.updateMatrix();
+      sub.name = 'NRRES_CELL_' + k;
+      sub.userData.__nrResidencyCell = true;
+      if (typeof sub.computeBoundingSphere === 'function') {
+        try { sub.computeBoundingSphere(); } catch (e) {}
+      }
+      obj.parent.add(sub);
+      subs.push(sub);
+    });
+    splits.push({ orig: obj, subs: subs, count: obj.count,
+                  version: obj.instanceMatrix.version,
+                  colorVersion: obj.instanceColor ? obj.instanceColor.version : -1,
+                  mat: obj.material, visible: obj.visible });
+    obj.visible = false;
+    if (typeof obj.dispose === 'function') {
+      try { obj.dispose(); } catch (e) {} /* free GPU instance buffer */
+    }
+    st.partitionedSets++;
+    st.partitionCells += subs.length;
+    return true;
+  }
+  function healSplits() {
+    for (var i = splits.length - 1; i >= 0; i--) {
+      var rec = splits[i], obj = rec.orig;
+      var mutated = !obj.parent || obj.count !== rec.count ||
+        !obj.instanceMatrix || obj.instanceMatrix.version !== rec.version ||
+        (obj.instanceColor ? obj.instanceColor.version : -1) !== rec.colorVersion ||
+        obj.material !== rec.mat;
+      if (mutated) {
+        rec.subs.forEach(function (sub) {
+          if (sub.parent) sub.parent.remove(sub);
+          if (typeof sub.dispose === 'function') { try { sub.dispose(); } catch (e) {} }
+        });
+        if (obj.parent) obj.visible = rec.visible;
+        splits.splice(i, 1);
+        st.partitionedSets--;
+        st.partitionCells -= rec.subs.length;
+        st.partitionRestores++;
+      } else if (obj.visible) {
+        /* something re-showed the original: keep the partition, re-hide */
+        obj.visible = false;
+        st.partitionReasserts++;
+      }
+    }
+  }
+
+  /* ---------- 6. menu-park prewarm (chunked compile) ---------- */
+  var prewarmQueue = null;
+  function buildPrewarmQueue() {
+    var sc = sceneRef();
+    var rend = null, cam = null;
+    try { rend = renderer; } catch (e) { rend = gv('renderer'); }
+    try { cam = camera; } catch (e) { cam = gv('camera'); }
+    if (!sc || !rend || typeof rend.compile !== 'function' || !cam) {
+      st.prewarm.state = 'unavailable';
+      return;
+    }
+    var fx = 0, fz = 0;
+    try {
+      var p = (typeof player !== 'undefined') ? player : gv('player');
+      if (p && isFinite(p.x + p.z)) { fx = p.x; fz = p.z; }
+      else if (cam.position) { fx = cam.position.x; fz = cam.position.z; }
+    } catch (e) {}
+    var seen = {}, queue = [];
+    sc.traverse(function (obj) {
+      if (queue.length >= 220) return;
+      if (!obj || (!obj.isMesh && !obj.isInstancedMesh) || !obj.visible) return;
+      if (!obj.geometry || !obj.material) return;
+      var pos = obj.position;
+      /* world-space merged sets sit at origin: always include (they are
+         the opening-pan first-submit); placed meshes by distance */
+      var placed = pos && (Math.abs(pos.x) > 1 || Math.abs(pos.z) > 1);
+      if (placed && Math.hypot(pos.x - fx, pos.z - fz) > 1100) return;
+      var mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      var key = obj.geometry.uuid + '|' + mats.map(function (m) { return m.uuid; }).join(',');
+      if (seen[key]) return;
+      seen[key] = true;
+      queue.push(obj);
+    });
+    prewarmQueue = queue;
+    st.prewarm.queued = queue.length;
+    st.prewarm.state = 'compiling';
+    st.prewarm._renderer = rend;
+    st.prewarm._camera = cam;
+    st.prewarm._scene = sc;
+  }
+  function prewarmStep() {
+    if (!prewarmOn || st.prewarm.state === 'done' || st.prewarm.state === 'off' ||
+        st.prewarm.state === 'unavailable') return;
+    if (playing() || !menuUp() || contextLost()) {
+      if (st.prewarm.state === 'compiling') {
+        st.prewarm.state = 'aborted-play';
+        st.prewarm.aborted = prewarmQueue ? prewarmQueue.length : 0;
+        prewarmQueue = null;
+      }
+      return;
+    }
+    if (!prewarmQueue) { buildPrewarmQueue(); return; }
+    if (!prewarmQueue.length) { st.prewarm.state = 'done'; return; }
+    try {
+      var renderer = st.prewarm._renderer, camera = st.prewarm._camera, sc = st.prewarm._scene;
+      var tmp = new THREE.Scene();
+      tmp.fog = sc.fog || null;
+      sc.traverse(function (obj) {
+        if (obj && obj.isLight && tmp.children.length < 16) {
+          try { tmp.add(obj.clone()); } catch (e) {}
+        }
+      });
+      var batch = prewarmQueue.splice(0, 14);
+      batch.forEach(function (obj) {
+        try { tmp.add(obj.clone()); } catch (e) {}
+      });
+      renderer.compile(tmp, camera);
+      st.prewarm.compiled += batch.length;
+      if (!prewarmQueue.length) st.prewarm.state = 'done';
+    } catch (e) {
+      err('prewarm', e);
+      st.prewarm.state = 'error';
+    }
+  }
+
+  /* ---------- atlas systems active (counter) ---------- */
+  function atlasSystemsActive() {
+    var out = [];
+    try {
+      var rt = gv('__RT93');
+      if (rt && rt.state && rt.state().applied) out.push('RT93');
+    } catch (e) {}
+    try {
+      var w2 = gv('__NRWave2Kit');
+      if (w2 && w2.state && w2.state().applied) out.push('wave2Kit');
+    } catch (e) {}
+    try {
+      var w7 = gv('__NRWave7Kit');
+      if (w7 && w7.state && w7.state().applied) out.push('wave7Kit');
+    } catch (e) {}
+    try {
+      var ws = gv('__NR_WAVE7_STREET');
+      if (ws && ws.state && ws.state().applied !== false && ws.state().draws > 0) out.push('wave7Street');
+    } catch (e) {}
+    return out;
+  }
+
+  /* ---------- tick ---------- */
+  var ticks = 0;
+  function tick() {
+    ticks++;
+    if (!enabled) return;
+    try { scanTextures(); } catch (e) { err('scanTextures', e); }
+    try { freeBanks(); } catch (e) { err('freeBanks', e); }
+    if (!partitionDone && ticks >= 2) {
+      try { censusAndQueue(); } catch (e) { err('census', e); partitionDone = true; }
+    } else if (splitQueue.length) {
+      try { splitOne(splitQueue.shift()); } catch (e) { err('split', e); }
+    }
+    if (ticks % 3 === 0) { try { healSplits(); } catch (e) { err('heal', e); } }
+    try { prewarmStep(); } catch (e) { err('prewarmStep', e); }
+  }
+
+  api.state = function () {
+    return {
+      version: VERSION, enabled: enabled, mobile: mobile,
+      freedChars: st.freedChars, freedBanks: st.freedBanks.slice(),
+      domCharsRemoved: st.domCharsRemoved, domNodesRemoved: st.domNodesRemoved,
+      groundTier: st.groundTier, atlasTier: st.atlasTier,
+      texturesDownscaled: st.texturesDownscaled,
+      textureVramMiBSavedEst: +(vramMiB(st.texturePxBefore - st.texturePxAfter)).toFixed(2),
+      textureCpuMiBSavedEst: +(cpuMiB(st.texturePxBefore - st.texturePxAfter)).toFixed(2),
+      atlasSystemsActive: atlasSystemsActive(),
+      census: st.census,
+      partitionedSets: st.partitionedSets, partitionCells: st.partitionCells,
+      cullingEnabled: st.cullingEnabled,
+      partitionRestores: st.partitionRestores,
+      partitionReasserts: st.partitionReasserts,
+      prewarm: { state: st.prewarm.state, compiled: st.prewarm.compiled,
+                 queued: st.prewarm.queued, aborted: st.prewarm.aborted },
+      errors: st.errors.slice()
+    };
+  };
+  api.selfTest = function () {
+    var checks = [];
+    function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+    check('kill-key', KILL_KEY === 'dale.crashfixResidencyEnabled.v1');
+    check('tier-mobile-default', tierDecision(null, true) === true);
+    check('tier-desktop-default', tierDecision(null, false) === false);
+    check('tier-flag-off', tierDecision('0', true) === false);
+    check('tier-flag-force', tierDecision('1', false) === true);
+    check('ground-dims', textureTier(1860, 2260) === 'ground' &&
+          textureTier(1056, 2904) === 'ground');
+    check('atlas-dims', textureTier(1024, 1024) === 'atlas' &&
+          textureTier(256, 1024) === 'atlas');
+    check('wave2-not-targeted', textureTier(1024, 512) === null);
+    check('vram-rt93', Math.abs(vramMiB(ATLAS_TABLE[0].px) - 12.67) < 0.05);
+    var pos = [];
+    for (var i = 0; i < 200; i++) pos.push([(i % 20) * 400, Math.floor(i / 20) * 400]);
+    var b = bucketInstances(pos);
+    check('bucket-cells', b.cellCount >= 4 && splitWorthwhile(200, b));
+    var one = bucketInstances([[0, 0], [10, 10], [20, 20]]);
+    check('bucket-single', !splitWorthwhile(3, one));
+    check('state-shape', typeof api.state().freedChars === 'number' &&
+          Array.isArray(api.state().atlasSystemsActive));
+    return { ok: checks.every(function (c) { return c.ok; }), checks: checks,
+             state: api.state() };
+  };
+  window.__NRCrashfixResidency = api;
+
+  if (enabled) {
+    stripDomPayload();
+    tick();
+    setInterval(tick, 750);
+  }
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -73985,7 +76945,7 @@ function init(){
  try{
   if(typeof THREE==='undefined')throw new Error('THREE missing');
   if(typeof NR_CHARGER_GLB_B64==='undefined')throw new Error('embedded payload missing');
-  var r=parseGLB(NR_CHARGER_GLB_B64);
+  var r=parseGLB(NR_CHARGER_GLB_B64);NR_CHARGER_GLB_B64=null;
   if(r.tris!==9751)throw new Error('expected 9751 triangles, got '+r.tris);
   if(r.parts.length!==8)throw new Error('expected 8 parts, got '+r.parts.length);
   ST.tris=r.tris;ST.parts=r.parts.length;
@@ -74016,7 +76976,7 @@ window.__NRCharger={version:VERSION,raceClone:function(){return TEMPLATE?TEMPLAT
  try{if(w&&w.getObjectByName)holder=w.getObjectByName('NR48_CHARGER');}catch(e){}
  var rc=null;try{rc=(window.__RC40&&window.__RC40.pos)?window.__RC40.pos():null;}catch(e){}
  return {version:VERSION,ok:ST.ok,err:ST.err,tris:ST.tris,parts:ST.parts,
-  embeddedChars:(typeof NR_CHARGER_GLB_B64!=='undefined'?NR_CHARGER_GLB_B64.length:0),
+  embeddedChars:(typeof NR_CHARGER_GLB_B64==='string'?NR_CHARGER_GLB_B64.length:0),
   fit:ST.fit,texLoaded:ST.texLoaded,whipSeen:ST.whipSeen,dresses:ST.dresses,holderLive:!!holder,
   whipPos:w?[Math.round(w.position.x),Math.round(w.position.z)]:null,
   playerPos:rc?[rc.x,rc.z]:null,playerCar:rc?rc.car:null,playing:rc?rc.playing:null};
@@ -74693,7 +77653,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave7-contracts-3';
+  var VERSION = 'crashfix-contracts-4';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -74785,6 +77745,18 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave7DistrictEnabled.v1': 'flag-on',
     'dale.wave7KitEnabled.v1': 'flag-on',
     'dale.wave7StreetEnabled.v1': 'flag-on',
+    'dale.crashfixSizingEnabled.v1': 'flag-on',
+    'dale.crashfixBurstsEnabled.v1': 'flag-on',
+    'dale.crashfixResidencyEnabled.v1': 'flag-on',
+    'dale.crashfixHudEnabled.v1': 'flag-on',
+    'dale.crashfixGroundTier.v1': 'flag-on',
+    'dale.crashfixAtlasTier.v1': 'flag-on',
+    'dale.crashfixPrewarm.v1': 'flag-on',
+    'dale.crashfixPartition.v1': 'flag-on',
+    'dale.crashfixDomPayload.v1': 'flag-on',
+    'dale.crashfixSizing.bootState.v1': 'session',
+    'dale.crashfixSizing.crashCount.v1': 'session',
+    'dale.crashfixSizing.lastCrashAt.v1': 'session',
     'dale.u0.off': 'flag-off',
     'dale.wave3Social.v1': 'mirror',
     'dale.econTxLedger.v1': 'mirror',
@@ -74883,7 +77855,8 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     updatePolice: ['base L11384', 'p51-timing L23105', 'fix-police L41939', 'wave0-arrest-routing', 'wave3-police-knowledge'],
     completeJob: ['base L8892', 'r74 L31043', 't75 L31684', 'economy-completion L43975'],
     makeCall: ['base L8859', 'mi94 L35949', 'v2 L38508', 'economy-completion L43910', 'wave0-jobs-trust', 'wave0-economy'],
-    updateOcclusion: ['base', 'wave1-fade', 'wave2-kit', 'wave7-kit-outermost']
+    updateOcclusion: ['base', 'wave1-fade', 'wave2-kit', 'wave7-kit-outermost'],
+    updateMarkers: ['base', 'mission', 'labels-gate', 'crashfix-bursts-pin', 'crashfix-hud-wrap', 'crashfix-hud-restore']
   });
 
   /* ---- C7: prefs (dale.hudPrefs.v1 fields, CONTRACTS.md §7) ---- */
@@ -75065,7 +78038,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 70,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 82,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
