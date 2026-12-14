@@ -38539,6 +38539,426 @@ try{
 
 })();}catch(e){try{console.error('NR race fix module failed',e);}catch(_){}}
 
+/* =====================================================================
+   NORTHERN REIGN TEST-BUILD — WAVE 12 LANE D: RACE SLICE A
+   (__NRWave12Race 'wave12-race-1')  Baseline Wave 11 candidate
+   5562d1d4 (index.html 22,492,236 B). Design: race/DESIGN.md §3.1/§4
+   Wave 12 slice. Lane did NOT edit index.html or publish.
+
+   TWO SELF-CONTAINED BLOCKS, two splice points (see NOTES.md):
+   BLOCK B -> inside the Street Circuit IIFE, immediately AFTER the
+     NR RACE block (after its closing `})();}catch(e){...}` at Wave 11
+     L38540) and BEFORE `window.__DALE_RACE={...}` (L38542). Only
+     there are R/trackList/nr56Gates/gateUpdate/nr58Batch in scope.
+   BLOCK A -> inside the main closure, immediately BEFORE the final
+     whole line `if(window.__daleBoot)window.__daleBoot.gameReady();`
+     (Wave 11 L85850, unique). That is OUTSIDE/after the Wave 0 escrow
+     wraps (L49536+) and the Wave 9 econ wraps (L81850+), so the
+     one-race guard refuses before escrow or ledger can move, and
+     quit/opponent-finish settle through escrow+econ exactly once.
+   Each block refuses to install in the other's scope (scope guard),
+   so a misplaced splice reports itself instead of half-working.
+
+   KILL SWITCH: dale.wave12RaceEnabled.v1 === '0' at boot = exact-off:
+   neither block wraps anything, no DOM, no save writes; only the
+   __NRWave12Race state surface exists. Default ON. HQ registers the
+   key in CONTRACTS + golden in the splice change.
+   Census discipline: no new timer, no new texture, no culling
+   escape, no animation-frame loop in this file (comments included).
+   Identifier census: no figure variable at all in this file.
+   ===================================================================== */
+
+/* ================= BLOCK B — STREET CIRCUIT RESTORE + CENSUS ======== */
+(function () {
+  'use strict';
+  var VERSION = 'wave12-race-1';
+  var KILL_KEY = 'dale.wave12RaceEnabled.v1';
+
+  /* Expected Street Circuit courses, enumerated from initTracks /
+     nr58District / nr58Spotland / nr83Courses / nr85Courses /
+     nr86Intercity (Wave 11 L37647-L37690). [name, closed]. A failed
+     road-name join silently drops a course today; the census makes
+     that visible in __NRRace.state() and golden. */
+  var EXPECTED = [
+    ['Deeplish District Cup', true],
+    ['Newbold Street Cup', true],
+    ['Castleton Roundabout', true],
+    ['Spotland Road Sprint', false],
+    ['Milnrow Road Sprint', false],
+    ['St Mary’s Gate Sprint', false],
+    ['Spotland · Town Centre · Castleton', true],
+    ['Newbold · Deeplish Street Circuit', true],
+    ['Deeplish District Cup · Reverse', true],
+    ['Newbold Street Cup · Reverse', true],
+    ['Deeplish · Terrace Loop', true],
+    ['Middleton · Market Loop', true],
+    ['Newbold · South Loop', true],
+    ['Edenfield Road · Hills Sprint', false],
+    ['Kingsway · Express Sprint', false],
+    ['Manchester Road · Valley Sprint', false],
+    ['Deeplish · Estate Grand Prix', true],
+    ['Newbold · Outer Streets', true],
+    ['Manchester · City Grand Prix', true],
+    ['Roch Valley · Speed Run', false],
+    ['Castleton · Road Rush', false],
+    ['Edenfield · Moorland Run', false],
+    ['Rochdale to Manchester · A664 Sprint', false],
+    ['Rochdale – Manchester · A664 Grand Circuit', true]
+  ];
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function lenBand(len) {
+    if (!fin(len)) return '?';
+    if (len < 600) return 'S';
+    if (len < 1500) return 'M';
+    if (len < 3500) return 'L';
+    return 'XL';
+  }
+  /* Pure census compare: tracks = [{name, closed, len}]. */
+  function censusCompare(tracks) {
+    var byName = {}, dupes = [], i, t;
+    for (i = 0; i < tracks.length; i++) {
+      t = tracks[i];
+      if (!t || typeof t.name !== 'string') continue;
+      if (byName[t.name]) dupes.push(t.name);
+      byName[t.name] = t;
+    }
+    var missing = [], closedMismatch = [], courses = [], present = 0;
+    for (i = 0; i < EXPECTED.length; i++) {
+      var name = EXPECTED[i][0], closed = EXPECTED[i][1], got = byName[name];
+      if (!got) { missing.push(name); continue; }
+      present++;
+      if (!!got.closed !== closed) closedMismatch.push(name);
+      courses.push({ name: name, closed: !!got.closed,
+                     len: fin(got.len) ? Math.round(got.len) : null,
+                     lenBand: lenBand(got.len) });
+    }
+    var extra = [];
+    Object.keys(byName).forEach(function (n) {
+      var known = EXPECTED.some(function (e) { return e[0] === n; });
+      if (!known) extra.push(n);
+    });
+    return { expected: EXPECTED.length, actual: tracks.length,
+             present: present, missing: missing, extra: extra,
+             closedMismatch: closedMismatch, dupes: dupes,
+             courses: courses,
+             ok: missing.length === 0 && closedMismatch.length === 0 &&
+                 dupes.length === 0 };
+  }
+  /* First gate strictly ahead of local progress; finish gate if none. */
+  function gateIndexForProgress(gates, local) {
+    if (!gates || !gates.length) return 0;
+    for (var i = 0; i < gates.length; i++) {
+      if (gates[i] > local + 1) return i;
+    }
+    return gates.length - 1;
+  }
+  /* Barricade solid fingerprint (nrRcSpawnCourse, Wave 11 L38199):
+     hw exactly 2.2, hl = step/2+1 with step clamped 34..56. */
+  function isBarricadeSolid(b) {
+    return !!(b && b.hw === 2.2 && fin(b.hl) && b.hl >= 18 && b.hl <= 29 &&
+              b.inv === undefined && !b.mesh && fin(b.fx) && fin(b.fz));
+  }
+  function classifyBatch(colorHex, geoType) {
+    if (geoType === 'BoxGeometry' &&
+        (colorHex === 0xd43a2a || colorHex === 0xf2f2f2)) return 'barricade';
+    if (colorHex === 0x42e8ff) return 'arrows';
+    return null;
+  }
+
+  var pure = { EXPECTED: EXPECTED, censusCompare: censusCompare,
+               gateIndexForProgress: gateIndexForProgress,
+               isBarricadeSolid: isBarricadeSolid,
+               classifyBatch: classifyBatch, lenBand: lenBand };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { version: VERSION, killKey: KILL_KEY, _pureB: pure };
+  }
+  if (typeof window === 'undefined') return;
+
+  var killOff = false;
+  try { killOff = window.localStorage &&
+          window.localStorage.getItem(KILL_KEY) === '0'; } catch (e) {}
+  var enabled = !killOff;
+  var inSC = false;
+  try {
+    inSC = typeof at === 'function' && typeof projection === 'function' &&
+           typeof nr56Gates === 'function' &&
+           typeof trackList !== 'undefined' && !!window.__NRRace;
+  } catch (e) { inSC = false; }
+
+  var counters = { errors: 0, restores: 0, collapses: 0,
+                   barricadeBatchesSuppressed: 0, solidSuppressions: 0,
+                   censusBuilds: 0 };
+  var lastError = '';
+  function err(where, e) {
+    counters.errors++; lastError = where + ': ' + ((e && e.message) || e);
+  }
+  var batches = [];        /* tagged nr58Batch meshes, pruned on start */
+  var arrowsFor = null;    /* race object arrows were restored for */
+  var heldOffRace = null;  /* barricade solids held off (no visuals) */
+  var censusCache = null, censusCacheLen = -1;
+
+  function cfg() {
+    try { return window.__NRRace && window.__NRRace.config; }
+    catch (e) { return null; }
+  }
+  function census() {
+    try {
+      if (typeof initTracks === 'function') initTracks();
+      var list = (typeof trackList !== 'undefined' && trackList) || [];
+      if (censusCache && censusCacheLen === list.length) return censusCache;
+      counters.censusBuilds++;
+      censusCache = censusCompare(list.map(function (t) {
+        return { name: t.name, closed: t.closed, len: t.len };
+      }));
+      censusCacheLen = list.length;
+      return censusCache;
+    } catch (e) { err('census', e); return { ok: false, error: lastError }; }
+  }
+  function pruneBatches() {
+    batches = batches.filter(function (m) { return m && m.parent; });
+  }
+  function setBatchVisible(kind, vis) {
+    pruneBatches();
+    batches.forEach(function (m) {
+      if (m.userData && m.userData.w12Kind === kind) m.visible = !!vis;
+    });
+  }
+  function gantryMeshes() {
+    var out = [];
+    try {
+      if (typeof R === 'undefined' || !R || !R.group) return out;
+      R.group.children.forEach(function (m) {
+        if (!m || !m.geometry || m.geometry.type !== 'BoxGeometry') return;
+        var p = m.geometry.parameters || {};
+        var post = p.width === 3 && p.height === 26 && p.depth === 3;
+        var banner = p.height === 7 && p.depth === 2 && p.width >= 60;
+        if (post || banner) out.push(m);
+      });
+    } catch (e) { err('gantry-scan', e); }
+    return out;
+  }
+  function setGantryVisible(vis) {
+    gantryMeshes().forEach(function (m) { m.visible = !!vis; });
+  }
+  function barricadeBatchInGroup() {
+    pruneBatches();
+    return batches.some(function (m) {
+      return m.userData && m.userData.w12Kind === 'barricade' &&
+             typeof R !== 'undefined' && R && m.parent === R.group;
+    });
+  }
+  function solidsOff() {
+    var c = cfg();
+    if (!c) return false;
+    if (!c.enabled || c.barricades === false) return true;
+    if (heldOffRace && typeof R !== 'undefined' && heldOffRace === R) {
+      return true;
+    }
+    return false;
+  }
+
+  /* Shipped checkpoint gate check, verbatim logic of Wave 11 L37562
+     (nr81GateCheck before the NR RACE block replaced it with a false
+     stub and lost the original). Golden pins this copy against the
+     shipped line so drift fails loudly. */
+  function shippedGateCheck(t, d, x0, z0, x1, z1, h) {
+    if (![d, x0, z0, x1, z1, h].every(Number.isFinite)) return false;
+    var p = at(t, d), mx = x1 - x0, mz = z1 - z0;
+    var step = Math.hypot(mx, mz);
+    if (step < .001 || step > 80) return false;
+    var advance = mx * p.dx + mz * p.dz;
+    if (advance <= .001 || advance / step < .22 ||
+        Math.sin(h) * p.dx - Math.cos(h) * p.dz < .30) return false;
+    var a = (x0 - p.x) * p.dx + (z0 - p.z) * p.dz, b = a + advance;
+    if (a > 0 || b < 0) return false;
+    var f = clamp(-a / advance, 0, 1), x = x0 + mx * f, z = z0 + mz * f;
+    return Math.abs((x - p.x) * p.dz - (z - p.z) * p.dx) <=
+             nr85GateWidth(t, d) && !footBlocked(x, z);
+  }
+
+  function transition(on) {
+    /* __NRRace enabled toggled. Mid-race only; pre-race the shipped
+       start path already produces the right race either way. */
+    try {
+      if (typeof R === 'undefined' || !R || !R.track || R.mode === 'roam') {
+        return;
+      }
+      var t = R.track, c = cfg();
+      if (!on) {
+        /* Restore shipped checkpoint race exactly: gates, marker,
+           arrows; barricade/gantry visuals hidden, solids inert
+           (NR tick stands down while disabled + SAT guard). */
+        R.gates = nr56Gates(t);
+        var local = 0;
+        try {
+          local = (R.driver && fin(R.driver.progress))
+            ? R.driver.progress - (R.lap || 0) * t.len : 0;
+        } catch (e) {}
+        local = Math.max(0, Math.min(t.len, local));
+        R.gate = gateIndexForProgress(R.gates, local);
+        if (typeof gateUpdate === 'function') gateUpdate();
+        if (arrowsFor !== R && typeof nr58Decorate === 'function') {
+          nr58Decorate(R); /* decorate wrap passes through while off */
+          arrowsFor = R;
+        } else {
+          setBatchVisible('arrows', true);
+        }
+        setBatchVisible('barricade', false);
+        setGantryVisible(false);
+        try {
+          var turn = document.getElementById('nr54Turn');
+          if (turn) turn.style.display = '';
+        } catch (e) {}
+        counters.restores++;
+      } else {
+        R.gates = [t.len]; R.gate = 0;
+        try { if (R.gateMesh) R.gateMesh.visible = false; } catch (e) {}
+        setBatchVisible('arrows', false);
+        setBatchVisible('barricade', !c || c.barricades !== false);
+        setGantryVisible(true);
+        counters.collapses++;
+      }
+    } catch (e) { err('transition', e); }
+  }
+
+  function setBarricades(on) {
+    var c = cfg();
+    if (c) c.barricades = !!on;
+    if (on && typeof R !== 'undefined' && R && R.track &&
+        R.mode !== 'roam' && !barricadeBatchInGroup()) {
+      /* Visuals were suppressed at spawn; solids must not come back
+         without them (invisible walls). Held off for this race. */
+      heldOffRace = R;
+    }
+    if (!on) heldOffRace = null;
+    setBatchVisible('barricade', !!on && (!c || c.enabled !== false));
+    return !!on;
+  }
+
+  var installed = { gateCheck: false, batch: false, sat: false,
+                    setEnabled: false, state: false, start: false };
+  function install() {
+    if (!inSC || installed.gateCheck) return;
+    try {
+      nr81GateCheck = function (t, d, x0, z0, x1, z1, h) {
+        var c = cfg();
+        if (c && c.enabled) return false; /* checkpoints OFF (owner) */
+        return shippedGateCheck(t, d, x0, z0, x1, z1, h);
+      };
+      installed.gateCheck = true;
+    } catch (e) { err('install-gateCheck', e); }
+    try {
+      if (typeof nr58Batch === 'function') {
+        var origBatch = nr58Batch;
+        nr58Batch = function (g, geo, material, parts) {
+          var kind = null;
+          try {
+            var hex = material && material.color &&
+                      material.color.getHex && material.color.getHex();
+            kind = classifyBatch(hex, geo && geo.type);
+          } catch (e) {}
+          var c = cfg();
+          if (kind === 'barricade' && c && c.barricades === false) {
+            counters.barricadeBatchesSuppressed++;
+            try { if (geo) geo.dispose(); } catch (e) {}
+            try { if (material) material.dispose(); } catch (e) {}
+            return undefined;
+          }
+          var m = origBatch.apply(this, arguments);
+          if (m && kind) {
+            m.userData.w12Kind = kind;
+            batches.push(m);
+            if (batches.length > 24) pruneBatches();
+          }
+          return m;
+        };
+        installed.batch = true;
+      }
+    } catch (e) { err('install-batch', e); }
+    try {
+      if (typeof nr43SAT === 'function') {
+        var origSAT = nr43SAT;
+        nr43SAT = function (a, b) {
+          if (enabled && solidsOff() && isBarricadeSolid(b)) {
+            counters.solidSuppressions++;
+            return null;
+          }
+          return origSAT.apply(this, arguments);
+        };
+        installed.sat = true;
+      }
+    } catch (e) { err('install-sat', e); }
+    try {
+      var race = window.__NRRace;
+      if (race && typeof race.setEnabled === 'function' &&
+          !race.setEnabled.__w12) {
+        var origSet = race.setEnabled;
+        var wrappedSet = function (on) {
+          var c = cfg(), was = c ? !!c.enabled : null;
+          var r = origSet.apply(this, arguments);
+          if (enabled && was !== null && was !== !!on) transition(!!on);
+          return r;
+        };
+        wrappedSet.__w12 = true;
+        race.setEnabled = wrappedSet;
+        installed.setEnabled = true;
+      }
+      if (race && typeof race.state === 'function' && !race.state.__w12) {
+        var origState = race.state;
+        var wrappedState = function () {
+          var s = origState.apply(this, arguments) || {};
+          s.courses = census();
+          s.wave12 = { version: VERSION, enabled: enabled,
+                       barricadeSolidsOff: solidsOff(),
+                       counters: counters };
+          return s;
+        };
+        wrappedState.__w12 = true;
+        race.state = wrappedState;
+        installed.state = true;
+      }
+    } catch (e) { err('install-nrrace', e); }
+    try {
+      if (typeof start === 'function') {
+        var origStart = start;
+        start = function () {
+          var r = origStart.apply(this, arguments);
+          arrowsFor = null; heldOffRace = null; pruneBatches();
+          return r;
+        };
+        installed.start = true;
+      }
+    } catch (e) { err('install-start', e); }
+  }
+
+  function scState() {
+    var c = cfg();
+    return { version: VERSION, inSC: inSC, enabled: enabled,
+             killOff: killOff, installed: installed,
+             nrRaceEnabled: c ? !!c.enabled : null,
+             barricades: c ? c.barricades !== false : null,
+             barricadeSolidsOff: solidsOff(),
+             counters: counters, lastError: lastError };
+  }
+  var scApi = { state: scState, census: census,
+                setBarricades: setBarricades,
+                setEnabled: function (on) {
+                  enabled = !!on;
+                  if (enabled) install();
+                  return enabled;
+                },
+                _pure: pure };
+  try {
+    window.__NRWave12RaceParts = window.__NRWave12RaceParts || {};
+    window.__NRWave12RaceParts.sc = scApi;
+    if (window.__NRWave12Race && window.__NRWave12Race._mergeSc) {
+      window.__NRWave12Race._mergeSc(scApi);
+    }
+  } catch (e) {}
+  if (enabled) install();
+})();
+
 window.__DALE_RACE={careerSnapshot:function(){return JSON.parse(JSON.stringify(profile.career));},sessionSnapshot:function(){return nr63Snapshot(R);},sessionProtocol:1,audioPolice:function(){return R&&!R.paused&&!R.finished&&R.count<=0?R.racePolice||[]:[];},active:function(){return !!R;},focus:function(){return R&&R.driver;},lighting:function(){return R?(R.lighting==='night'?22:13):null;},isHidden:function(o){return !!R&&R.hidden.some(function(a){return a[0]===o;});},frame:frame,open:open,quit:abandon,audit:function(){initTracks();return {tracks:trackList.map(function(t){return {name:t.name,len:t.len,closed:t.closed,points:t.p};}),state:R?{racePolice:(R.racePolice||[]).map(function(c){return {mode:c.mode,x:c.x,z:c.z,progress:c.distance};}),intro:R.intro?{phase:R.intro.phase,ready:R.intro.entries.filter(function(e){return e.ready;}).length,total:R.intro.entries.length,visibleDrivers:R.intro.entries.filter(function(e){return e.fig&&e.fig.visible;}).length}:null,mode:R.mode,closedCourse:R.mode!=='roam',hiddenActors:R.hidden.length,count:R.count,elapsed:R.elapsed,x:R.driver.x,z:R.driver.z,speed:speed(R.driver),lap:R.lap,gate:R.gate,rank:rank(),brickCount:R.driver.brickCount,bricks:R.bricks.length,spectators:R.meetCount||0,models:[R.driver].concat(R.bots).map(function(b){return {name:b.name||'YOU',key:b.key,car:nr55CarName(b),model:b.model,visible:!!(b.mesh.getObjectByName('MC65_DRESS')||b.mesh.getObjectByName('NR55_RACE_CHARGER'))};})}:null};}};
 })();
 
@@ -85847,6 +86267,2963 @@ try { install(); } catch (e) { err(e); }
     } catch (e) {}
   }
 })();
+/* ================= BLOCK A — MATE RACES (main closure) ============= */
+(function () {
+  'use strict';
+  var VERSION = 'wave12-race-1';
+  var KILL_KEY = 'dale.wave12RaceEnabled.v1';
+
+  /* Mate pace card, world units/sec nominal. OWNER-FLAGGED numbers
+     (race/DESIGN.md §3.1 proposal, not owner-approved): below the
+     CR64 named tier (Kat 172 / Jam 186 / Sunny 196) so character
+     races stay premium. Shipped wobble factor (0.92+sin(t*.3)*.05,
+     mean 0.92) and damage factor still apply on top, so effective
+     mean pace is card x 0.92: Daz ~155, Mo ~164, Kyle ~173.
+     No rubber-banding term anywhere: pace never reads player
+     position, gap, or progress. */
+  var PACE_CARD = {
+    daz:  { pace: 168, label: 'erratic' },
+    mo:   { pace: 178, label: 'mid' },
+    kyle: { pace: 188, label: 'clean' }
+  };
+  var DEFAULT_PACE = 178;
+  var SHIPPED_DIST_FACTOR = 9; /* shipped: oppDist = oppT * 9 */
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  /* Shipped increment: oppT += dt*speed*wobble*factor, dist = oppT*9.
+     Rescaling the measured delta by pace/(speed*9) replaces the base
+     rate with the card pace while keeping wobble + damage factor. */
+  function paceRatio(pace, shippedSpeed) {
+    var s = fin(shippedSpeed) && shippedSpeed > 0 ? shippedSpeed : 0.9;
+    return pace / (s * SHIPPED_DIST_FACTOR);
+  }
+  function routeLength(pts) {
+    var tot = 0;
+    if (!pts) return 0;
+    for (var i = 0; i < pts.length - 1; i++) {
+      tot += Math.hypot(pts[i + 1][0] - pts[i][0],
+                        pts[i + 1][1] - pts[i][1]);
+    }
+    return tot;
+  }
+  /* Cooldown decision: Rep/loyalty once per mate per day; cash
+     rematches unlimited at the shipped route stake (escalating
+     stake is an owner number, deliberately not invented here). */
+  function cooldownDecision(record, mateId, day) {
+    if (!record || record.day !== day) return { used: false, fresh: true };
+    return { used: !!(record.mates && record.mates[mateId]), fresh: false };
+  }
+
+  var pure = { PACE_CARD: PACE_CARD, DEFAULT_PACE: DEFAULT_PACE,
+               paceRatio: paceRatio, routeLength: routeLength,
+               cooldownDecision: cooldownDecision };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports._pureA = pure;
+    module.exports.paceCard = PACE_CARD;
+  }
+  if (typeof window === 'undefined') return;
+
+  var killOff = false;
+  try { killOff = window.localStorage &&
+          window.localStorage.getItem(KILL_KEY) === '0'; } catch (e) {}
+  var enabled = !killOff;
+  var misplaced = false;
+  try { misplaced = typeof trackList !== 'undefined'; } catch (e) {}
+  var hasSeams = false;
+  try {
+    hasSeams = typeof startRace === 'function' &&
+               typeof updateRace === 'function' &&
+               typeof finishRace === 'function';
+  } catch (e) { hasSeams = false; }
+
+  var counters = { errors: 0, starts: 0, refusedLive: 0,
+                   refusedGuard: 0, oppFinishes: 0, quits: 0,
+                   cooldownSuppressions: 0, paceFrames: 0 };
+  var lastError = '';
+  function err(where, e) {
+    counters.errors++; lastError = where + ': ' + ((e && e.message) || e);
+  }
+  var raceRef = null, ratio = 1, totalLen = 0, quitFlag = false;
+  var lastResult = null, chip = null, chipText = null, chipShown = '';
+
+  function liveRace() {
+    try { return (typeof race !== 'undefined' && race) ? race : null; }
+    catch (e) { return null; }
+  }
+  function cr64Active() {
+    try {
+      return !!(window.__CR64 && window.__CR64.active &&
+                window.__CR64.active());
+    } catch (e) {
+      try {
+        var s = window.__CR64 && window.__CR64.state &&
+                window.__CR64.state();
+        return !!(s && s.race);
+      } catch (e2) { return false; }
+    }
+  }
+  function say(msg) {
+    try { if (typeof toast === 'function') toast(msg); } catch (e) {}
+  }
+  function cooldownRecord(create) {
+    try {
+      if (typeof S === 'undefined' || !S) return null;
+      if (!S.ui || typeof S.ui !== 'object') { if (!create) return null; S.ui = {}; }
+      var r = S.ui.wave12Race;
+      if (!r || typeof r !== 'object' || r.v !== 1) {
+        if (!create) return null;
+        r = { v: 1, day: S.day, mates: {} };
+        S.ui.wave12Race = r;
+      }
+      if (!r.mates || typeof r.mates !== 'object') r.mates = {};
+      if (r.day !== S.day) { r.day = S.day; r.mates = {}; }
+      return r;
+    } catch (e) { err('cooldown-record', e); return null; }
+  }
+
+  /* ---- quit chip: one div, created per race, removed on finish -- */
+  function removeChip() {
+    try { if (chip && chip.parentNode) chip.parentNode.removeChild(chip); }
+    catch (e) {}
+    chip = null; chipText = null; chipShown = '';
+  }
+  function ensureChip() {
+    if (chip || typeof document === 'undefined' || !document.body) return;
+    try {
+      chip = document.createElement('div');
+      chip.id = 'w12RaceHud';
+      chip.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);' +
+        'top:112px;z-index:91;display:flex;align-items:center;gap:10px;' +
+        'background:rgba(12,14,18,.88);color:#f3e9d2;' +
+        'border:1px solid #3a4150;border-radius:999px;' +
+        'padding:4px 6px 4px 16px;font:600 14px "Barlow Condensed",sans-serif;';
+      chipText = document.createElement('span');
+      chip.appendChild(chipText);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Quit · forfeit stake';
+      btn.style.cssText = 'background:#3a1518;color:#f0b9b9;' +
+        'border:1px solid #7a2e2e;border-radius:999px;' +
+        'padding:0 14px;min-height:44px;cursor:pointer;' +
+        'font:600 13px "Barlow Condensed",sans-serif;';
+      btn.addEventListener('click', function () { quit(); });
+      chip.appendChild(btn);
+      document.body.appendChild(chip);
+      chipShown = '';
+    } catch (e) { err('chip', e); chip = null; }
+  }
+  function updateChip(r) {
+    if (!enabled || !r) { removeChip(); return; }
+    ensureChip();
+    if (!chipText) return;
+    var mate = r.mate && r.mate.name ? r.mate.name : 'Mate';
+    var route = r.route && r.route.name ? r.route.name : 'Race';
+    var txt;
+    if (r.phase === 'meet') {
+      txt = '🏁 vs ' + mate + ' · ' + route + ' · £' + r.stake +
+            ' — get to the start line';
+    } else if (r.phase === 'count') {
+      txt = '🏁 vs ' + mate + ' · ' + route + ' — ready…';
+    } else {
+      var frac = totalLen > 0
+        ? Math.max(0, Math.min(100, Math.round(r.oppT * 9 / totalLen * 100)))
+        : 0;
+      txt = '🏁 vs ' + mate + ' · ' + route + ' · £' + r.stake +
+            ' · them ' + frac + '%';
+    }
+    if (txt !== chipShown) { chipShown = txt; chipText.textContent = txt; }
+  }
+
+  function quit() {
+    var r = liveRace();
+    if (!enabled || !r || r.done) return false;
+    counters.quits++;
+    quitFlag = true;
+    say('You bailed — £' + r.stake + ' stake’s gone, pot’s theirs');
+    try { finishRace(false); } catch (e) { err('quit', e); }
+    quitFlag = false;
+    return true;
+  }
+
+  var installed = { start: false, update: false, finish: false,
+                    cr64Start: false };
+  function install() {
+    if (!hasSeams || misplaced || installed.start) return;
+    try {
+      var origStart = startRace;
+      startRace = function (mateId, routeIdx, stake) {
+        if (!enabled) return origStart.apply(this, arguments);
+        if (liveRace()) {
+          counters.refusedLive++;
+          say('Finish this race first — or quit it, our kid');
+          return undefined;
+        }
+        if (cr64Active()) {
+          counters.refusedGuard++;
+          say('Finish the race you’re in first');
+          return undefined;
+        }
+        var before = liveRace();
+        var r = origStart.apply(this, arguments);
+        var now = liveRace();
+        if (now && now !== before) {
+          raceRef = now;
+          var card = PACE_CARD[mateId];
+          var pace = card ? card.pace : DEFAULT_PACE;
+          var speed = null;
+          try {
+            speed = (typeof RACE_SKILL !== 'undefined' &&
+                     RACE_SKILL[mateId]) ? RACE_SKILL[mateId].speed : null;
+          } catch (e) {}
+          ratio = paceRatio(pace, speed);
+          totalLen = routeLength(now.route && now.route.pts);
+          counters.starts++;
+          updateChip(now);
+        }
+        return r;
+      };
+      installed.start = true;
+    } catch (e) { err('install-start', e); }
+    try {
+      var origUpdate = updateRace;
+      updateRace = function (dt) {
+        var before = liveRace();
+        if (!enabled || !before) return origUpdate.apply(this, arguments);
+        if (before !== raceRef) {
+          /* Race started while disabled / by another path: adopt it
+             so pace + opponent-finish still apply from here. */
+          raceRef = before;
+          var id = before.mate && before.mate.id;
+          var card = PACE_CARD[id];
+          var speed = null;
+          try {
+            speed = (typeof RACE_SKILL !== 'undefined' && RACE_SKILL[id])
+              ? RACE_SKILL[id].speed : null;
+          } catch (e) {}
+          ratio = paceRatio(card ? card.pace : DEFAULT_PACE, speed);
+          totalLen = routeLength(before.route && before.route.pts);
+        }
+        var preOppT = before.oppT;
+        var r = origUpdate.apply(this, arguments);
+        var now = liveRace();
+        if (now && now === before && !now.done) {
+          var delta = now.oppT - preOppT;
+          if (delta > 0 && ratio !== 1) {
+            now.oppT = preOppT + delta * ratio;
+            counters.paceFrames++;
+            if (totalLen > 0 && now.route && now.route.pts) {
+              var frac = now.oppT * 9 / totalLen;
+              now.oppCp = Math.max(0, Math.min(now.route.pts.length - 1,
+                Math.floor(frac * (now.route.pts.length - 1))));
+            }
+          }
+          updateChip(now);
+          if (now.phase === 'run' && totalLen > 0 &&
+              now.oppT * 9 >= totalLen) {
+            counters.oppFinishes++;
+            try { finishRace(false); } catch (e) { err('opp-finish', e); }
+          }
+        }
+        return r;
+      };
+      installed.update = true;
+    } catch (e) { err('install-update', e); }
+    try {
+      var origFinish = finishRace;
+      finishRace = function (won) {
+        var r0 = liveRace();
+        if (!enabled || !r0) return origFinish.apply(this, arguments);
+        var mateId = r0.mate && r0.mate.id;
+        var mateName = (r0.mate && r0.mate.name) || mateId;
+        var stake = r0.stake;
+        var repBefore = null, loyaltyBefore = null, used = false;
+        try {
+          if (typeof S !== 'undefined' && S) repBefore = S.rep;
+          if (typeof mateState !== 'undefined' && mateState[mateId]) {
+            loyaltyBefore = mateState[mateId].loyalty;
+          }
+          var rec = cooldownRecord(false);
+          used = cooldownDecision(rec, mateId,
+                   (typeof S !== 'undefined' && S) ? S.day : null).used;
+        } catch (e) { err('finish-pre', e); }
+        var r = origFinish.apply(this, arguments);
+        try {
+          if (used) {
+            /* Cash settlement above is untouched; only the repeat
+               Rep/loyalty drip is held to once per mate per day. */
+            if (repBefore !== null && typeof S !== 'undefined' && S) {
+              S.rep = repBefore;
+            }
+            if (loyaltyBefore !== null &&
+                typeof mateState !== 'undefined' && mateState[mateId]) {
+              mateState[mateId].loyalty = loyaltyBefore;
+            }
+            counters.cooldownSuppressions++;
+            say('Rep/loyalty vs ' + mateName +
+                ' already earned today — cash still counts');
+            try { if (typeof updateHUD === 'function') updateHUD(); }
+            catch (e) {}
+          } else {
+            var rec2 = cooldownRecord(true);
+            if (rec2 && mateId) rec2.mates[mateId] = 1;
+          }
+        } catch (e) { err('finish-post', e); }
+        lastResult = { mate: mateId, won: !!won, quit: quitFlag,
+                       stake: stake, cooldownSuppressed: used };
+        raceRef = null; totalLen = 0; ratio = 1;
+        removeChip();
+        return r;
+      };
+      installed.finish = true;
+    } catch (e) { err('install-finish', e); }
+    try {
+      /* CR64 direction: API entry point. The panel path already
+         refuses internally while a mate race is live (Wave 11
+         L28666); this covers __CR64.startRace callers. */
+      if (window.__CR64 && typeof window.__CR64.startRace === 'function' &&
+          !window.__CR64.startRace.__w12) {
+        var origCr = window.__CR64.startRace;
+        var wrappedCr = function () {
+          if (enabled && liveRace()) {
+            counters.refusedGuard++;
+            say('Finish the race you’re in first');
+            return false;
+          }
+          return origCr.apply(this, arguments);
+        };
+        wrappedCr.__w12 = true;
+        window.__CR64.startRace = wrappedCr;
+        installed.cr64Start = true;
+      }
+    } catch (e) { err('install-cr64', e); }
+  }
+
+  function census() {
+    try {
+      var parts = window.__NRWave12RaceParts;
+      if (parts && parts.sc && parts.sc.census) return parts.sc.census();
+    } catch (e) {}
+    try {
+      if (window.__DALE_RACE && window.__DALE_RACE.audit) {
+        var a = window.__DALE_RACE.audit();
+        var tracks = (a && a.tracks) || [];
+        return { available: true, source: 'dale-race-audit',
+                 actual: tracks.length,
+                 courses: tracks.map(function (t) {
+                   return { name: t.name, closed: !!t.closed,
+                            len: fin(t.len) ? Math.round(t.len) : null };
+                 }) };
+      }
+    } catch (e) { err('census-fallback', e); }
+    return { available: false,
+             reason: 'Street Circuit block not spliced / audit absent' };
+  }
+
+  var scApi = null;
+  try {
+    scApi = window.__NRWave12RaceParts &&
+            window.__NRWave12RaceParts.sc || null;
+  } catch (e) {}
+
+  var api = {
+    version: VERSION,
+    killKey: KILL_KEY,
+    paceCard: PACE_CARD,
+    quit: quit,
+    census: census,
+    setEnabled: function (on) {
+      enabled = !!on;
+      if (!enabled) removeChip();
+      if (enabled) install();
+      if (scApi && scApi.setEnabled) {
+        try { scApi.setEnabled(enabled); } catch (e) {}
+      }
+      return enabled;
+    },
+    setBarricades: function (on) {
+      if (scApi && scApi.setBarricades) return scApi.setBarricades(on);
+      return null;
+    },
+    _mergeSc: function (sc) { scApi = sc; },
+    _pure: pure,
+    state: function () {
+      var r = liveRace();
+      var rec = cooldownRecord(false);
+      return {
+        version: VERSION, killKey: KILL_KEY, enabled: enabled,
+        killOff: killOff, misplaced: misplaced, hasSeams: hasSeams,
+        installed: installed,
+        paceCard: PACE_CARD,
+        cooldown: rec ? { day: rec.day, mates: rec.mates } : null,
+        counters: counters, lastError: lastError,
+        lastResult: lastResult,
+        race: r ? { mate: r.mate && r.mate.id,
+                    route: r.route && r.route.name, phase: r.phase,
+                    stake: r.stake,
+                    oppDist: Math.round(r.oppT * 9),
+                    totalLen: Math.round(totalLen),
+                    oppFrac: totalLen > 0
+                      ? Math.round(r.oppT * 9 / totalLen * 1000) / 1000
+                      : null } : null,
+        sc: scApi ? scApi.state() : null
+      };
+    }
+  };
+  try { window.__NRWave12Race = api; } catch (e) {}
+  if (enabled) install();
+})();
+
+/* Northern Reign TEST-BUILD Wave 12 Lane A — VEHICLE PHYSICS
+   (__NRWave12Vehicle 'wave12-vehicle-1'). Spec 11 + audit/11-vehicles.md
+   Stages 0/2/6 (registry census, per-vehicle distinctness, damage-zone
+   teeth) as a splice module; the shipped chassis core is KEPT, not
+   rebuilt (audit headline verdict).
+   HQ SPLICE: raw JS inside the main closure, immediately before the
+   unique whole line at column 0:
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   (Wave 11 index md5 5562d1d4, that line is unique, grep -cxF = 1.)
+   Must NOT be a separate script block: CARS/CAR_TUNE/DRIVE_TUNE/S/player
+   and every wrapped function are closure-scoped.
+   Kill switch dale.wave12VehicleEnabled.v1, default ON, '0' before boot
+   = exact-off: inert surface, no wraps installed, DRIVE_TUNE untouched,
+   storage read once and never written. HQ registers the kill key in
+   CONTRACTS + golden allowlist and the nine wraps below in the wrap
+   census. No save keys/sections/fields; damage zones are transient
+   runtime state only (scalar S.carDamage remains the saved truth).
+   Fuel stays OUT (owner decision): nothing here reads or writes fuel.
+   OWNER SPEEDS FLAGGED, NEVER CHANGED: this module never writes CARS,
+   CAR_TUNE, traffic/service/police pace or race-bot tune. It snapshots
+   the live tables against the frozen expected table and REPORTS any
+   mismatch in state().ownerSpeeds.mismatches instead of correcting it.
+   Distinctness comes from geometry/response only: per-car wheelbase,
+   mass, grip bias, handbrake character, weight-transfer scale, plus
+   damage zones with handling teeth. All of it is phone-gated (NOTES).
+   Memory-neutral: fixed tables, 4 zone scalars, counters; no timers,
+   DOM, geometry, textures or lights; wraps are arithmetic only and
+   allocate nothing per call (census/state allocate on demand only).
+   One vehicle variable name in this file: `veh`. Detail: NOTES.md. */
+(function () {
+ 'use strict';
+ var VERSION = 'wave12-vehicle-1';
+ var KILL_KEY = 'dale.wave12VehicleEnabled.v1';
+ var SHIPPED_WHEELBASE = 27;
+ /* Per-vehicle distinctness profile (NEW Wave 12 numbers, phone-gated).
+    wb: wheelbase u (shipped: 27 for every car). mass: NR43 collision
+    mass (shipped by body/key class). grip: lateral-grip bias on the
+    shipped align rate. hb: handbrake drift-target character.
+    weight: axle load-transfer deviation scale. */
+ var PROFILE = {
+  battered: { wb: 21,   mass: 0.92, grip: 0.96, hb: 1.06, weight: 1.08,
+    character: 'light, loose, turns in its own length' },
+  hot:      { wb: 21.5, mass: 0.98, grip: 1.03, hb: 1.00, weight: 0.95,
+    character: 'darty hot hatch, eager handbrake' },
+  saloon:   { wb: 24.5, mass: 1.18, grip: 1.00, hb: 0.95, weight: 0.96,
+    character: 'planted M5-class saloon (mass unchanged)' },
+  coupe:    { wb: 24,   mass: 1.08, grip: 0.98, hb: 1.10, weight: 0.98,
+    character: 'long coupe, tail keener than the saloon' },
+  suv:      { wb: 25,   mass: 1.80, grip: 0.94, hb: 0.85, weight: 1.15,
+    character: 'heavy, wide, wallowy; handbrake reluctant (mass unchanged)' },
+  golfr:    { wb: 22,   mass: 1.02, grip: 1.04, hb: 0.92, weight: 0.90,
+    character: "Sunny & Immy's Golf R: AWD-planted, resists sliding" },
+  golfb:    { wb: 22,   mass: 1.02, grip: 1.04, hb: 0.92, weight: 0.90,
+    character: "owner's Lapiz Blue Golf R: same planted character" },
+  c63:      { wb: 24.5, mass: 1.14, grip: 0.97, hb: 1.18, weight: 1.00,
+    character: 'C63: tail-happy, handbrake keenest of the roster' },
+  panamera: { wb: 28.5, mass: 1.24, grip: 1.02, hb: 0.90, weight: 0.92,
+    character: "owner's Panamera: longest wheelbase, limo-calm" }
+ };
+ var PLAYER_KEYS = ['battered', 'hot', 'saloon', 'coupe', 'suv',
+  'golfr', 'golfb', 'c63', 'panamera'];
+ /* Frozen owner-tuned expectations, read from Wave 11 index (CARS
+    L5976-5981 + late registrations golfr L16954, c63/golfb/panamera
+    L18855-18893; CAR_TUNE L6023-6029 + same late lines). Census
+    compares live tables to these and flags drift; it never writes. */
+ var EXPECTED = {
+  battered: { speed: 252, tau: 1.85, brake: 262, revF: 0.27, w: 15,   l: 29,   body: 'hatch',  align: 0.95, steer: 1.00, roll: 1.15 },
+  hot:      { speed: 332, tau: 1.62, brake: 312, revF: 0.28, w: 15.5, l: 30,   body: 'hatch',  align: 1.20, steer: 1.12, roll: 0.85 },
+  saloon:   { speed: 386, tau: 1.50, brake: 322, revF: 0.28, w: 16,   l: 36,   body: 'saloon', align: 1.16, steer: 1.02, roll: 0.68 },
+  coupe:    { speed: 388, tau: 1.52, brake: 318, revF: 0.28, w: 16,   l: 35,   body: 'coupe',  align: 1.12, steer: 0.97, roll: 0.70 },
+  suv:      { speed: 342, tau: 1.78, brake: 278, revF: 0.26, w: 19,   l: 38,   body: 'suv',    align: 0.92, steer: 0.95, roll: 1.50 },
+  golfr:    { speed: 352, tau: 1.52, brake: 330, revF: 0.28, w: 15.8, l: 31,   body: 'hatch',  align: 1.24, steer: 1.10, roll: 0.62 },
+  golfb:    { speed: 352, tau: 1.52, brake: 330, revF: 0.28, w: 15.8, l: 31,   body: 'hatch',  align: 1.24, steer: 1.10, roll: 0.62 },
+  c63:      { speed: 394, tau: 1.48, brake: 326, revF: 0.28, w: 16.5, l: 36,   body: 'coupe',  align: 1.14, steer: 1.00, roll: 0.72 },
+  panamera: { speed: 398, tau: 1.46, brake: 334, revF: 0.28, w: 17.4, l: 42.3, body: 'saloon', align: 1.18, steer: 1.00, roll: 0.60 }
+ };
+ /* Non-player vehicle types (census only; their pace is owner-tuned
+    and untouched): NR44 service slots, police bodies, the race-only
+    Charger variant (nr56Tune multipliers on the saloon key), parked
+    keys, event tow/ambulance bodies. Traffic fleet: 20 slots built
+    before the late car registrations, so keys cycle the 5 base cars
+    and t.key is never set (mass falls back to body) — census truth,
+    not changed here. Tram is rail-bound and excluded. */
+ var SERVICE = {
+  bus:       { w: 17, l: 44, speed: 66, body: 'van' },
+  delivery:  { w: 16, l: 35, speed: 78, body: 'van' },
+  council:   { w: 16, l: 35, speed: 65, body: 'van' },
+  ambulance: { w: 16, l: 36, speed: 90, body: 'van' }
+ };
+ var NON_PLAYER = [
+  { id: 'police-saloon', kind: 'police', w: 16, l: 35, body: 'saloon',
+    note: 'Rochdale + city units; pursuit pace owner-tuned, untouched' },
+  { id: 'police-van', kind: 'police', w: 16, l: 35, body: 'van',
+    note: 'nr40Van body; mass 2.5 via shipped body rule, unchanged' },
+  { id: 'race-charger', kind: 'race-variant', baseKey: 'saloon',
+    note: "Chiko's Charger: top x0.96, tau x1.15, brake x0.86, grip x0.84, mass 1.25 (nr56Tune) — flagged, unchanged" },
+  { id: 'parked', kind: 'parked', keys: ['battered', 'hot', 'saloon'],
+    note: '32 solids at real footprints; Wave 12 mass applies by key' },
+  { id: 'traffic-fleet', kind: 'traffic', slots: 20,
+    keys: ['battered', 'hot', 'saloon', 'coupe', 'suv'],
+    note: 'spawn 85-130 u/s owner-tuned; t.key unset so mass is body-based' },
+  { id: 'event-tow', kind: 'event', w: 16, l: 36, body: 'van',
+    note: 'events-arbiter tow body; staging/timing untouched' },
+  { id: 'event-ambulance', kind: 'event', w: 16, l: 36, body: 'van',
+    note: 'events-arbiter ambulance body; no station anchor (Wave 9 truth)' }
+ ];
+ function fin(v) { return typeof v === 'number' && isFinite(v); }
+ function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+ function profileOf(key) {
+  return (typeof key === 'string' && PROFILE[key]) ? PROFILE[key] : null;
+ }
+ function blankCounters() {
+  return { chassisCalls: 0, wheelbaseSets: 0, axleCalls: 0,
+   driftCalls: 0, lateralCalls: 0, brakeCalls: 0, yawCalls: 0,
+   massCalls: 0, massByKey: 0, contactHits: 0, buildingHits: 0,
+   zoneRecords: 0, zoneResets: 0, errors: 0 };
+ }
+ function create(env) {
+  env = env || {};
+  var enabled = env.enabled !== false;
+  var counters = blankCounters();
+  var wrapsInstalled = { chassis: false, axles: false, drift: false,
+   lateral: false, brake: false, yaw: false, mass: false,
+   contact: false, crash: false };
+  var currentKey = null;
+  var zones = [0, 0, 0, 0]; /* front, rear, left, right (nr61Zone order) */
+  var zoneKey = null;
+  var lastScalar = null;
+  var restoreFn = null;
+  var capturedWheelbase = null;
+  function host(name) {
+   try { return env[name] ? env[name]() : null; }
+   catch (e) { counters.errors++; return null; }
+  }
+  function syncDamage(scalar, key) {
+   if (!fin(scalar)) return;
+   scalar = clamp(scalar, 0, 100);
+   if (key && zoneKey && key !== zoneKey) {
+    zones = [0, 0, 0, 0]; counters.zoneResets++;
+   }
+   if (key) zoneKey = key;
+   if (lastScalar !== null && scalar < lastScalar - 0.5) {
+    /* repair / tow / partial fix: zones shrink with the scalar */
+    var ratio = lastScalar > 0 ? scalar / lastScalar : 0;
+    for (var i = 0; i < 4; i++) zones[i] *= ratio;
+    if (scalar < 1) zones = [0, 0, 0, 0];
+   }
+   lastScalar = scalar;
+  }
+  function recordZone(zone, amount, key, scalar) {
+   if (!enabled) return false;
+   if (!fin(zone) || zone < 0 || zone > 3 || !fin(amount) || amount <= 0) {
+    return false;
+   }
+   syncDamage(fin(scalar) ? scalar : host('scalarDamage'), key || currentKey);
+   zones[zone] = clamp(zones[zone] + amount, 0, 100);
+   counters.zoneRecords++;
+   return true;
+  }
+  function teeth() {
+   var front = zones[0] / 100, rear = zones[1] / 100;
+   var side = Math.max(zones[2], zones[3]) / 100;
+   return {
+    lateral: 1 - 0.08 * front - 0.08 * rear - 0.04 * side,
+    brake: 1 - 0.08 * front,
+    drift: 1 + 0.25 * rear,
+    pull: clamp((zones[3] - zones[2]) / 100, -1, 1) * 0.10
+   };
+  }
+  function keyForChassis(ch) {
+   var table = host('chassisTable'), i;
+   if (table && ch) {
+    for (i = 0; i < PLAYER_KEYS.length; i++) {
+     if (table[PLAYER_KEYS[i]] === ch) return PLAYER_KEYS[i];
+    }
+   }
+   return currentKey;
+  }
+  /* ---- wraps (each: inner first / pass-through when disabled) ---- */
+  function wrapChassis(inner) {
+   wrapsInstalled.chassis = true;
+   return function (key) {
+    var out = inner(key);
+    if (!enabled) return out;
+    counters.chassisCalls++;
+    var prof = profileOf(key);
+    if (prof) {
+     /* nr69Chassis(S.car) / nr69Chassis(player.key) runs once per
+        driving frame before the substeps in BOTH loops, so this is
+        the driven-car identity seam: set that car's wheelbase for
+        the bicycle yaw the loop is about to integrate. Visual-layer
+        calls for other cars may also land here; the next physics
+        frame re-sets it before any yaw is integrated. */
+     currentKey = key;
+     var dtune = host('driveTune');
+     if (dtune && fin(dtune.WHEELBASE)) {
+      if (capturedWheelbase === null) capturedWheelbase = dtune.WHEELBASE;
+      if (dtune.WHEELBASE !== prof.wb) {
+       dtune.WHEELBASE = prof.wb;
+       counters.wheelbaseSets++;
+      }
+     }
+     syncDamage(host('scalarDamage'), key);
+    }
+    return out;
+   };
+  }
+  function wrapAxles(inner) {
+   wrapsInstalled.axles = true;
+   return function (ch, ax) {
+    var out = inner(ch, ax);
+    if (!enabled || !out) return out;
+    counters.axleCalls++;
+    var prof = profileOf(keyForChassis(ch));
+    if (!prof || prof.weight === 1) return out;
+    return {
+     front: clamp(1 + (out.front - 1) * prof.weight, 0.68, 1.32),
+     rear: clamp(1 + (out.rear - 1) * prof.weight, 0.68, 1.32)
+    };
+   };
+  }
+  function wrapDrift(inner) {
+   wrapsInstalled.drift = true;
+   return function (v, vr, hb, donut, brake, gas, steer, s, ch, load) {
+    var out = inner(v, vr, hb, donut, brake, gas, steer, s, ch, load);
+    if (!enabled || !fin(out)) return out;
+    counters.driftCalls++;
+    var prof = profileOf(keyForChassis(ch));
+    var scale = teeth().drift;
+    if (hb && !donut && prof) scale *= prof.hb;
+    return clamp(out * scale, 0, 1);
+   };
+  }
+  function wrapLateral(inner) {
+   wrapsInstalled.lateral = true;
+   return function (tune, s, damage, drift, spin, effort, v, steer) {
+    var out = inner(tune, s, damage, drift, spin, effort, v, steer);
+    if (!enabled || !fin(out)) return out;
+    counters.lateralCalls++;
+    var prof = profileOf(currentKey);
+    return out * (prof ? prof.grip : 1) * teeth().lateral;
+   };
+  }
+  function wrapBrake(inner) {
+   wrapsInstalled.brake = true;
+   return function (tune, s, damage, steer, speed) {
+    var out = inner(tune, s, damage, steer, speed);
+    if (!enabled || !fin(out)) return out;
+    counters.brakeCalls++;
+    /* front-zone teeth only; the owner's brake rate itself is
+       never rewritten (damage already scales it in shipped code) */
+    return out * teeth().brake;
+   };
+  }
+  function wrapYaw(inner) {
+   wrapsInstalled.yaw = true;
+   return function (yaw, v, tyre, s, damage, drift, donut) {
+    var out = inner(yaw, v, tyre, s, damage, drift, donut);
+    if (!enabled || !fin(out) || !fin(v) || Math.abs(v) < 35 || donut > 0.05) {
+     return out;
+    }
+    counters.yawCalls++;
+    var pull = teeth().pull * clamp(Math.abs(v) / 120, 0, 1) *
+     (v < 0 ? -1 : 1);
+    return clamp(out + pull, -2.2, 2.2);
+   };
+  }
+  function wrapMass(inner) {
+   wrapsInstalled.mass = true;
+   return function (spec, key) {
+    if (!enabled) return inner(spec, key);
+    counters.massCalls++;
+    var prof = profileOf(key);
+    if (prof) { counters.massByKey++; return prof.mass; }
+    return inner(spec, key);
+   };
+  }
+  function wrapContact(inner) {
+   wrapsInstalled.contact = true;
+   return function (veh, point, impulse) {
+    var out = inner(veh, point, impulse);
+    if (enabled && veh && veh.mesh && fin(veh.nr61Zone) &&
+        fin(impulse) && fin(veh.inv)) {
+     var mesh = host('playerMesh');
+     if (mesh && veh.mesh === mesh) {
+      var force = impulse * veh.inv;
+      if (force >= 12) {
+       counters.contactHits++;
+       recordZone(veh.nr61Zone,
+        clamp((force - 12) * 0.12, 0.5, 36), currentKey);
+      }
+     }
+    }
+    return out;
+   };
+  }
+  function wrapCrash(inner) {
+   wrapsInstalled.crash = true;
+   return function (impact, other) {
+    if (enabled && other === 'building' && fin(impact)) {
+     /* building hits never reach nr61Contact; infer the zone from
+        the velocity decomposition BEFORE inner runs (a write-off
+        zeroes velocity inside onCrash) */
+     var veh = host('playerRef');
+     if (veh && fin(veh.vx) && fin(veh.vz) && fin(veh.h)) {
+      var fx = Math.sin(veh.h), fz = -Math.cos(veh.h);
+      var rx = Math.cos(veh.h), rz = Math.sin(veh.h);
+      var vf = veh.vx * fx + veh.vz * fz;
+      var vr = veh.vx * rx + veh.vz * rz;
+      var zone = Math.abs(vr) > Math.abs(vf) * 0.9 ?
+       (vr > 0 ? 3 : 2) : (vf >= 0 ? 0 : 1);
+      counters.buildingHits++;
+      recordZone(zone, clamp((impact - 12) * 0.12, 0.5, 36), currentKey);
+     }
+    }
+    return inner(impact, other);
+   };
+  }
+  /* ---- census + owner-speed flagging ---- */
+  function census() {
+   var cars = host('cars') || {};
+   var tunes = host('tunes') || {};
+   var rows = [], mismatches = [], i, key, exp, car, tune, prof, f;
+   var fields = ['speed', 'w', 'l', 'body'];
+   var tuneFields = ['tau', 'brake', 'revF', 'align', 'steer', 'roll'];
+   for (i = 0; i < PLAYER_KEYS.length; i++) {
+    key = PLAYER_KEYS[i]; exp = EXPECTED[key]; prof = PROFILE[key];
+    car = cars[key] || null; tune = tunes[key] || null;
+    var row = { key: key, kind: 'player', character: prof.character,
+     wheelbase: prof.wb, shippedWheelbase: SHIPPED_WHEELBASE,
+     mass: prof.mass, gripBias: prof.grip, handbrake: prof.hb,
+     weightTransfer: prof.weight,
+     owner: { speed: exp.speed, tau: exp.tau, brake: exp.brake,
+      revF: exp.revF, reverseTop: Math.round(exp.speed * exp.revF),
+      mph: Math.round(exp.speed * 0.28) },
+     live: car ? 'present' : 'absent-from-host-table',
+     turningRadiusParking: turningRadius(key) };
+    if (car) {
+     for (f = 0; f < fields.length; f++) {
+      if (car[fields[f]] !== exp[fields[f]]) {
+       mismatches.push({ key: key, field: fields[f],
+        expected: exp[fields[f]], live: car[fields[f]] });
+      }
+     }
+    }
+    if (tune) {
+     for (f = 0; f < tuneFields.length; f++) {
+      if (tune[tuneFields[f]] !== exp[tuneFields[f]]) {
+       mismatches.push({ key: key, field: tuneFields[f],
+        expected: exp[tuneFields[f]], live: tune[tuneFields[f]] });
+      }
+     }
+    }
+    rows.push(row);
+   }
+   var serviceKeys = Object.keys(SERVICE);
+   for (i = 0; i < serviceKeys.length; i++) {
+    var sk = serviceKeys[i], sv = SERVICE[sk];
+    rows.push({ key: 'service-' + sk, kind: 'service', w: sv.w, l: sv.l,
+     body: sv.body, owner: { cruiseSpeed: sv.speed },
+     note: 'NR44 slot; pace owner-tuned, untouched; mass 2.5 shipped' });
+   }
+   for (i = 0; i < NON_PLAYER.length; i++) rows.push(NON_PLAYER[i]);
+   return { rows: rows, playerCount: PLAYER_KEYS.length,
+    serviceCount: serviceKeys.length,
+    nonPlayerCount: NON_PLAYER.length,
+    ownerSpeeds: { flagged: true, changedByThisModule: false,
+     mismatches: mismatches } };
+  }
+  function turningRadius(key, lockRad) {
+   var prof = profileOf(key), exp = EXPECTED[key];
+   if (!prof || !exp) return null;
+   var lock = fin(lockRad) ? lockRad : 0.62 * exp.steer;
+   return prof.wb / Math.tan(lock);
+  }
+  /* Deterministic synthetic trace mirroring the shipped equations
+     (equilibrium chase, brake rate, bicycle yaw, grip bias) for the
+     every-vehicle census. This is a model of the shipped maths, NOT
+     an in-game trace; the rig/phone gate still owns feel proof. */
+  function simulate(key, opts) {
+   opts = opts || {};
+   var exp = EXPECTED[key], prof = profileOf(key);
+   if (!exp || !prof) return null;
+   var dt = fin(opts.dt) ? opts.dt : 1 / 60;
+   var seconds = fin(opts.seconds) ? opts.seconds : 12;
+   var damage = clamp(fin(opts.damage) ? opts.damage : 0, 0, 100);
+   var surfGrip = fin(opts.surfaceGrip) ? opts.surfaceGrip : 1;
+   var topEq = exp.speed * (1 - damage / 160);
+   var vf = 0, t = 0, t90 = null, dist = 0;
+   while (t < seconds) {
+    vf = topEq - (topEq - vf) * Math.exp(-dt / exp.tau);
+    dist += vf * dt; t += dt;
+    if (t90 === null && vf >= 0.9 * topEq) t90 = t;
+   }
+   var brakeRate = exp.brake * surfGrip * (0.78 + 0.22 *
+    clamp(1 - damage * 0.0035, 0.45, 1));
+   var brakeDist = (topEq * topEq) / (2 * brakeRate);
+   var lockTop = 0.62 * exp.steer * (1 - (1 - 0.36)) * (1 - 0.12);
+   var yawAtTop = clamp(topEq * Math.tan(lockTop) / prof.wb, -2.2, 2.2);
+   var gripRate = 5.6 * exp.align * surfGrip * prof.grip *
+    (1 - damage * 0.0035);
+   return { key: key, topEq: topEq, vfAfter: vf, t90: t90,
+    distance: dist, brakeRate: brakeRate, brakeDistFromTop: brakeDist,
+    reverseTop: topEq * exp.revF, turningRadiusParking: turningRadius(key),
+    yawAtTop: yawAtTop, gripRate: gripRate,
+    handbrakeDriftScale: prof.hb, mass: prof.mass, wheelbase: prof.wb };
+  }
+  function state() {
+   var cen = census();
+   var dtune = host('driveTune');
+   return { version: VERSION, killKey: KILL_KEY, enabled: enabled,
+    currentKey: currentKey,
+    wheelbaseNow: dtune && fin(dtune.WHEELBASE) ? dtune.WHEELBASE : null,
+    shippedWheelbase: SHIPPED_WHEELBASE,
+    wrapsInstalled: wrapsInstalled,
+    zones: zones.slice(), zoneKey: zoneKey, teeth: teeth(),
+    census: { player: cen.playerCount, service: cen.serviceCount,
+     nonPlayer: cen.nonPlayerCount, rows: cen.rows.length },
+    ownerSpeeds: cen.ownerSpeeds,
+    saveKeysAdded: [], saveFieldsAdded: [],
+    fuel: 'out-untouched', counters: counters,
+    phoneVerdict: 'owed-every-car' };
+  }
+  function off() {
+   var was = enabled;
+   enabled = false;
+   var dtune = host('driveTune');
+   if (dtune && capturedWheelbase !== null) {
+    dtune.WHEELBASE = capturedWheelbase;
+   }
+   if (restoreFn) { try { restoreFn(); } catch (e) { counters.errors++; } }
+   return { ok: true, enabled: false, wasEnabled: was,
+    wheelbaseRestored: capturedWheelbase };
+  }
+  var api = { version: VERSION, killKey: KILL_KEY,
+   enabled: function () { return enabled; },
+   state: state, census: census, simulate: simulate,
+   turningRadius: turningRadius, profile: profileOf,
+   recordZone: recordZone, syncDamage: syncDamage, teeth: teeth,
+   zones: function () { return zones.slice(); },
+   wrapChassis: wrapChassis, wrapAxles: wrapAxles, wrapDrift: wrapDrift,
+   wrapLateral: wrapLateral, wrapBrake: wrapBrake, wrapYaw: wrapYaw,
+   wrapMass: wrapMass, wrapContact: wrapContact, wrapCrash: wrapCrash,
+   off: off,
+   _setRestore: function (fn) { restoreFn = fn; },
+   selfTest: function () { return selfTest(create); } };
+  return api;
+ }
+ function selfTest(createFn) {
+  var checks = [];
+  function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+  var driveTune = { WHEELBASE: 27 };
+  var cars = {}, tunes = {}, chassisTable = {}, i, key;
+  for (i = 0; i < PLAYER_KEYS.length; i++) {
+   key = PLAYER_KEYS[i];
+   cars[key] = { speed: EXPECTED[key].speed, w: EXPECTED[key].w,
+    l: EXPECTED[key].l, body: EXPECTED[key].body };
+   tunes[key] = { tau: EXPECTED[key].tau, brake: EXPECTED[key].brake,
+    revF: EXPECTED[key].revF, align: EXPECTED[key].align,
+    steer: EXPECTED[key].steer, roll: EXPECTED[key].roll };
+   chassisTable[key] = [1, 1, 1];
+  }
+  var scalar = 0;
+  var api = createFn({ enabled: true,
+   cars: function () { return cars; },
+   tunes: function () { return tunes; },
+   chassisTable: function () { return chassisTable; },
+   driveTune: function () { return driveTune; },
+   scalarDamage: function () { return scalar; },
+   playerMesh: function () { return null; },
+   playerRef: function () { return null; } });
+  var cen = api.census();
+  check('census 9 player + 4 service + 7 non-player rows',
+   cen.playerCount === 9 && cen.serviceCount === 4 &&
+   cen.rows.length === 20);
+  check('owner speeds flagged, zero mismatches on frozen tables',
+   cen.ownerSpeeds.flagged && !cen.ownerSpeeds.changedByThisModule &&
+   cen.ownerSpeeds.mismatches.length === 0);
+  var allSim = PLAYER_KEYS.every(function (k) {
+   var s = api.simulate(k);
+   return s && isFinite(s.vfAfter) && s.vfAfter > 0.99 * s.topEq &&
+    s.t90 > 3 && s.t90 < 5 && isFinite(s.brakeDistFromTop);
+  });
+  check('simulate every player vehicle: top/t90/brake finite', allSim);
+  check('turning radius hot < golf < battered < saloon < panamera',
+   api.turningRadius('hot') < api.turningRadius('golfr') &&
+   api.turningRadius('golfr') < api.turningRadius('battered') &&
+   api.turningRadius('battered') < api.turningRadius('saloon') &&
+   api.turningRadius('saloon') < api.turningRadius('panamera'));
+  check('handbrake character c63 > hot > suv',
+   PROFILE.c63.hb > PROFILE.hot.hb && PROFILE.hot.hb > PROFILE.suv.hb);
+  check('mass order battered < golf < panamera < suv',
+   PROFILE.battered.mass < PROFILE.golfr.mass &&
+   PROFILE.golfr.mass < PROFILE.panamera.mass &&
+   PROFILE.panamera.mass < PROFILE.suv.mass);
+  var wrappedChassis = api.wrapChassis(function (k) {
+   return chassisTable[k] || chassisTable.battered;
+  });
+  wrappedChassis('panamera');
+  check('chassis seam sets panamera wheelbase 28.5',
+   driveTune.WHEELBASE === 28.5 && api.state().currentKey === 'panamera');
+  wrappedChassis('battered');
+  check('chassis seam sets battered wheelbase 21',
+   driveTune.WHEELBASE === 21);
+  var mass = api.wrapMass(function (spec) {
+   return spec && spec.body === 'van' ? 2.5 : 1;
+  });
+  check('mass by key + van fallback untouched',
+   mass({ body: 'hatch' }, 'golfr') === 1.02 &&
+   mass({ body: 'van' }, null) === 2.5);
+  scalar = 40;
+  api.recordZone(0, 50, 'battered', 40);
+  check('front zone teeth cut lateral + brake',
+   api.teeth().lateral < 0.97 && api.teeth().brake === 0.96);
+  scalar = 0; api.syncDamage(0, 'battered');
+  check('repair sync clears zones', api.zones()[0] === 0);
+  var offApi = createFn({ enabled: false,
+   driveTune: function () { return driveTune; } });
+  var offChassis = offApi.wrapChassis(function (k) { return k; });
+  offChassis('panamera');
+  check('exact-off: wheelbase untouched by disabled wrap',
+   driveTune.WHEELBASE === 21 && offApi.state().enabled === false);
+  api.off();
+  check('off() restores shipped wheelbase 27',
+   driveTune.WHEELBASE === 27);
+  var pass = checks.filter(function (c) { return c.ok; }).length;
+  return { ok: pass === checks.length, pass: pass,
+   fail: checks.length - pass, checks: checks };
+ }
+ var killOff = false;
+ try {
+  killOff = typeof localStorage !== 'undefined' &&
+   localStorage.getItem(KILL_KEY) === '0';
+ } catch (e) { killOff = false; }
+ var root = (typeof window !== 'undefined') ? window : null;
+ if (root && !root.__NRWave12Vehicle) {
+  try {
+   var api = create({
+    enabled: !killOff,
+    cars: function () {
+     return (typeof CARS !== 'undefined' && CARS) ? CARS : null;
+    },
+    tunes: function () {
+     return (typeof CAR_TUNE !== 'undefined' && CAR_TUNE) ? CAR_TUNE : null;
+    },
+    chassisTable: function () {
+     return (typeof NR69_CHASSIS !== 'undefined' && NR69_CHASSIS) ?
+      NR69_CHASSIS : null;
+    },
+    driveTune: function () {
+     return (typeof DRIVE_TUNE !== 'undefined' && DRIVE_TUNE) ?
+      DRIVE_TUNE : null;
+    },
+    scalarDamage: function () {
+     return (typeof S !== 'undefined' && S && fin(S.carDamage)) ?
+      S.carDamage : null;
+    },
+    playerMesh: function () {
+     return (typeof player !== 'undefined' && player && player.mesh) ?
+      player.mesh : null;
+    },
+    playerRef: function () {
+     return (typeof player !== 'undefined' && player) ? player : null;
+    }
+   });
+   if (!killOff) {
+    var orig = {}, wrapped = {};
+    function install(name, get, set, wrapFn) {
+     try {
+      var inner = get();
+      if (typeof inner !== 'function') return;
+      orig[name] = inner;
+      wrapped[name] = wrapFn(inner);
+      set(wrapped[name]);
+     } catch (e) { /* missing seam: that wrap stays absent, state says so */ }
+    }
+    install('chassis',
+     function () { return typeof nr69Chassis === 'function' ? nr69Chassis : null; },
+     function (fn) { nr69Chassis = fn; }, api.wrapChassis);
+    install('axles',
+     function () { return typeof nr69Axles === 'function' ? nr69Axles : null; },
+     function (fn) { nr69Axles = fn; }, api.wrapAxles);
+    install('drift',
+     function () { return typeof nr69Drift === 'function' ? nr69Drift : null; },
+     function (fn) { nr69Drift = fn; }, api.wrapDrift);
+    install('lateral',
+     function () { return typeof nr66Lateral === 'function' ? nr66Lateral : null; },
+     function (fn) { nr66Lateral = fn; }, api.wrapLateral);
+    install('brake',
+     function () { return typeof nr66Brake === 'function' ? nr66Brake : null; },
+     function (fn) { nr66Brake = fn; }, api.wrapBrake);
+    install('yaw',
+     function () { return typeof nr66Yaw === 'function' ? nr66Yaw : null; },
+     function (fn) { nr66Yaw = fn; }, api.wrapYaw);
+    install('mass',
+     function () { return typeof nr59Mass === 'function' ? nr59Mass : null; },
+     function (fn) { nr59Mass = fn; }, api.wrapMass);
+    install('contact',
+     function () { return typeof nr61Contact === 'function' ? nr61Contact : null; },
+     function (fn) { nr61Contact = fn; }, api.wrapContact);
+    install('crash',
+     function () { return typeof onCrash === 'function' ? onCrash : null; },
+     function (fn) { onCrash = fn; }, api.wrapCrash);
+    api._setRestore(function () {
+     if (wrapped.chassis && nr69Chassis === wrapped.chassis) nr69Chassis = orig.chassis;
+     if (wrapped.axles && nr69Axles === wrapped.axles) nr69Axles = orig.axles;
+     if (wrapped.drift && nr69Drift === wrapped.drift) nr69Drift = orig.drift;
+     if (wrapped.lateral && nr66Lateral === wrapped.lateral) nr66Lateral = orig.lateral;
+     if (wrapped.brake && nr66Brake === wrapped.brake) nr66Brake = orig.brake;
+     if (wrapped.yaw && nr66Yaw === wrapped.yaw) nr66Yaw = orig.yaw;
+     if (wrapped.mass && nr59Mass === wrapped.mass) nr59Mass = orig.mass;
+     if (wrapped.contact && nr61Contact === wrapped.contact) nr61Contact = orig.contact;
+     if (wrapped.crash && onCrash === wrapped.crash) onCrash = orig.crash;
+    });
+   }
+   root.__NRWave12Vehicle = api;
+  } catch (err) {
+   try {
+    root.__NRWave12Vehicle = {
+     version: VERSION, killKey: KILL_KEY,
+     enabled: function () { return false; },
+     state: function () {
+      return { version: VERSION, enabled: false,
+       error: String((err && err.message) || err) };
+     },
+     census: function () { return { rows: [] }; },
+     off: function () { return { ok: true, enabled: false }; },
+     selfTest: function () {
+      return { ok: false, pass: 0, fail: 1,
+       checks: [{ name: 'boot', ok: false }] };
+     }
+    };
+   } catch (x) {}
+  }
+ }
+ if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { create: create, version: VERSION, killKey: KILL_KEY,
+   profile: PROFILE, expected: EXPECTED, service: SERVICE,
+   nonPlayer: NON_PLAYER, playerKeys: PLAYER_KEYS,
+   selfTest: function () { return selfTest(create); } };
+ }
+})();
+
+/* Northern Reign TEST-BUILD Wave 12 Lane C — combat, GTA-simple.
+   Owner override 2026-12-14 07:26 EST: NO directional / stick-directed
+   punches. Combat stays shipped GTA-simple: soft lock nearest target,
+   one attack button auto-combo, block, dodge, weapons (all already
+   shipped F1-F5). This lane adds weight + readability only:
+   fall/rise arc, block tell + visible parry deflect, balance bite
+   (CF.gameplayStumble flipped, kill-switched) + ring balance read,
+   pressure second token (feint/shove, never a striker), iPhone
+   feedback (whoosh/thud/clack, edge vignette, per-hit toast removal),
+   cast deltas behind a calibration gate (default OFF), police-LOS
+   scatter seam. Damage / HP / stamina / Heat / Tension numbers are
+   NEVER written here. Parley gate, named identities, Sunny labelled
+   placeholder and Panda exclusion are untouched (no wrap on
+   findInteract/doInteract, no identity reads that mutate).
+   Splice: raw JS inside the main closure immediately before the last
+   gameReady line, after wave3 posebus + combat-feel (CF) + wave8
+   charanim, so every wrap below is outermost on its seam.
+   Kill switch: dale.wave12CombatEnabled.v1, default ON, '0' at boot =
+   inert (no wraps, no DOM, CF untouched; pure core still readable).
+   Runtime off() unwraps every seam still outermost, restores the CF
+   flag, ring colour, stamina underline, fall roots and pressure
+   flags — exact Wave 11 behaviour. No new save keys/sections.
+   One figure-variable name in this file: fig. */
+(function () {
+  'use strict';
+  var VERSION = 'wave12-combat-1';
+  var KILL_KEY = 'dale.wave12CombatEnabled.v1';
+
+  /* Flagged numbers (NOTES.md table). Defaults are presentation /
+     menace only; shipped combat numbers are read, never rewritten,
+     except aiCircleR which is swapped for the pressure holder's own
+     brain call and restored in the same tick. */
+  var CFG = {
+    fallDur: 0.28,          /* s, root 0 -> PI/2 ease (was instant) */
+    riseDur: 0.30,          /* s, matches shipped nr128 get-up pose */
+    fallLift: 1.2,          /* world units root lift/settle mid-fall */
+    blockEaseDur: 0.08,     /* s guard-rise tell */
+    deflectDur: 0.22,       /* s visible parry deflect envelope */
+    ringAmberAt: 55,        /* enemy balance <= this: ring amber */
+    ringRedAt: 34,          /* <= this: ring red (= shipped CF.stumbleAt) */
+    pressureRadius: 55,     /* pressure holder circle (shipped circle 82) */
+    feintEvery: 2.6,        /* s between pressure feints */
+    feintDur: 0.38,         /* s feint telegraph pose, no strike */
+    shoveRange: 48,         /* pressure shove reach, player blocking away */
+    shoveDist: 10,          /* world units, shipped collision slide, no dmg */
+    shoveCd: 4,             /* s per pressure holder */
+    scatterRadius: 280,     /* police on-scene radius for scatter */
+    scatterDur: 3.5,        /* s fighters break off */
+    scatterCd: 12,          /* s before a fighter can scatter again */
+    scatterSpeedFrac: 0.8,  /* of shipped aiSpeed */
+    vignetteHoldMs: 60,     /* iOS haptic-fallback edge pulse */
+    castSlew: 0.35,         /* rad/frame cap, same as pose-bus */
+    castCap: 1.35           /* rad cap, same as pose-bus */
+  };
+  var RING_GOLD = 0xe8b33a, RING_COUNTER = 0xffd76a;
+  var RING_AMBER = 0xf08a24, RING_RED = 0xe23b2e, RING_FLASH = 0xffffff;
+  var BOSS_IDS = { chico: 1, sunny: 1, immy: 1 };
+  var CAST_BONES = ['Hips', 'Spine', 'Chest', 'Neck', 'Head',
+    'L_UpperArm', 'R_UpperArm', 'L_Forearm', 'R_Forearm',
+    'L_Thigh', 'R_Thigh', 'L_Shin', 'R_Shin', 'L_Foot', 'R_Foot'];
+
+  function clamp(v, a, b) {
+    v = Number(v);
+    return isFinite(v) ? Math.max(a, Math.min(b, v)) : a;
+  }
+  function fin(v, d) { return (typeof v === 'number' && isFinite(v)) ? v : d; }
+  function smooth(k) { k = clamp(k, 0, 1); return k * k * (3 - 2 * k); }
+  function angDiff(a, b) {
+    var d = a - b;
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d < -Math.PI) d += 2 * Math.PI;
+    return d;
+  }
+
+  /* ---- pure core (node-testable, no host reads) ---- */
+
+  /* Fall/rise root angle. phase: 'fall'|'down'|'rise'|'up', t seconds
+     into the phase. Magnitude is monotonic in each arc and lands on
+     exactly PI/2 (down) / 0 (up) so shipped pose gates that read
+     |rotation.z| keep their meaning at rest. */
+  function fallAngle(phase, t, sign) {
+    var s = sign < 0 ? -1 : 1;
+    if (phase === 'down') return s * Math.PI / 2;
+    if (phase === 'fall') return s * (Math.PI / 2) * smooth(t / CFG.fallDur);
+    if (phase === 'rise') return s * (Math.PI / 2) * (1 - smooth(t / CFG.riseDur));
+    return 0;
+  }
+  function fallLift(phase, t) {
+    if (phase === 'fall') return Math.sin(Math.PI * clamp(t / CFG.fallDur, 0, 1)) * CFG.fallLift;
+    if (phase === 'rise') return Math.sin(Math.PI * clamp(t / CFG.riseDur, 0, 1)) * CFG.fallLift * 0.5;
+    return 0;
+  }
+  /* Which way a body falls: sign of the lateral force component
+     relative to facing. Head-on/back hits keep the shipped +PI/2. */
+  function fallSign(forceAng, facing) {
+    if (!isFinite(forceAng) || !isFinite(facing)) return 1;
+    var side = Math.sin(angDiff(forceAng, facing));
+    return side < -0.25 ? -1 : 1;
+  }
+  function blockEase(prev, blocking, dt) {
+    var step = clamp(dt, 0, 0.05) / CFG.blockEaseDur;
+    return clamp(prev + (blocking ? step : -step), 0, 1);
+  }
+  function ringColour(balance, counter) {
+    if (counter) return RING_COUNTER;
+    if (!isFinite(balance)) return RING_GOLD;
+    if (balance <= CFG.ringRedAt) return RING_RED;
+    if (balance <= CFG.ringAmberAt) return RING_AMBER;
+    return RING_GOLD;
+  }
+  /* Pressure eligibility: a live hostile who is NOT the token holder,
+     never a boss/leader (boss fights: pressure is a crew mate, never
+     a second boss), never down/staggered/retreating. Pure over plain
+     records so the invariant is testable without the game. */
+  function pressureEligible(o) {
+    if (!o || o.aiToken || o.down || !(o.hp > 0)) return false;
+    if (o.aiArch === 'boss') return false;
+    if (o.leaderId && BOSS_IDS[o.leaderId]) return false;
+    if (o.kdT > 0 || o.staggerT > 0 || o.blockStunT > 0 || o.f5Slide) return false;
+    var s = o.aiState;
+    if (s === 'prepare' || s === 'attack' || s === 'retreat' ||
+        s === 'regroup' || s === 'defend' || s === 'recover') return false;
+    return true;
+  }
+  function pickPressure(list, px, pz) {
+    var best = null, bd = Infinity, i, o, d;
+    for (i = 0; i < list.length; i++) {
+      o = list[i];
+      if (!pressureEligible(o)) continue;
+      d = Math.hypot(fin(o.x, 0) - px, fin(o.z, 0) - pz);
+      if (d < bd) { bd = d; best = o; }
+    }
+    return best;
+  }
+  /* Shove only when the player is blocking and the pressure holder is
+     outside the frontal block arc (geometry, not a stat bypass). */
+  function shoveOK(dist, playerBlocking, bearingOffFacing, blockArc) {
+    if (!playerBlocking || dist > CFG.shoveRange) return false;
+    return Math.abs(angDiff(bearingOffFacing, 0)) > (fin(blockArc, 2.70) / 2);
+  }
+  /* Police scatter: on-scene + line of sight + police actually engaged
+     (knowledge state, not omniscience). Leaders never scatter. */
+  function scatterOK(o, dist, los, policeEngaged) {
+    if (!o || o.leaderId || o.down || !(o.hp > 0)) return false;
+    if (!policeEngaged || !los) return false;
+    return dist <= CFG.scatterRadius;
+  }
+  /* Per-hit centre toasts removed in-fight; outcome toasts stay. */
+  function toastSuppressed(msg) {
+    if (typeof msg !== 'string') return false;
+    if (/ hit!$/.test(msg)) return true;
+    if (/ hit! Rival HP /.test(msg)) return true;
+    if (/^Rival hits you! HP /.test(msg)) return true;
+    return false;
+  }
+  /* Cast bone deltas from combat intent. Additive on top of the cast
+     private pose(); attack/block core is NOT doubled (wave3 rule) —
+     these are the FA86-vocabulary deltas (punch twist, guard, fall
+     sprawl) the pose-bus tele/stag/dive/down set lacks. Applied only
+     behind the calibration gate (see create()). */
+  function castDeltas(intent, out) {
+    intent = intent || {};
+    out = out || {};
+    var bones = out.bones || (out.bones = {}), i, nm;
+    for (i = 0; i < CAST_BONES.length; i++) {
+      nm = CAST_BONES[i];
+      if (!bones[nm]) bones[nm] = [0, 0, 0];
+      bones[nm][0] = 0; bones[nm][1] = 0; bones[nm][2] = 0;
+    }
+    out.liftWorld = 0;
+    var atk = clamp(intent.atkP, 0, 1);
+    if (atk > 0.001) {
+      var env = Math.sin(Math.PI * atk);
+      bones.Chest[1] += 0.34 * env;
+      bones.R_UpperArm[0] -= 0.85 * env;
+      bones.R_Forearm[0] += 0.30 * env;
+      bones.L_UpperArm[0] += 0.25 * env;
+      bones.Spine[0] += 0.10 * env;
+    }
+    var blk = clamp(intent.blk, 0, 1);
+    if (blk > 0.001) {
+      bones.L_UpperArm[0] -= 0.55 * blk;
+      bones.R_UpperArm[0] -= 0.55 * blk;
+      bones.L_Forearm[0] -= 0.45 * blk;
+      bones.R_Forearm[0] -= 0.45 * blk;
+      bones.Head[0] += 0.08 * blk;
+      bones.Spine[0] += 0.06 * blk;
+    }
+    var fall = clamp(intent.fall, 0, 1);
+    if (fall > 0.001) {
+      var s = intent.fallSign < 0 ? -1 : 1;
+      bones.Hips[2] += 0.45 * fall * s;
+      bones.Spine[2] += 0.30 * fall * s;
+      bones.L_UpperArm[2] += 0.35 * fall;
+      bones.R_UpperArm[2] -= 0.35 * fall;
+      bones.L_Thigh[0] += 0.18 * fall;
+      bones.R_Thigh[0] -= 0.12 * fall;
+      out.liftWorld -= 1.2 * fall;
+    }
+    for (i = 0; i < CAST_BONES.length; i++) {
+      var arr = bones[CAST_BONES[i]];
+      arr[0] = clamp(arr[0], -CFG.castCap, CFG.castCap);
+      arr[1] = clamp(arr[1], -CFG.castCap, CFG.castCap);
+      arr[2] = clamp(arr[2], -CFG.castCap, CFG.castCap);
+    }
+    out.liftWorld = clamp(out.liftWorld, -2.2, 0.8);
+    return out;
+  }
+  function slewDeltas(bones, prevBones, maxStep) {
+    var capped = 0, limit = maxStep > 0 ? maxStep : CFG.castSlew, i, c;
+    for (i = 0; i < CAST_BONES.length; i++) {
+      var arr = bones[CAST_BONES[i]], prev = prevBones && prevBones[CAST_BONES[i]];
+      if (!arr || !prev) continue;
+      for (c = 0; c < 3; c++) {
+        var d = arr[c] - prev[c];
+        if (d > limit) { arr[c] = prev[c] + limit; capped++; }
+        else if (d < -limit) { arr[c] = prev[c] - limit; capped++; }
+      }
+    }
+    return capped;
+  }
+
+  var core = {
+    version: VERSION, killKey: KILL_KEY, cfg: CFG,
+    fallAngle: fallAngle, fallLift: fallLift, fallSign: fallSign,
+    blockEase: blockEase, ringColour: ringColour,
+    pressureEligible: pressureEligible, pickPressure: pickPressure,
+    shoveOK: shoveOK, scatterOK: scatterOK,
+    toastSuppressed: toastSuppressed,
+    castDeltas: castDeltas, slewDeltas: slewDeltas,
+    castBones: CAST_BONES.slice()
+  };
+
+  /* ---- host-bound layer ---- */
+  function create(env) {
+    env = env || {};
+    var enabled = env.enabled !== false;
+    var installed = false;
+    var castCalibrated = false; /* calibration gate: default OFF */
+    var counts = {
+      falls: 0, rises: 0, deflects: 0, feints: 0, shoves: 0,
+      scatters: 0, whooshes: 0, thuds: 0, clacks: 0, vignettes: 0,
+      toastsSuppressed: 0, pressureGrants: 0, castApplied: 0, errors: 0
+    };
+    var byBody = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+    var tracked = [];      /* figs with fall state, for exact-off restore */
+    var recent = [];       /* {fig,x,z,intent,t} for cast matching, capped */
+    var pressure = null;   /* current pressure holder record */
+    var ringFlashT = 0;
+    var cfPrev = null;     /* CF.gameplayStumble value before we flipped it */
+    var vignetteEl = null, vignetteTimer = 0;
+    var boneCache = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+    var castPrev = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+    var eulerTmp = null, quatTmp = null;
+
+    function host(name) {
+      try { return typeof env[name] === 'function' ? env[name]() : null; }
+      catch (e) { return null; }
+    }
+    function nowS() {
+      var t = host('gameT');
+      return isFinite(t) ? t : 0;
+    }
+    function stateFor(fig) {
+      var st = byBody ? byBody.get(fig) : null;
+      if (!st) {
+        st = { phase: 'up', t: 0, sign: 1, liftApplied: 0, blk: 0,
+               deflectT: 0, feintT: 0, forceAng: NaN, written: 0 };
+        if (byBody) byBody.set(fig, st);
+        tracked.push(fig);
+        if (tracked.length > 64) tracked.splice(0, tracked.length - 64);
+      }
+      return st;
+    }
+    function figOf(o) { return o ? (o.mesh || o.fig || null) : null; }
+
+    /* --- feedback voices: procedural, through the shipped limiter
+       path (nr62Layer -> nr62Bus compressor). Distinct shapes:
+       whoosh = bandpass noise sweep down, thud = low sine drop,
+       clack = short high bandpass tick. Mute/hidden honoured by the
+       shipped nr62On gate inside nr62Layer. --- */
+    function voice(kind, idx) {
+      try {
+        var layer = host('nr62Layer');
+        if (typeof layer !== 'function') return;
+        var sp = { gain: 1, pan: 0 };
+        if (kind === 'whoosh') {
+          layer('noise', 850 + (idx || 0) * 260, 280, 0.14, 0.085, 0, sp, 1.6);
+          counts.whooshes++;
+        } else if (kind === 'thud') {
+          layer('sine', 118, 46, 0.17, 0.20, 0, sp, 0.7);
+          layer('noise', 520, 140, 0.10, 0.10, 0, sp, 0.8);
+          counts.thuds++;
+        } else if (kind === 'clack') {
+          layer('noise', 2700, 1750, 0.055, 0.13, 0, sp, 2.2);
+          layer('triangle', 1150, 820, 0.05, 0.05, 0, sp, 1);
+          counts.clacks++;
+        }
+      } catch (e) { counts.errors++; }
+    }
+    function reducedMotion() {
+      try {
+        var mm = host('matchMedia');
+        return !!(mm && mm('(prefers-reduced-motion: reduce)').matches);
+      } catch (e) { return false; }
+    }
+    function vignette(strength) {
+      /* iPhone: navigator.vibrate is a no-op in iOS Safari, so the
+         hurt/finisher read is a 60ms edge pulse. Honours the shipped
+         haptics toggle (dale.v2.haptics) and reduced-motion. */
+      try {
+        if (reducedMotion()) return;
+        var ls = host('localStorage');
+        if (ls && ls.getItem('dale.v2.haptics') === '0') return;
+        var doc = host('document');
+        if (!doc || !doc.body || !doc.createElement) return;
+        if (!vignetteEl) {
+          vignetteEl = doc.createElement('div');
+          vignetteEl.id = 'nrW12Vignette';
+          vignetteEl.style.cssText = 'position:fixed;inset:0;pointer-events:none;' +
+            'z-index:60;opacity:0;transition:opacity .18s ease-out;' +
+            'background:radial-gradient(ellipse at center,transparent 55%,' +
+            'rgba(160,18,18,.85) 100%)';
+          doc.body.appendChild(vignetteEl);
+        }
+        vignetteEl.style.transition = 'none';
+        vignetteEl.style.opacity = String(clamp(strength, 0, 0.65));
+        counts.vignettes++;
+        if (vignetteTimer) clearTimeout(vignetteTimer);
+        vignetteTimer = setTimeout(function () {
+          if (vignetteEl) {
+            vignetteEl.style.transition = 'opacity .18s ease-out';
+            vignetteEl.style.opacity = '0';
+          }
+        }, CFG.vignetteHoldMs);
+      } catch (e) { counts.errors++; }
+    }
+
+    /* --- animateFigure wrap (outermost): fall/rise root arc, block
+       tell, deflect + feint pose, cast intent record. Additive pose
+       offsets only; the one root write is rotation.z during an arc,
+       landing exactly on the shipped values at rest. --- */
+    function posePass(fig, dt) {
+      var u = fig.userData;
+      if (!u || !fig.rotation || !fig.position) return;
+      var st = stateFor(fig);
+      var step = clamp(dt, 0, 0.05);
+      /* Down intent is the CALLER snapping rotation.z to PI/2. Our own
+         eased rise value also exceeds 1.1 early on, so intent means
+         the incoming angle differs from what we last wrote. */
+      var incomingZ = fin(fig.rotation.z, 0);
+      var downIntent = Math.abs(incomingZ) > 1.1 &&
+        Math.abs(incomingZ - st.written) > 0.01;
+      if (downIntent && st.phase !== 'fall' && st.phase !== 'down') {
+        st.phase = 'fall'; st.t = 0;
+        st.sign = fallSign(st.forceAng, fin(fig.rotation.y, 0) - Math.PI);
+        counts.falls++;
+      } else if (Math.abs(incomingZ) < 0.05 &&
+                 (st.phase === 'down' || st.phase === 'fall')) {
+        /* caller reset rotation.z to 0: get-up. Only start the rise
+           from a settled down or a finished fall; a mid-fall reset
+           (teleport/clear) snaps clean instead of arcing from air. */
+        if (st.phase === 'down' || st.t >= CFG.fallDur) {
+          st.phase = 'rise'; st.t = 0; counts.rises++;
+        } else { st.phase = 'up'; st.t = 0; }
+      }
+      if (st.phase === 'fall') {
+        st.t += step;
+        if (st.t >= CFG.fallDur) st.phase = 'down';
+      } else if (st.phase === 'rise') {
+        st.t += step;
+        if (st.t >= CFG.riseDur) {
+          st.phase = 'up'; st.t = 0; fig.rotation.z = 0;
+        }
+      }
+      if (st.phase !== 'up') {
+        fig.rotation.z = fallAngle(st.phase, st.t, st.sign);
+        st.written = fig.rotation.z;
+        var lift = fallLift(st.phase, st.t);
+        fig.position.y = fin(fig.position.y, 0) + (lift - st.liftApplied);
+        st.liftApplied = lift;
+      } else if (st.liftApplied) {
+        fig.position.y = fin(fig.position.y, 0) - st.liftApplied;
+        st.liftApplied = 0;
+      }
+      /* block tell: guard rises over blockEaseDur instead of snapping.
+         Orig already posed full block; we back the arms off by the
+         un-eased fraction and add chin-tuck as it settles. */
+      st.blk = blockEase(st.blk, !!u.blk && st.phase === 'up', step);
+      if (u.body && u.armL && u.armR && st.phase === 'up') {
+        if (u.blk && st.blk < 1) {
+          var back = 1 - st.blk;
+          u.armL.sh.rotation.x += 1.55 * back;
+          u.armR.sh.rotation.x += 1.40 * back;
+          u.armL.fore.rotation.x += 0.35 * back;
+          u.armR.fore.rotation.x += 0.45 * back;
+        }
+        if (st.blk > 0.01) {
+          u.body.rotation.x += 0.06 * st.blk; /* chin tuck */
+          u.body.position.y -= 0.35 * st.blk;
+        }
+        /* parry deflect: forearm sweep across, readable from above */
+        if (st.deflectT > 0) {
+          st.deflectT = Math.max(0, st.deflectT - step);
+          var de = Math.sin(Math.PI * clamp(1 - st.deflectT / CFG.deflectDur, 0, 1));
+          u.armR.sh.rotation.x -= 0.9 * de;
+          u.armR.fore.rotation.x -= 0.8 * de;
+          u.body.rotation.y += 0.38 * de;
+        }
+        /* pressure feint: telegraph silhouette, no strike behind it */
+        if (st.feintT > 0) {
+          st.feintT = Math.max(0, st.feintT - step);
+          var fe = Math.sin(Math.PI * clamp(1 - st.feintT / CFG.feintDur, 0, 1));
+          u.body.rotation.x -= 0.34 * fe;
+          u.armR.sh.rotation.x -= 1.7 * fe;
+          u.armR.fore.rotation.x -= 0.8 * fe;
+          u.armL.sh.rotation.x -= 1.4 * fe;
+          u.body.position.y -= 1.0 * fe;
+        }
+      }
+      st.written = fin(fig.rotation.z, 0);
+      /* cast intent record (consumed only if calibration gate opens) */
+      var atkDur = Math.max(0.32, fin(u.nr890AtkDuration, 0.32));
+      var intent = {
+        atkP: u.atkT > 0 ? clamp(1 - u.atkT / atkDur, 0, 1) : 0,
+        blk: st.blk,
+        fall: st.phase === 'down' ? 1 :
+          st.phase === 'fall' ? smooth(st.t / CFG.fallDur) :
+          st.phase === 'rise' ? 1 - smooth(st.t / CFG.riseDur) : 0,
+        fallSign: st.sign
+      };
+      var found = null, i;
+      for (i = 0; i < recent.length; i++) if (recent[i].fig === fig) { found = recent[i]; break; }
+      if (found) {
+        found.x = fig.position.x; found.z = fig.position.z;
+        found.intent = intent; found.t = nowS();
+      } else {
+        recent.push({ fig: fig, x: fig.position.x, z: fig.position.z,
+                      intent: intent, t: nowS() });
+        if (recent.length > 24) recent.splice(0, recent.length - 24);
+      }
+    }
+
+    /* --- cast deltas, calibration-gated. Runs in the camPlace wrap
+       after the pose-bus cast pass (ours is outermost). Default OFF:
+       bind mapping is unverifiable in sandbox; HQ opens the gate
+       only after a Chiko closeup calibration. Never faked. --- */
+    function applyCast() {
+      if (!castCalibrated) return 0;
+      var scene = host('scene'), three = host('three');
+      if (!scene || !scene.traverse || !three || !three.Euler || !three.Quaternion) return 0;
+      if (!eulerTmp) { eulerTmp = new three.Euler(); quatTmp = new three.Quaternion(); }
+      var groups = [];
+      try {
+        scene.traverse(function (node) {
+          if (node && node.name === 'NRCastModel' && node.visible !== false &&
+              node.position) groups.push(node);
+        });
+      } catch (e) { return 0; }
+      var applied = 0, gi, ri, bi;
+      for (gi = 0; gi < groups.length; gi++) {
+        var group = groups[gi], best = null, bd = 36;
+        for (ri = 0; ri < recent.length; ri++) {
+          var dx = group.position.x - recent[ri].x;
+          var dz = group.position.z - recent[ri].z;
+          var d2 = dx * dx + dz * dz;
+          if (d2 <= bd) { bd = d2; best = recent[ri]; }
+        }
+        if (!best) continue;
+        var bones = boneCache ? boneCache.get(group) : null;
+        if (!bones) {
+          bones = {};
+          try {
+            group.traverse(function (node) {
+              if (node && node.isBone && CAST_BONES.indexOf(node.name) >= 0 &&
+                  !bones[node.name]) bones[node.name] = node;
+            });
+          } catch (e2) { bones = {}; }
+          if (boneCache) boneCache.set(group, bones);
+        }
+        var deltas = castDeltas(best.intent, null);
+        var prev = castPrev ? castPrev.get(group) : null;
+        if (prev) slewDeltas(deltas.bones, prev, CFG.castSlew);
+        var nextPrev = {};
+        for (bi = 0; bi < CAST_BONES.length; bi++) {
+          nextPrev[CAST_BONES[bi]] = deltas.bones[CAST_BONES[bi]].slice();
+        }
+        if (castPrev) castPrev.set(group, nextPrev);
+        var any = false;
+        for (bi = 0; bi < CAST_BONES.length; bi++) {
+          var bone = bones[CAST_BONES[bi]], arr = deltas.bones[CAST_BONES[bi]];
+          if (!bone || !bone.quaternion ||
+              typeof bone.quaternion.multiply !== 'function') continue;
+          if (Math.abs(arr[0]) < 0.0005 && Math.abs(arr[1]) < 0.0005 &&
+              Math.abs(arr[2]) < 0.0005) continue;
+          eulerTmp.set(arr[0], arr[1], arr[2]);
+          quatTmp.setFromEuler(eulerTmp);
+          bone.quaternion.multiply(quatTmp);
+          any = true;
+        }
+        if (any) { applied++; counts.castApplied++; }
+      }
+      return applied;
+    }
+    function calibration() {
+      var bus = host('poseBus');
+      var scene = host('scene'), groups = 0;
+      if (scene && scene.traverse) {
+        try {
+          scene.traverse(function (node) {
+            if (node && node.name === 'NRCastModel') groups++;
+          });
+        } catch (e) { groups = -1; }
+      }
+      return {
+        gateOpen: castCalibrated,
+        poseBusCore: !!(bus && bus.core && bus.core.castDeltas),
+        castGroups: groups,
+        bones: CAST_BONES.length,
+        slewCap: CFG.castSlew,
+        note: 'gate stays closed until HQ Chiko closeup calibration'
+      };
+    }
+
+    /* --- pressure holder + scatter, around the shipped brain.
+       Invariants: aiTokens / strike gap untouched; pressure holder
+       never holds a token, never enters prepare/attack (brain only
+       prepares token holders), feint resolves no strike. --- */
+    function refreshPressure() {
+      var listFn = host('combatHostiles');
+      var player = host('player');
+      if (typeof listFn !== 'function' || !player) { pressure = null; return; }
+      var records = listFn().map(function (h) { return h.o; });
+      var next = pickPressure(records, fin(player.x, 0), fin(player.z, 0));
+      if (next !== pressure) {
+        if (pressure) pressure.w12Pressure = false;
+        pressure = next;
+        if (pressure) { pressure.w12Pressure = true; counts.pressureGrants++; }
+      }
+    }
+    function policeEngaged() {
+      var police = host('police');
+      if (!police) return null;
+      var st = police.ai && police.ai.state;
+      var engaged = police.mode === 'chase' || police.mode === 'pullover' ||
+        st === 'INVESTIGATE' || st === 'PURSUE' || st === 'SEARCH' || st === 'ARREST';
+      return engaged ? police : null;
+    }
+    function brainWrap(orig) {
+      return function (o, dt, tx, tz, arch, land) {
+        var step = clamp(dt, 0, 0.08);
+        /* scatter seam: break off before the brain decides */
+        try {
+          if (o && o.w12ScatterT > 0) {
+            o.w12ScatterT = Math.max(0, o.w12ScatterT - step);
+            o.aiToken = false;
+            if (o.mesh && o.mesh.userData) {
+              o.mesh.userData.teleT = 0; o.mesh.userData.atkT = 0;
+            }
+            var moveFn = host('combatAIMove');
+            var combatCfg = host('COMBAT');
+            var speed = ((combatCfg && combatCfg.aiSpeed &&
+              combatCfg.aiSpeed[o.aiArch || arch]) || 160) * CFG.scatterSpeedFrac;
+            var away = Math.atan2(o.x - tx, o.z - tz);
+            if (typeof moveFn === 'function') moveFn(o, away, speed * step);
+            o.aiSpeedNow = speed;
+            o.aiState = 'retreat';
+            return;
+          }
+          var police = policeEngaged();
+          if (police && o && !(o.w12ScatterCdT > nowS())) {
+            var dist = Math.hypot(o.x - police.x, o.z - police.z);
+            var losFn = host('combatLOS');
+            var los = typeof losFn === 'function' &&
+              losFn(police.x, police.z, o.x, o.z);
+            if (scatterOK(o, dist, los, true)) {
+              o.w12ScatterT = CFG.scatterDur;
+              o.w12ScatterCdT = nowS() + CFG.scatterCd;
+              o.aiToken = false;
+              if (pressure === o) { o.w12Pressure = false; pressure = null; }
+              counts.scatters++;
+              return;
+            }
+          }
+        } catch (e) { counts.errors++; }
+        /* pressure holder circles tighter: swap the shipped radius
+           for this one brain call, restore in the same tick */
+        var combatCfg2 = host('COMBAT');
+        var swapped = false, prevRadius = 0;
+        if (o && o.w12Pressure && combatCfg2) {
+          prevRadius = combatCfg2.aiCircleR;
+          combatCfg2.aiCircleR = CFG.pressureRadius;
+          swapped = true;
+        }
+        var ret;
+        try { ret = orig.apply(this, arguments); }
+        finally { if (swapped) combatCfg2.aiCircleR = prevRadius; }
+        /* feint + shove after the brain has moved him */
+        try {
+          if (o && o.w12Pressure && o.aiState === 'circle') {
+            var fig = figOf(o);
+            var st2 = fig ? stateFor(fig) : null;
+            var d = Math.hypot(tx - o.x, tz - o.z);
+            if (st2 && d < 78 && nowS() >= (o.w12FeintAt || 0)) {
+              st2.feintT = CFG.feintDur;
+              o.w12FeintAt = nowS() + CFG.feintEvery;
+              counts.feints++;
+            }
+            var combat = host('combat');
+            var faceFn = host('combatFaceAng');
+            if (combat && typeof faceFn === 'function' &&
+                nowS() >= (o.w12ShoveAt || 0)) {
+              var bearing = Math.atan2(o.x - tx, o.z - tz);
+              var off = angDiff(bearing, faceFn());
+              var arc = combatCfg2 ? combatCfg2.blockArc : 2.70;
+              if (shoveOK(d, !!combat.blocking, off, arc)) {
+                var slide = host('combatKnockSlidePlayer');
+                if (typeof slide === 'function') {
+                  slide(Math.atan2(tx - o.x, tz - o.z), CFG.shoveDist);
+                  o.w12ShoveAt = nowS() + CFG.shoveCd;
+                  counts.shoves++;
+                }
+              }
+            }
+          }
+        } catch (e2) { counts.errors++; }
+        return ret;
+      };
+    }
+
+    /* --- ring balance read + player balance underline, after the
+       shipped updateCombatF1 has positioned/coloured the ring --- */
+    function ringRead(dt) {
+      try {
+        var combat = host('combat'), ring = host('targetRing');
+        if (ringFlashT > 0) ringFlashT = Math.max(0, ringFlashT - clamp(dt, 0, 0.08));
+        if (ring && ring.material && ring.material.color &&
+            typeof ring.material.color.setHex === 'function' &&
+            combat && combat.target && combat.target.o) {
+          var o = combat.target.o;
+          var fig = figOf(o);
+          var bal = fig && fig.userData && fig.userData.cf ?
+            fig.userData.cf.balance : NaN;
+          var hex = ringFlashT > 0 ? RING_FLASH :
+            ringColour(bal, combat.counterT > 0);
+          ring.material.color.setHex(hex);
+          /* rival HP read lives on the ring now the toast is gone */
+          var hpFrac = o.maxHp > 0 ? clamp(o.hp / o.maxHp, 0, 1) : 1;
+          ring.material.opacity = 0.45 + 0.45 * hpFrac;
+        }
+        var doc = host('document');
+        var player = host('player');
+        if (doc && doc.getElementById && player && player.fig &&
+            player.fig.userData && player.fig.userData.cf) {
+          var outer = doc.getElementById('stamOuter');
+          if (outer && outer.style) {
+            var low = player.fig.userData.cf.balance <= CFG.ringRedAt;
+            outer.style.boxShadow = low ?
+              '0 2px 0 0 rgba(226,59,46,' +
+                (0.55 + 0.35 * Math.sin(nowS() * 9)) + ')' : '';
+          }
+        }
+      } catch (e) { counts.errors++; }
+    }
+
+    var seams = [
+      { name: 'animateFigure', get: 'getAnimate', set: 'setAnimate',
+        wrap: function (orig) {
+          return function (fig, dt, speed, run, dive, ambient) {
+            var ret = orig.apply(this, arguments);
+            try { if (fig) posePass(fig, dt); } catch (e) { counts.errors++; }
+            return ret;
+          };
+        } },
+      { name: 'camPlace', get: 'getCamPlace', set: 'setCamPlace',
+        wrap: function (orig) {
+          return function () {
+            var ret = orig.apply(this, arguments);
+            try { applyCast(); } catch (e) { counts.errors++; }
+            return ret;
+          };
+        } },
+      { name: 'combatBrain', get: 'getBrain', set: 'setBrain', wrap: brainWrap },
+      { name: 'combatAITokens', get: 'getTokens', set: 'setTokens',
+        wrap: function (orig) {
+          return function () {
+            var ret = orig.apply(this, arguments);
+            try { refreshPressure(); } catch (e) { counts.errors++; }
+            return ret;
+          };
+        } },
+      { name: 'updateCombatF1', get: 'getUpdateF1', set: 'setUpdateF1',
+        wrap: function (orig) {
+          return function (dt) {
+            var ret = orig.apply(this, arguments);
+            ringRead(dt);
+            return ret;
+          };
+        } },
+      { name: 'nr130BeginSwing', get: 'getBeginSwing', set: 'setBeginSwing',
+        wrap: function (orig) {
+          return function (heavy) {
+            var ok = orig.apply(this, arguments);
+            try {
+              if (ok) {
+                var combat = host('combat');
+                voice('whoosh', heavy ? 2 : (combat ? combat.curIdx || 0 : 0));
+              }
+            } catch (e) { counts.errors++; }
+            return ok;
+          };
+        } },
+      { name: 'combatApplyHit', get: 'getApplyHit', set: 'setApplyHit',
+        wrap: function (orig) {
+          return function (h, f5Factor) {
+            var hpBefore = h && h.o ? h.o.hp : null;
+            var pReact = host('pReact');
+            var stagBefore = pReact ? fin(pReact.staggerT, 0) : 0;
+            var ret = orig.apply(this, arguments);
+            try {
+              if (h && h.o) {
+                var fig = figOf(h.o);
+                var player = host('player');
+                if (fig && player) {
+                  var st = stateFor(fig);
+                  st.forceAng = Math.atan2(h.o.x - player.x, h.o.z - player.z);
+                }
+                if (hpBefore !== null && h.o.hp < hpBefore) {
+                  var combat = host('combat');
+                  if (combat && (combat.curIdx === 2 || combat.f5Heavy)) {
+                    voice('thud', 2);
+                    vignette(0.32);
+                  }
+                  if (h.o.blocking) voice('clack', 0);
+                } else if (pReact && fin(pReact.staggerT, 0) > stagBefore) {
+                  /* enemy parry: hp untouched, player staggered.
+                     Make it visible on the body + ring, not feed-only. */
+                  if (fig) stateFor(fig).deflectT = CFG.deflectDur;
+                  ringFlashT = CFG.deflectDur;
+                  voice('clack', 0);
+                  counts.deflects++;
+                }
+              }
+            } catch (e) { counts.errors++; }
+            return ret;
+          };
+        } },
+      { name: 'combatPlayerHit', get: 'getPlayerHit', set: 'setPlayerHit',
+        wrap: function (orig) {
+          return function (attackerO, heavy, dmg) {
+            var ret = orig.apply(this, arguments);
+            try {
+              var player = host('player'), combat = host('combat');
+              if (player && player.fig && attackerO) {
+                var st = stateFor(player.fig);
+                st.forceAng = Math.atan2(player.x - attackerO.x,
+                                         player.z - attackerO.z);
+              }
+              if (ret > 0) {
+                if (combat && combat.blocking) voice('clack', 0);
+                else { voice('thud', heavy ? 2 : 0); vignette(heavy ? 0.55 : 0.42); }
+              } else if (attackerO && attackerO.f5ParryStagT > 0 &&
+                         combat && combat.counterT > 0) {
+                /* player parry landed: deflect pose + clack + ring flash */
+                if (player && player.fig) {
+                  stateFor(player.fig).deflectT = CFG.deflectDur;
+                }
+                ringFlashT = CFG.deflectDur;
+                voice('clack', 0);
+                counts.deflects++;
+              }
+            } catch (e) { counts.errors++; }
+            return ret;
+          };
+        } },
+      { name: 'toast', get: 'getToast', set: 'setToast',
+        wrap: function (orig) {
+          return function (msg) {
+            try {
+              if (toastSuppressed(msg)) {
+                var listFn = host('combatHostiles');
+                if (typeof listFn === 'function' && listFn().length > 0) {
+                  counts.toastsSuppressed++;
+                  return undefined;
+                }
+              }
+            } catch (e) { counts.errors++; }
+            return orig.apply(this, arguments);
+          };
+        } }
+    ];
+
+    function install() {
+      if (!enabled || installed) return false;
+      var did = false, i;
+      for (i = 0; i < seams.length; i++) {
+        var seam = seams[i];
+        var cur = null;
+        try { cur = typeof env[seam.get] === 'function' ? env[seam.get]() : null; }
+        catch (e) { cur = null; }
+        if (typeof cur !== 'function' || cur.__nrW12Wrapped) continue;
+        seam.orig = cur;
+        seam.wrapped = seam.wrap(cur);
+        seam.wrapped.__nrW12Wrapped = true;
+        try {
+          env[seam.set](seam.wrapped);
+          did = true;
+        } catch (e2) { seam.orig = null; seam.wrapped = null; }
+      }
+      /* balance bite: flip the shipped combat-feel switch, remember
+         the prior value so off() restores it exactly */
+      try {
+        var cf = host('cfConfig');
+        if (cf && cfPrev === null) {
+          cfPrev = !!cf.gameplayStumble;
+          cf.gameplayStumble = true;
+        }
+      } catch (e3) { counts.errors++; }
+      installed = did;
+      return did;
+    }
+    function off() {
+      var restored = [], i;
+      for (i = 0; i < seams.length; i++) {
+        var seam = seams[i];
+        try {
+          if (seam.wrapped && typeof env[seam.get] === 'function' &&
+              env[seam.get]() === seam.wrapped &&
+              typeof env[seam.set] === 'function') {
+            env[seam.set](seam.orig);
+            restored.push(seam.name);
+          }
+        } catch (e) { /* keep unwrapping the rest */ }
+        seam.wrapped = null; seam.orig = null;
+      }
+      try {
+        var cf = host('cfConfig');
+        if (cf && cfPrev !== null) { cf.gameplayStumble = cfPrev; cfPrev = null; }
+      } catch (e2) { counts.errors++; }
+      if (pressure) { pressure.w12Pressure = false; pressure = null; }
+      /* fall roots back to shipped intent values, lift removed */
+      for (i = 0; i < tracked.length; i++) {
+        var fig = tracked[i];
+        var st = byBody ? byBody.get(fig) : null;
+        if (!st || !fig.rotation) continue;
+        if (st.phase === 'fall' || st.phase === 'down') {
+          fig.rotation.z = Math.PI / 2;
+        } else if (st.phase === 'rise') {
+          fig.rotation.z = 0;
+        }
+        if (st.liftApplied && fig.position) {
+          fig.position.y = fin(fig.position.y, 0) - st.liftApplied;
+          st.liftApplied = 0;
+        }
+        st.phase = 'up'; st.t = 0; st.blk = 0; st.deflectT = 0; st.feintT = 0;
+      }
+      ringFlashT = 0;
+      try {
+        var ring = host('targetRing');
+        if (ring && ring.material && ring.material.color) {
+          ring.material.color.setHex(RING_GOLD);
+          ring.material.opacity = 0.8;
+        }
+        var doc = host('document');
+        if (doc && doc.getElementById) {
+          var outer = doc.getElementById('stamOuter');
+          if (outer && outer.style) outer.style.boxShadow = '';
+        }
+        if (vignetteEl) vignetteEl.style.opacity = '0';
+      } catch (e3) { counts.errors++; }
+      installed = false;
+      return restored;
+    }
+    function state() {
+      var cf = host('cfConfig');
+      return {
+        version: VERSION, killKey: KILL_KEY, enabled: enabled,
+        installed: installed,
+        wraps: seams.filter(function (s) { return !!s.wrapped; })
+          .map(function (s) { return s.name; }),
+        balanceBite: cf ? !!cf.gameplayStumble : null,
+        pressure: !!pressure,
+        castCalibrated: castCalibrated,
+        counts: counts
+      };
+    }
+    return {
+      version: VERSION, core: core, install: install, off: off,
+      on: function () { enabled = true; return install(); },
+      state: state, calibration: calibration,
+      calibrateCast: function (v) { castCalibrated = !!v; return castCalibrated; }
+    };
+  }
+
+  var api = { version: VERSION, core: core, create: create };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave12Combat) return;
+  var killed = false;
+  try {
+    killed = (typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0');
+  } catch (e) { killed = false; }
+  var layer = create({
+    enabled: !killed,
+    gameT: function () { return (typeof gameT !== 'undefined') ? gameT : 0; },
+    player: function () { return (typeof player !== 'undefined') ? player : null; },
+    combat: function () { return (typeof combat !== 'undefined') ? combat : null; },
+    pReact: function () { return (typeof pReact !== 'undefined') ? pReact : null; },
+    COMBAT: function () { return (typeof COMBAT !== 'undefined') ? COMBAT : null; },
+    police: function () { return (typeof police !== 'undefined') ? police : null; },
+    combatHostiles: function () {
+      return (typeof combatHostiles === 'function') ? combatHostiles : null;
+    },
+    combatLOS: function () {
+      return (typeof combatLOS === 'function') ? combatLOS : null;
+    },
+    combatAIMove: function () {
+      return (typeof combatAIMove === 'function') ? combatAIMove : null;
+    },
+    combatKnockSlidePlayer: function () {
+      return (typeof combatKnockSlidePlayer === 'function') ?
+        combatKnockSlidePlayer : null;
+    },
+    combatFaceAng: function () {
+      return (typeof combatFaceAng === 'function') ? combatFaceAng : null;
+    },
+    targetRing: function () {
+      return (typeof targetRing !== 'undefined') ? targetRing : null;
+    },
+    cfConfig: function () {
+      return (window.__NRCF && window.__NRCF.config) || null;
+    },
+    poseBus: function () { return window.__NRPoseBus || null; },
+    scene: function () { return (typeof scene !== 'undefined') ? scene : null; },
+    three: function () { return (typeof THREE !== 'undefined') ? THREE : null; },
+    nr62Layer: function () {
+      return (typeof nr62Layer === 'function') ? nr62Layer : null;
+    },
+    document: function () { return document; },
+    localStorage: function () { return localStorage; },
+    matchMedia: function () {
+      return window.matchMedia ? window.matchMedia.bind(window) : null;
+    },
+    getAnimate: function () {
+      return (typeof animateFigure === 'function') ? animateFigure : null;
+    },
+    setAnimate: function (fn) { animateFigure = fn; },
+    getCamPlace: function () {
+      return (typeof camPlace === 'function') ? camPlace : null;
+    },
+    setCamPlace: function (fn) { camPlace = fn; },
+    getBrain: function () {
+      return (typeof combatBrain === 'function') ? combatBrain : null;
+    },
+    setBrain: function (fn) { combatBrain = fn; },
+    getTokens: function () {
+      return (typeof combatAITokens === 'function') ? combatAITokens : null;
+    },
+    setTokens: function (fn) { combatAITokens = fn; },
+    getUpdateF1: function () {
+      return (typeof updateCombatF1 === 'function') ? updateCombatF1 : null;
+    },
+    setUpdateF1: function (fn) { updateCombatF1 = fn; },
+    getBeginSwing: function () {
+      return (typeof nr130BeginSwing === 'function') ? nr130BeginSwing : null;
+    },
+    setBeginSwing: function (fn) { nr130BeginSwing = fn; },
+    getApplyHit: function () {
+      return (typeof combatApplyHit === 'function') ? combatApplyHit : null;
+    },
+    setApplyHit: function (fn) { combatApplyHit = fn; },
+    getPlayerHit: function () {
+      return (typeof combatPlayerHit === 'function') ? combatPlayerHit : null;
+    },
+    setPlayerHit: function (fn) { combatPlayerHit = fn; },
+    getToast: function () {
+      return (typeof toast === 'function') ? toast : null;
+    },
+    setToast: function (fn) { toast = fn; }
+  });
+  window.__NRWave12Combat = layer;
+  try { layer.install(); } catch (e2) { /* absence is tolerated */ }
+})();
+
+/* ================= WAVE 12 LANE B — COCKPIT / CAMERA =================
+   Northern Reign test-build. Baseline index.html Wave 11 md5
+   5562d1d4eef0832c488710b1faf6186a (read-only here; re-verified
+   unchanged after this lane's work, see NOTES.md).
+
+   HQ SPLICE: raw JS inside the main IIFE, immediately BEFORE the
+   exact whole line at column 0 (unique in baseline, L85850):
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   and AFTER wave5 cockpit, wave9 cockpit and wave11 kitstreet —
+   this lane is the OUTERMOST camPlace wrap (+1 in the CONTRACTS
+   wrap census; HQ registers it plus the kill key in the same
+   change). If another Wave 12 lane wraps camPlace, splice this
+   lane after it: the fallback override and the pull arbitrator
+   must see the final inner placement. It must NOT be a separate
+   <script>: CAM_VIEWS/camPlace/camera/camModeIdx/S/footMode/
+   player/carSpec/feedPush/bMeshes/buildings/PARKED_SOLIDS/occT/
+   fitCamera/THREE are IIFE-scoped.
+
+   WHAT WAS STILL WRONG (plain words):
+   1. Every procedural body already has a cockpit (saloon wave5;
+      hatch/coupe/suv/van wave9). The REMAINING cases fell back
+      with one generic line or none: GLB-dressed cars (incl. the
+      saloon, which wave9 delegates and wave5 only generic-lines),
+      unknown/future body types, missing spec/mesh/glass/wheels.
+      Worse, wave5/wave9 dress detection only checks DIRECT
+      children, so a dress shell nested one group deeper would
+      pass as procedural and the eye would sit inside an opaque
+      model shell (Wave 10 deferred "cockpit nested hide").
+   2. Chase occlusion had three holes: (a) updateOcclusion's
+      fast 0.065 s retest keys off camModeIdx()===length-1,
+      which stopped being CHASE when COCKPIT was appended at 7 —
+      chase fade retests at the slow 0.12 s cadence; (b) the
+      shipped pull-in is driving-only, so foot chase (low camera
+      behind the character) can be fully hidden by a building;
+      (c) parked cars/vans never pull in either chase, and the
+      merged unfadeable nr26 buildings have no pull-in in the
+      low north-up STREET/CLOSE views (audit 12 §1.3).
+   3. Mirrors are a fake gradient wash (wave5/wave9, honestly
+      labelled in their state()) but the player was never told.
+
+   WHAT THIS LANE DOES (one outermost wrap, inner called first
+   exactly once, every frame, untouched arguments):
+   - Classifies the current car (bounded recursive dress scan,
+     throttled) and, for every remaining unsupported case, posts
+     ONE specific honest fallback line per selection episode
+     while the shipped CLASSIC fallback placement stands. The
+     generic wave5 line and wave9's two specific lines are
+     swallowed exact-string only, only on frames where this
+     lane posts its own line, so the player sees one line.
+   - Nested-dress false-negative: if the inner cockpit took
+     over anyway, override to the shipped CLASSIC north-up
+     placement (208 + speed rise, 58 degrees), restore near/
+     FOV and un-hide the glass/roof the kit hid, so the car
+     reads correctly from outside. Never an opaque-shell eye.
+   - First supported cockpit entry per boot posts one side-feed
+     line labelling the mirrors fake. state().mirrors carries
+     the same label permanently. No render targets, ever.
+   - Chase occlusion: restores the 65 ms fade retest in CHASE
+     (throttled occT poke; updateOcclusion itself untouched),
+     and adds ONE arbitrated pull-in for foot chase (buildings),
+     driving chase props (PARKED_SOLIDS; buildings already pull
+     in the shipped layer) and STREET/CLOSE merged nr26 blocks.
+     One pull state, strongest desired factor, one transform
+     per frame, shipped rates 6 in / 2.5 out, look preserved.
+   - Bird's-eye/chase defaults unchanged: no view appended, no
+     S.camMode/camVer/ui write, entry default untouched, COCKPIT
+     still index 7 and never default, CLASSIC 2 / CHASE 6 fixed.
+   - No fuel: no gauge, no number, nothing invented (fuel OUT).
+   - Lazy/disposed, memory-neutral: this lane builds NOTHING —
+     no geometry, material, texture, canvas, DOM, timer or
+     listener. One lazy scratch vector (released on off()), one
+     cached blocker reference and one feed-episode mesh reference
+     (both cleared on deselect/off), scalar counters only. The
+     wave5/wave9 kits keep their own lazy-build/dispose cycle.
+   - Kill switch dale.wave12CockpitEnabled.v1, default ON;
+     '0' at boot = inert, no wrap, exact Wave 11 behaviour.
+     Runtime off() unwraps by identity if still outermost and
+     clears all retained references; on() re-installs. If the
+     COCKPIT view is absent (cockpit killed upstream) the chase
+     half still installs and the cockpit half reports
+     'no-cockpit-view'; it never resurrects a killed view.
+   Identifier census: no figure variable exists in this file.
+   ===================================================================== */
+(function () {
+  'use strict';
+  var VERSION = 'wave12-cockpit-1';
+  var KILL_KEY = 'dale.wave12CockpitEnabled.v1';
+  var GENERIC_FEED = 'Cockpit not fitted to this car yet';
+  var SWALLOW_LINES = [
+    GENERIC_FEED,
+    'Cockpit not fitted to this car yet (model body)',
+    'Cockpit not fitted to this car yet (no interior shell)'
+  ];
+  var MIRROR_LABEL = 'Mirrors are a fake wash — they show no traffic';
+  var DRESS_RE = /MC65_DRESS|RC40_GLBCAR|NR48_CHARGER|NR55_RACE_CHARGER/;
+  var KIT_RE = /^NR_(WAVE9_)?COCKPIT_KIT$/;
+  var SUPPORTED = ['saloon', 'hatch', 'coupe', 'suv', 'van'];
+  var SCAN_MAX_NODES = 256, SCAN_MAX_DEPTH = 5, SCAN_MS = 200;
+  var PULL_SCAN_MS = 50, FADE_POKE_MS = 65;
+  /* Shipped numbers, reused not retuned: driving pull min 42 /
+     margin 6 / lift 18 (motion layer), rates 6 / 2.5, CLASSIC
+     driveBase 208 + rise 50 at tilt 58 (CAM_VIEWS row 2). */
+  var PULL = {
+    foot: { minDist: 26, margin: 5, lift: 12 },
+    props: { minDist: 42, margin: 6, lift: 18 },
+    street: { minDist: 60, margin: 6, lift: 0 }
+  };
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) {
+    v = Number(v);
+    return isFinite(v) ? Math.max(a, Math.min(b, v)) : a;
+  }
+  function r3(v) { return Math.round(v * 1000) / 1000; }
+  function cleanBody(body) {
+    var s = String(body || 'unknown').toLowerCase();
+    return /^[a-z0-9-]{1,24}$/.test(s) ? s : 'unknown';
+  }
+
+  /* Bounded recursive dress scan. Visible chain only: a hidden
+     dress child means the procedural shell renders and cockpit
+     proceeds (wave9 truth, kept). Kit subtrees are excluded so
+     a live interior never classifies itself as a model shell.
+     Returns {found, nested, scanned, truncated}. */
+  function scanDress(mesh) {
+    var out = { found: false, nested: false, scanned: 0,
+      truncated: false };
+    if (!mesh || !mesh.children) return out;
+    var stack = [];
+    var i, kid;
+    for (i = mesh.children.length - 1; i >= 0; i--) {
+      stack.push([mesh.children[i], 1]);
+    }
+    while (stack.length) {
+      if (out.scanned >= SCAN_MAX_NODES) {
+        out.truncated = true;
+        break;
+      }
+      var item = stack.pop();
+      kid = item[0];
+      var depth = item[1];
+      if (!kid || kid.visible === false) continue;
+      out.scanned++;
+      var name = kid.name || '';
+      if (KIT_RE.test(name)) continue;
+      if (DRESS_RE.test(name)) {
+        out.found = true;
+        out.nested = depth > 1;
+        return out;
+      }
+      if (depth < SCAN_MAX_DEPTH && kid.children) {
+        for (i = kid.children.length - 1; i >= 0; i--) {
+          stack.push([kid.children[i], depth + 1]);
+        }
+      } else if (kid.children && kid.children.length) {
+        out.truncated = true;
+      }
+    }
+    return out;
+  }
+
+  /* Remaining-body classification. Supported procedural bodies
+     delegate to wave5 (saloon) / wave9 (the rest) untouched;
+     everything else is an honest, specific fallback. */
+  function classify(spec, mesh) {
+    if (!spec || typeof spec !== 'object') {
+      return { verdict: 'no-spec', body: null, supported: false };
+    }
+    var body = cleanBody(spec.body);
+    if (!fin(spec.w) || !fin(spec.l) || spec.w < 8 || spec.l < 16) {
+      return { verdict: 'bad-dims', body: body, supported: false };
+    }
+    if (SUPPORTED.indexOf(body) < 0) {
+      return { verdict: 'unknown-body', body: body, supported: false };
+    }
+    if (!mesh || !mesh.userData) {
+      return { verdict: 'no-mesh', body: body, supported: false };
+    }
+    var scan = scanDress(mesh);
+    if (scan.found) {
+      return { verdict: scan.nested ? 'glb-nested' : 'glb-dressed',
+        body: body, supported: false, scan: scan };
+    }
+    if (!mesh.userData.glassMat) {
+      return { verdict: 'no-glass-tag', body: body, supported: false,
+        scan: scan };
+    }
+    if (!mesh.userData.wheels) {
+      return { verdict: 'no-wheels', body: body, supported: false,
+        scan: scan };
+    }
+    return { verdict: body === 'saloon' ? 'ok-saloon' : 'ok-wave9',
+      body: body, supported: true, scan: scan };
+  }
+
+  function feedLineFor(cls) {
+    if (!cls || cls.supported) return null;
+    var tail = {
+      'glb-dressed': '(model body)',
+      'glb-nested': '(model body, nested shell)',
+      'unknown-body': '(' + cls.body + ' body)',
+      'no-spec': '(no car spec)',
+      'bad-dims': '(car size unknown)',
+      'no-mesh': '(no interior shell)',
+      'no-glass-tag': '(no interior shell)',
+      'no-wheels': '(no interior shell)'
+    }[cls.verdict] || '(this car)';
+    return GENERIC_FEED + ' ' + tail;
+  }
+
+  /* Segment vs footprint slab test, rotated rects in their local
+     frame — the shipped occSegBox convention, reimplemented pure
+     so it is node-testable. Returns entry t in [0,1] or null. */
+  function segEntry(cx, cz, dx, dz, e) {
+    if (!e || !fin(e.x) || !fin(e.z)) return null;
+    var ox = cx - e.x, oz = cz - e.z;
+    var hw = e.hw, hd = e.hd, ddx = dx, ddz = dz;
+    if (e.mw !== undefined && fin(e.msn) && Math.abs(e.msn) > 0.02) {
+      hw = e.mw / 2; hd = e.md / 2;
+      var lx = ox * e.mcs - oz * e.msn;
+      var lz = ox * e.msn + oz * e.mcs;
+      ddx = dx * e.mcs - dz * e.msn;
+      ddz = dx * e.msn + dz * e.mcs;
+      ox = lx; oz = lz;
+    }
+    if (!fin(hw) || !fin(hd) || hw <= 0 || hd <= 0) return null;
+    var t0 = 0, t1 = 1, ta, tb, tmp;
+    if (Math.abs(ddx) < 1e-6) {
+      if (ox < -hw || ox > hw) return null;
+    } else {
+      ta = (-hw - ox) / ddx; tb = (hw - ox) / ddx;
+      if (ta > tb) { tmp = ta; ta = tb; tb = tmp; }
+      if (ta > t0) t0 = ta;
+      if (tb < t1) t1 = tb;
+      if (t0 > t1) return null;
+    }
+    if (Math.abs(ddz) < 1e-6) {
+      if (oz < -hd || oz > hd) return null;
+    } else {
+      ta = (-hd - oz) / ddz; tb = (hd - oz) / ddz;
+      if (ta > tb) { tmp = ta; ta = tb; tb = tmp; }
+      if (ta > t0) t0 = ta;
+      if (tb < t1) t1 = tb;
+      if (t0 > t1) return null;
+    }
+    return t0;
+  }
+
+  /* Entry t if e blocks camera->focus, else null. A footprint
+     containing the focus is never its own occluder (shipped
+     rule); a sight line clearing the top (+3) never blocks. */
+  function blockerT(cam, focus, e, top) {
+    if (!e || !fin(e.hw) || !fin(e.hd)) return null;
+    if (Math.abs(focus.x - e.x) < e.hw &&
+        Math.abs(focus.z - e.z) < e.hd) return null;
+    var t = segEntry(cam.x, cam.z, focus.x - cam.x,
+      focus.z - cam.z, e);
+    if (t === null || t >= 0.92) return null;
+    var rayY = cam.y + (focus.y - cam.y) * t;
+    if (rayY >= top + 3) return null;
+    return t;
+  }
+
+  function pullDesired(tEntry, segLen, params) {
+    if (!fin(segLen) || segLen < 1) return 1;
+    if (tEntry <= 0.01) return clamp(params.minDist / segLen, 0, 1);
+    return clamp(1 - (tEntry * segLen - params.margin) / segLen,
+      params.minDist / segLen, 1);
+  }
+
+  function create(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var counters = { calls: 0, delegated: 0, classifications: 0,
+      fallbacks: 0, feedLines: 0, swallowArmed: 0,
+      nestedOverrides: 0, exteriorRestored: 0, mirrorLabels: 0,
+      fadePokes: 0, pullScans: 0, pullFrames: 0, pullIns: 0,
+      hookErrors: 0, scanTruncated: 0 };
+    var chaseIdx = -1, cockpitIdx = -1, wrapped = false;
+    var origPlace = null;
+    var reason = enabled ? 'not-selected' : 'disabled';
+    var cls = null, clsAt = -1e9, clsMesh = null;
+    var feedKey = '', feedMesh = null, mirrorLabelled = false;
+    var restoredMesh = null;
+    var pullFactor = 1, pullMode = null, pullBlocker = null;
+    var pullTop = 60, pullScanAt = -1e9, pulling = false;
+    var lastMs = 0, fadePokeAt = -1e9;
+    var scratch = null;
+    var playerScratch = { x: 0, z: 0, h: 0, steer: 0, vx: 0, vz: 0 };
+    var camScratch = { x: 0, y: 0, z: 0 };
+    var focusScratch = { x: 0, y: 0, z: 0 };
+    var lookScratch = { x: 0, y: 0, z: 0 };
+    var mirrorCheckAt = -1e9;
+
+    function now() {
+      return typeof host.now === 'function' ? host.now() : Date.now();
+    }
+    function cam() {
+      try {
+        return typeof host.camera === 'function' ? host.camera() : null;
+      } catch (e) { return null; }
+    }
+    function modeIdx() {
+      try {
+        var m = typeof host.camMode === 'function' ? host.camMode() : null;
+        return fin(m) ? Math.floor(m) : -1;
+      } catch (e) { return -1; }
+    }
+    function flag(name) {
+      try {
+        return typeof host[name] === 'function' ? !!host[name]() : false;
+      } catch (e) { return false; }
+    }
+    function meshNow() {
+      try {
+        return typeof host.mesh === 'function' ? host.mesh() : null;
+      } catch (e) { return null; }
+    }
+    function specNow(mesh) {
+      try {
+        var u = mesh && mesh.userData;
+        if (u && u.nr44Spec && fin(u.nr44Spec.w)) return u.nr44Spec;
+        if (u && u.nr40Van) return { w: 16, l: 35, body: 'van' };
+        return typeof host.spec === 'function' ? host.spec() : null;
+      } catch (e) { return null; }
+    }
+    function feed(msg) {
+      try {
+        if (typeof host.feed === 'function') {
+          host.feed(msg);
+          counters.feedLines++;
+        }
+      } catch (e) { counters.hookErrors++; }
+    }
+    function classifyNow(mesh, force) {
+      var t = now();
+      if (!force && cls && clsMesh === mesh && t - clsAt < SCAN_MS) {
+        return cls;
+      }
+      cls = classify(specNow(mesh), mesh);
+      clsAt = t;
+      clsMesh = mesh;
+      counters.classifications++;
+      if (cls.scan && cls.scan.truncated) counters.scanTruncated++;
+      return cls;
+    }
+    function clearEpisode() {
+      feedKey = '';
+      feedMesh = null;
+      restoredMesh = null;
+      cls = null;
+      clsMesh = null;
+    }
+    function clearPull() {
+      pullFactor = 1;
+      pullMode = null;
+      pullBlocker = null;
+      pulling = false;
+    }
+
+    /* Nested-dress override: shipped CLASSIC placement verbatim
+       (driveBase 208 + speed rise 50, tilt 58, due south). */
+    function classicOverride(mesh) {
+      var c = cam();
+      var p = null;
+      try {
+        p = typeof host.player === 'function' ?
+          host.player(playerScratch) : null;
+      } catch (e) { p = null; }
+      if (!c || !c.position || !p || !fin(p.x) || !fin(p.z)) return;
+      var mphVal = 0;
+      try {
+        mphVal = typeof host.mph === 'function' ? host.mph() : 0;
+      } catch (e) { mphVal = 0; }
+      var spd = clamp(Math.abs(fin(mphVal) ? mphVal : 0) / 108, 0, 1);
+      var h = clamp(208 + 50 * spd, 205, 325);
+      c.position.set(p.x, h, p.z + h / Math.tan(58 * Math.PI / 180));
+      if (c.lookAt) c.lookAt(p.x, 0, p.z);
+      try {
+        if (typeof host.restoreProjection === 'function') {
+          host.restoreProjection();
+        }
+      } catch (e) { counters.hookErrors++; }
+      counters.nestedOverrides++;
+      if (restoredMesh !== mesh && mesh && mesh.children &&
+          mesh.userData) {
+        restoredMesh = mesh;
+        var glassMat = mesh.userData.glassMat;
+        var bodyMat = mesh.userData.bodyMat;
+        for (var i = 0; i < mesh.children.length; i++) {
+          var kid = mesh.children[i];
+          if (!kid || kid.visible !== false) continue;
+          var isGlass = glassMat && kid.material === glassMat;
+          var isRoof = bodyMat && kid.material === bodyMat &&
+            kid.position && fin(kid.position.y) &&
+            kid.position.y > 14;
+          if (isGlass || isRoof) {
+            kid.visible = true;
+            counters.exteriorRestored++;
+          }
+        }
+      }
+    }
+
+    function blockerSets(mode, driving, foot) {
+      /* Returns [list, topOf, filter] triples for this mode, or
+         null when this lane adds no pull. Driving-chase building
+         pull-in already ships; only props are added there. */
+      var sets = [];
+      function add(name, topOf, filter) {
+        var list = null;
+        try {
+          list = typeof host[name] === 'function' ? host[name]() : null;
+        } catch (e) { list = null; }
+        if (list && list.length) sets.push([list, topOf, filter]);
+      }
+      if (mode === chaseIdx && chaseIdx >= 0 && foot) {
+        add('registered', function (e) {
+          return fin(e.top) ? e.top : 60;
+        }, null);
+        add('merged', function () { return 60; },
+          function (e) { return !!e.nr26; });
+        add('parked', function () { return 14; }, null);
+        return { kind: 'foot', sets: sets, focusY: 7 };
+      }
+      if (mode === chaseIdx && chaseIdx >= 0 && driving) {
+        add('parked', function () { return 14; }, null);
+        return { kind: 'props', sets: sets, focusY: 10 };
+      }
+      if ((mode === 0 || mode === 1) && (driving || foot)) {
+        add('merged', function () { return 60; },
+          function (e) { return !!e.nr26; });
+        return { kind: 'street', sets: sets, focusY: foot ? 7 : 10 };
+      }
+      return null;
+    }
+
+    function pullTick(mode, driving, foot, dt) {
+      var plan = blockerSets(mode, driving, foot);
+      var c = cam();
+      if (!plan || !plan.sets.length || !c || !c.position) {
+        clearPull();
+        return;
+      }
+      var p = null;
+      try {
+        p = typeof host.player === 'function' ?
+          host.player(playerScratch) : null;
+      } catch (e) { p = null; }
+      if (!p || !fin(p.x) || !fin(p.z)) { clearPull(); return; }
+      var camPos = camScratch;
+      camPos.x = c.position.x; camPos.y = c.position.y;
+      camPos.z = c.position.z;
+      var focus = focusScratch;
+      focus.x = p.x; focus.y = plan.focusY; focus.z = p.z;
+      var segLen = Math.hypot(focus.x - camPos.x, focus.z - camPos.z);
+      if (segLen < 1) { clearPull(); return; }
+      if (pullMode !== plan.kind) {
+        pullMode = plan.kind;
+        pullBlocker = null;
+        pullScanAt = -1e9;
+      }
+      var t = now();
+      var tEntry = null;
+      if (t - pullScanAt >= PULL_SCAN_MS) {
+        pullScanAt = t;
+        counters.pullScans++;
+        var bestT = 2, best = null, bestTop = 60;
+        var minX = Math.min(camPos.x, focus.x) - 8;
+        var maxX = Math.max(camPos.x, focus.x) + 8;
+        var minZ = Math.min(camPos.z, focus.z) - 8;
+        var maxZ = Math.max(camPos.z, focus.z) + 8;
+        for (var s = 0; s < plan.sets.length; s++) {
+          var list = plan.sets[s][0];
+          var topOf = plan.sets[s][1];
+          var filter = plan.sets[s][2];
+          for (var i = 0; i < list.length; i++) {
+            var e = list[i];
+            if (!e || !fin(e.x) || !fin(e.z) ||
+                !fin(e.hw) || !fin(e.hd)) continue;
+            if (filter && !filter(e)) continue;
+            if (e.x + e.hw < minX || e.x - e.hw > maxX ||
+                e.z + e.hd < minZ || e.z - e.hd > maxZ) continue;
+            var top = topOf(e);
+            var bt = blockerT(camPos, focus, e, top);
+            if (bt !== null && bt < bestT) {
+              bestT = bt; best = e; bestTop = top;
+            }
+          }
+        }
+        pullBlocker = best;
+        pullTop = bestTop;
+        tEntry = best ? bestT : null;
+      } else if (pullBlocker) {
+        tEntry = blockerT(camPos, focus, pullBlocker, pullTop);
+        if (tEntry === null) pullBlocker = null;
+      }
+      var params = PULL[plan.kind];
+      var desired = tEntry === null ? 1 :
+        pullDesired(tEntry, segLen, params);
+      var rate = desired < pullFactor ? 6 : 2.5;
+      pullFactor += (desired - pullFactor) *
+        (1 - Math.exp(-Math.max(dt, 0.001) * rate));
+      if (Math.abs(desired - pullFactor) < 0.002) {
+        pullFactor = desired;
+      }
+      if (pullFactor >= 0.999) { pulling = false; return; }
+      if (!pulling) { pulling = true; counters.pullIns++; }
+      counters.pullFrames++;
+      var look = null;
+      try {
+        if (c.getWorldDirection &&
+            typeof host.scratchVector === 'function') {
+          if (!scratch) scratch = host.scratchVector();
+          if (scratch) {
+            var dir = c.getWorldDirection(scratch);
+            look = lookScratch;
+            look.x = camPos.x + dir.x * segLen;
+            look.y = camPos.y + dir.y * segLen;
+            look.z = camPos.z + dir.z * segLen;
+          }
+        }
+      } catch (e) { look = null; }
+      var k = 1 - pullFactor;
+      c.position.set(
+        camPos.x + (focus.x - camPos.x) * k,
+        camPos.y + (focus.y - camPos.y) * k * 0.35 + k * params.lift,
+        camPos.z + (focus.z - camPos.z) * k);
+      try {
+        if (look && c.lookAt) c.lookAt(look.x, look.y, look.z);
+        else if (c.lookAt) c.lookAt(focus.x, focus.y, focus.z);
+      } catch (e) { counters.hookErrors++; }
+    }
+
+    function place(cx, cz, h, tilt, hMin, hMax) {
+      counters.calls++;
+      var t = now();
+      var dt = clamp((t - (lastMs || t)) / 1000, 0, 0.05);
+      lastMs = t;
+      var mode = modeIdx();
+      var playing = flag('playing');
+      var paused = flag('paused');
+      var foot = flag('foot');
+      var driving = flag('driving');
+      var inCockpit = cockpitIdx >= 0 && mode === cockpitIdx &&
+        driving && playing && !paused;
+      var mesh = inCockpit ? meshNow() : null;
+      var verdict = inCockpit ? classifyNow(mesh, false) : null;
+      var willFeed = false;
+      var line = null;
+      if (inCockpit && verdict && !verdict.supported) {
+        line = feedLineFor(verdict);
+        var key = verdict.verdict + ':' + verdict.body;
+        willFeed = !!line && (key !== feedKey || feedMesh !== mesh);
+        if (willFeed) { feedKey = key; feedMesh = mesh; }
+      }
+      var r;
+      /* Swallow on EVERY unsupported cockpit frame, not only the
+         frame we post: inner throttles can reset on car swap and
+         repost the generic line beside ours. Exact strings only. */
+      if (inCockpit && verdict && !verdict.supported &&
+          typeof host.withFeedSwallowedSet === 'function') {
+        counters.swallowArmed++;
+        var inner = origPlace;
+        r = host.withFeedSwallowedSet(SWALLOW_LINES, function () {
+          return inner(cx, cz, h, tilt, hMin, hMax);
+        });
+      } else {
+        r = origPlace(cx, cz, h, tilt, hMin, hMax);
+      }
+      try {
+        if (!playing || paused) {
+          reason = paused ? 'paused' : 'not-playing';
+          clearPull();
+          return r;
+        }
+        if (inCockpit) {
+          if (verdict.supported) {
+            reason = verdict.verdict;
+            if (!mirrorLabelled && t - mirrorCheckAt >= SCAN_MS &&
+                (mirrorCheckAt = t, flag('cockpitOwning'))) {
+              mirrorLabelled = true;
+              counters.mirrorLabels++;
+              feed('📷 ' + MIRROR_LABEL);
+            }
+          } else {
+            reason = verdict.verdict;
+            counters.fallbacks++;
+            if (willFeed) feed(line);
+            if (verdict.verdict === 'glb-nested') {
+              classicOverride(mesh);
+            }
+          }
+          clearPull();
+          return r;
+        }
+        clearEpisode();
+        if (mode === chaseIdx && chaseIdx >= 0 &&
+            t - fadePokeAt >= FADE_POKE_MS) {
+          fadePokeAt = t;
+          try {
+            if (typeof host.pokeOcclusion === 'function') {
+              host.pokeOcclusion();
+              counters.fadePokes++;
+            }
+          } catch (e) { counters.hookErrors++; }
+        }
+        reason = mode === chaseIdx ? 'chase' :
+          (mode === 0 || mode === 1) ? 'street-close' : 'delegated';
+        pullTick(mode, driving, foot, dt);
+        counters.delegated++;
+        return r;
+      } catch (err) {
+        counters.hookErrors++;
+        reason = 'error:' + String(err && err.message || err);
+        return r;
+      }
+    }
+
+    function install() {
+      if (!enabled) { reason = 'disabled'; return false; }
+      try {
+        var views = typeof host.views === 'function' ? host.views() : null;
+        chaseIdx = -1;
+        cockpitIdx = -1;
+        if (views) {
+          for (var i = 0; i < views.length; i++) {
+            if (!views[i]) continue;
+            if (views[i].name === 'CHASE') chaseIdx = i;
+            if (views[i].name === 'COCKPIT') cockpitIdx = i;
+          }
+        }
+        if (chaseIdx < 0 && cockpitIdx < 0) {
+          reason = 'no-chase-or-cockpit-view';
+          return false;
+        }
+        if (typeof host.getCamPlace === 'function' &&
+            typeof host.setCamPlace === 'function') {
+          var cur = host.getCamPlace();
+          if (typeof cur === 'function' && cur !== place) {
+            origPlace = cur;
+            host.setCamPlace(place);
+            wrapped = true;
+          } else if (cur === place) {
+            wrapped = true;
+          }
+        }
+        reason = cockpitIdx < 0 ? 'no-cockpit-view' : 'not-selected';
+        return wrapped;
+      } catch (e) {
+        counters.hookErrors++;
+        reason = 'install-error:' + String(e && e.message || e);
+        return false;
+      }
+    }
+    function off() {
+      clearPull();
+      clearEpisode();
+      scratch = null;
+      var unwrapped = false;
+      try {
+        if (wrapped && typeof host.getCamPlace === 'function' &&
+            host.getCamPlace() === place &&
+            typeof host.setCamPlace === 'function' && origPlace) {
+          host.setCamPlace(origPlace);
+          unwrapped = true;
+        }
+      } catch (e) { counters.hookErrors++; }
+      wrapped = false;
+      enabled = false;
+      reason = 'disabled';
+      return { unwrapped: unwrapped };
+    }
+    function on() {
+      enabled = true;
+      var ok = install();
+      return { installed: ok, reason: reason };
+    }
+    function state() {
+      return {
+        version: VERSION, enabled: enabled, killKey: KILL_KEY,
+        wrapped: wrapped, reason: reason,
+        idx: { classic: 2, chase: chaseIdx, cockpit: cockpitIdx },
+        defaults: { entryDefaultTouched: false, viewsAppended: 0,
+          cockpitNeverDefault: true },
+        classification: cls ? { verdict: cls.verdict, body: cls.body,
+          supported: cls.supported } : null,
+        supported: SUPPORTED.slice(),
+        mirrors: { kind: 'fake-gradient', real: false,
+          showsTraffic: false, renderTargets: 0,
+          label: MIRROR_LABEL, labelledThisBoot: mirrorLabelled },
+        fuelGauge: false,
+        pull: { factor: r3(pullFactor), mode: pullMode,
+          blocker: !!pullBlocker, pulling: pulling },
+        built: false,
+        resident: { geometry: 0, material: 0, texture: 0,
+          canvas: 0, dom: 0, timers: 0, listeners: 0,
+          scratchVector: scratch ? 1 : 0 },
+        counters: Object.assign({}, counters)
+      };
+    }
+    function selfTest() {
+      var checks = [];
+      function check(name, ok, detail) {
+        checks.push({ name: name, ok: !!ok,
+          detail: String(detail || '') });
+      }
+      check('kill-key', KILL_KEY === 'dale.wave12CockpitEnabled.v1',
+        KILL_KEY);
+      check('version', VERSION === 'wave12-cockpit-1', VERSION);
+      check('supported-bodies',
+        SUPPORTED.join(',') === 'saloon,hatch,coupe,suv,van',
+        SUPPORTED.join(','));
+      check('unknown-body-specific',
+        feedLineFor(classify({ body: 'bus', w: 17, l: 44 }, null)) ===
+        GENERIC_FEED + ' (bus body)', '');
+      check('nested-dress-detected', (function () {
+        var mesh = { userData: { glassMat: {}, wheels: [] },
+          children: [{ name: 'shell', visible: true, children: [
+            { name: 'MC65_DRESS', visible: true, children: [] }] }] };
+        return classify({ body: 'hatch', w: 15, l: 29 }, mesh)
+          .verdict === 'glb-nested';
+      })(), '');
+      check('hidden-dress-ok', (function () {
+        var mesh = { userData: { glassMat: {}, wheels: [] },
+          children: [{ name: 'MC65_DRESS', visible: false,
+            children: [] }] };
+        return classify({ body: 'hatch', w: 15, l: 29 }, mesh)
+          .supported === true;
+      })(), '');
+      check('pull-desired-bounds',
+        pullDesired(0.5, 120, PULL.props) > 0.35 &&
+        pullDesired(0.5, 120, PULL.props) < 1 &&
+        pullDesired(0, 120, PULL.props) === 42 / 120, '');
+      check('blocker-focus-inside-null',
+        blockerT({ x: 0, y: 40, z: 100 }, { x: 0, y: 10, z: 0 },
+          { x: 0, z: 0, hw: 20, hd: 20 }, 60) === null, '');
+      check('never-default-index',
+        cockpitIdx !== 2 && cockpitIdx !== 6,
+        'cockpit ' + cockpitIdx + ' chase ' + chaseIdx);
+      check('mirrors-labelled-fake',
+        state().mirrors.real === false &&
+        state().mirrors.renderTargets === 0, MIRROR_LABEL);
+      check('no-fuel-gauge', state().fuelGauge === false, '');
+      check('nothing-built', state().built === false &&
+        state().resident.geometry === 0 &&
+        state().resident.texture === 0, '');
+      var ok = checks.every(function (c) { return c.ok; });
+      return { ok: ok, version: VERSION, enabled: enabled,
+        checks: checks };
+    }
+
+    install();
+    return {
+      version: VERSION, killKey: KILL_KEY,
+      supported: SUPPORTED.slice(),
+      idx: function () {
+        return { chase: chaseIdx, cockpit: cockpitIdx };
+      },
+      place: place, off: off, on: on,
+      classify: function () {
+        var mesh = meshNow();
+        return classifyNow(mesh, true);
+      },
+      state: state, selfTest: selfTest,
+      _create: create
+    };
+  }
+
+  var core = {
+    version: VERSION, killKey: KILL_KEY,
+    supported: SUPPORTED.slice(),
+    mirrorLabel: MIRROR_LABEL, swallowLines: SWALLOW_LINES.slice(),
+    pullParams: PULL,
+    classify: classify, feedLineFor: feedLineFor,
+    scanDress: scanDress, segEntry: segEntry,
+    blockerT: blockerT, pullDesired: pullDesired,
+    create: create
+  };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = core;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave12Cockpit) return;
+
+  var nrW12Enabled = true;
+  try {
+    if (typeof localStorage !== 'undefined' &&
+        localStorage.getItem(KILL_KEY) === '0') nrW12Enabled = false;
+  } catch (e) { }
+  var nrW12Api = null;
+  try {
+    nrW12Api = create({
+      enabled: nrW12Enabled,
+      views: function () {
+        return typeof CAM_VIEWS !== 'undefined' ? CAM_VIEWS : null;
+      },
+      getCamPlace: function () {
+        return typeof camPlace === 'function' ? camPlace : null;
+      },
+      setCamPlace: function (fn) { camPlace = fn; },
+      camera: function () {
+        return typeof camera !== 'undefined' ? camera : null;
+      },
+      camMode: function () {
+        return typeof camModeIdx === 'function' ? camModeIdx() : null;
+      },
+      playing: function () {
+        return typeof S !== 'undefined' && !!S && !!S.playing;
+      },
+      paused: function () {
+        return typeof S !== 'undefined' && !!S && !!S.paused;
+      },
+      foot: function () {
+        return typeof footMode !== 'undefined' && !!footMode;
+      },
+      driving: function () {
+        if (typeof S === 'undefined' || !S || !S.playing || S.paused) {
+          return false;
+        }
+        if (typeof footMode === 'undefined' || footMode) return false;
+        if (typeof arrestSeq !== 'undefined' && arrestSeq) return false;
+        if (typeof custody !== 'undefined' && custody) return false;
+        try {
+          if (window.__DALE_RACE && window.__DALE_RACE.active &&
+              window.__DALE_RACE.active()) return false;
+        } catch (e) { }
+        return true;
+      },
+      spec: function () {
+        return typeof carSpec === 'function' ? carSpec() : null;
+      },
+      mesh: function () {
+        return typeof player !== 'undefined' && player ?
+          player.mesh : null;
+      },
+      player: function (out) {
+        if (typeof footMode !== 'undefined' && footMode) {
+          out.x = footMode.x; out.z = footMode.z;
+          out.h = footMode.h || 0; out.steer = 0;
+          out.vx = 0; out.vz = 0;
+          return out;
+        }
+        if (typeof player === 'undefined' || !player) return null;
+        out.x = player.x; out.z = player.z; out.h = player.h;
+        out.steer = player.steer; out.vx = player.vx; out.vz = player.vz;
+        return out;
+      },
+      mph: function () {
+        return typeof mph === 'function' ? mph() : 0;
+      },
+      feed: function (msg) {
+        if (typeof feedPush === 'function') feedPush(msg, '', 2600);
+      },
+      withFeedSwallowedSet: function (exactSet, fn) {
+        if (typeof feedPush !== 'function') return fn();
+        var orig = feedPush;
+        feedPush = function (text) {
+          if (exactSet.indexOf(text) >= 0) return;
+          return orig.apply(this, arguments);
+        };
+        try { return fn(); } finally { feedPush = orig; }
+      },
+      cockpitOwning: function () {
+        try {
+          var a = window.__NRCockpit;
+          if (a && a.state && a.state().owning) return true;
+          var b = window.__NRWave9Cockpit;
+          if (b && b.state && b.state().owning) return true;
+        } catch (e) { }
+        return false;
+      },
+      registered: function () {
+        return typeof bMeshes !== 'undefined' ? bMeshes : null;
+      },
+      merged: function () {
+        return typeof buildings !== 'undefined' ? buildings : null;
+      },
+      parked: function () {
+        return typeof PARKED_SOLIDS !== 'undefined' ?
+          PARKED_SOLIDS : null;
+      },
+      pokeOcclusion: function () {
+        if (typeof occT !== 'undefined') occT = 0;
+      },
+      restoreProjection: function () {
+        if (typeof camera !== 'undefined' && camera) {
+          camera.near = 2.5;
+          if (typeof fitCamera === 'function') fitCamera();
+          if (camera.updateProjectionMatrix) {
+            camera.updateProjectionMatrix();
+          }
+        }
+      },
+      scratchVector: function () {
+        return (typeof THREE !== 'undefined' && THREE.Vector3) ?
+          new THREE.Vector3() : null;
+      },
+      now: function () {
+        return (typeof performance !== 'undefined' && performance.now) ?
+          performance.now() : Date.now();
+      }
+    });
+  } catch (e) {
+    nrW12Api = {
+      version: VERSION, killKey: KILL_KEY, core: core,
+      state: function () {
+        return { version: VERSION, enabled: false,
+          reason: 'wire-error:' + String(e && e.message || e) };
+      },
+      selfTest: function () {
+        return { ok: false, version: VERSION, checks: [] };
+      },
+      off: function () { return { unwrapped: false }; }
+    };
+  }
+  if (nrW12Api && !nrW12Api.core) nrW12Api.core = core;
+  try { window.__NRWave12Cockpit = nrW12Api; } catch (e) { }
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -87647,7 +91024,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave11-contracts-8';
+  var VERSION = 'wave12-contracts-9';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -87766,7 +91143,11 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave9CockpitEnabled.v1': 'flag-on',
     'dale.wave10PerfEnabled.v1': 'flag-on',
     'dale.wave11DistrictEnabled.v1': 'flag-on',
-    'dale.wave11KitStreetEnabled.v1': 'flag-on'
+    'dale.wave11KitStreetEnabled.v1': 'flag-on',
+    'dale.wave12VehicleEnabled.v1': 'flag-on',
+    'dale.wave12CockpitEnabled.v1': 'flag-on',
+    'dale.wave12CombatEnabled.v1': 'flag-on',
+    'dale.wave12RaceEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -87849,10 +91230,10 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   var WRAP_ORDER = freezeMap({
     animateFigure: ['base L5385', 'heroModel L33347', 'nr49-chico-head L37415',
       'cast-motion L38708', 'combat-feel L39391', 'foot-placement L39778',
-      'nr-motion L41013', 'nr-npcs L42349', 'fix-art L45606', 'wave3-pose-bus-setter', 'wave8-named-dwell', 'wave8-named-restore'],
+      'nr-motion L41013', 'nr-npcs L42349', 'fix-art L45606', 'wave3-pose-bus-setter', 'wave8-named-dwell', 'wave8-named-restore', 'wave12-combat'],
     camPlace: ['base L2659', 'd50-driving L22728', 'cc-camera L24002',
       'pitch-v30.88 L25644', 'v2-camfix L38500', 'nr-motion L40901',
-      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost'],
+      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost', 'wave12-combat', 'wave12-cockpit-outermost'],
     findInteract: ['base L10105', 's3-steal L15343', 'leader-car L15602',
       'parley-gate L21908', 'tl85-target-lock L34154', 'wave6-bughunt-reconcile'],
     doInteract: ['base L10120', 'cv36 L18162', 'en37 L18824',
@@ -87869,7 +91250,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     nr48TrafficCap: ['base', 'wave4-events', 'wave9-traffic', 'wave9-traffic-restore'],
     nr44Move: ['base', 'wave3-pednav', 'wave3-pednav-restore'],
     showBanner: ['base', 'wave4-factions', 'wave4-factions-restore'],
-    toast: ['wave0-weather', 'wave0-weather-restore', 'base', 'wave3-social', 'wave3-social-restore'],
+    toast: ['wave0-weather', 'wave0-weather-restore', 'base', 'wave3-social', 'wave3-social-restore', 'wave12-combat'],
     addHeat: ['base', 'v2ht', 'wave3-police-setter'],
     drawFullMap: ['base', 't75-territory'],
     applyOutfitToFigure: ['base', 'hero-model', 'nr13-outfit'],
@@ -87884,7 +91265,32 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     jobFail: ['base', 'mi94', 'wave4-missions', 'wave9-missions-setter'],
     jobDoneDebt: ['base', 'mi94', 'economy-completion', 'wave9-missions-setter'],
     arrest: ['base', 'r76', 'mi94', 'wave0-arrest-routing', 'wave3-police-setter'],
-    renderPhone: ['base', 'mandem', 'r74', 'mi94', 'v2', 'economy', 'wave0-jobs-trust', 'wave9-econ']
+    renderPhone: ['base', 'mandem', 'r74', 'mi94', 'v2', 'economy', 'wave0-jobs-trust', 'wave9-econ'],
+    combatBrain: ['base', 'c46-brain', 'wave12-combat'],
+    combatAITokens: ['base', 'wave12-combat'],
+    updateCombatF1: ['base', 'c29-update', 'tl-update', 'wave12-combat'],
+    nr130BeginSwing: ['base', 'shipped-wrap', 'wave12-combat'],
+    combatApplyHit: ['base', 'c46-apply-hit', 'shipped-wrap-1', 'kick-wrap', 'kick-restore', 'combat-feel', 's2-wrap', 'shipped-wrap-2', 'wave12-combat'],
+    combatPlayerHit: ['base', 'combat-feel', 'shipped-wrap', 'wave12-combat'],
+    nr69Chassis: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
+    nr69Axles: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
+    nr69Drift: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
+    nr66Lateral: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
+    nr66Brake: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
+    nr66Yaw: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
+    nr59Mass: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
+    nr61Contact: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
+    onCrash: ['base', 'd50-settle', 'wave12-vehicle', 'wave12-vehicle-restore'],
+    startRace: ['base', 'wave0-escrow', 'wave12-race-outermost'],
+    updateRace: ['base', 'wave12-race-outermost'],
+    finishRace: ['base', 'shipped-wrap', 'cr64-closure-def', 'shipped-wrap-2', 'wave0-escrow', 'wave12-race-outermost'],
+    nr81GateCheck: ['base', 'nr-race-stub', 'wave12-dispatcher'],
+    nr58Batch: ['base', 'wave12-tag-suppress'],
+    nr43SAT: ['base', 'wave12-barricade-solid-guard'],
+    '__CR64.startRace': ['cr64', 'wave9-econ', 'wave12-guard'],
+    '__NRRace.setEnabled': ['nr-race', 'wave12-restore'],
+    '__NRRace.state': ['nr-race', 'wave12-census'],
+    streetCircuitStart: ['base', 'nr-race', 'wave12-bookkeeping']
   });
 
   /* ---- C7: prefs (dale.hudPrefs.v1 fields, CONTRACTS.md §7) ---- */
@@ -88066,7 +91472,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 94,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 98,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
@@ -88083,7 +91489,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     check('police-transitions-valid', POLICE_STATES.every(function (s) {
       return (POLICE_TRANSITIONS[s] || []).every(function (t) { return has(POLICE_STATES, t); });
     }), 'all targets are real states');
-    check('wrap-order-seams-pinned', Object.keys(WRAP_ORDER).length === 31,
+    check('wrap-order-seams-pinned', Object.keys(WRAP_ORDER).length === 56,
       Object.keys(WRAP_ORDER).length + ' wrap seams registered');
     check('sections-pinned', SAVE_SECTIONS.length === 17,
       SAVE_SECTIONS.length + ' sections (16 collected + npcMemory)');
