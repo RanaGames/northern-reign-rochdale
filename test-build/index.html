@@ -50612,6 +50612,3949 @@ if(typeof scene!=='undefined'&&typeof camera!=='undefined'&&
     ST.error = String((err && err.message) || err);
   }
 })();
+/* ================= WAVE 2 LANE A — WORLD KERNEL REGISTRY + CENSUS =================
+   Northern Reign test-build. Baseline: index.html md5
+   f41af67a995e62683fb330dbf42c22bc (Wave 1 candidate, read-only for this lane).
+
+   HQ SPLICE: raw JS inside the main IIFE, immediately BEFORE the exact
+   whole line (unique at column 0 in the baseline, L50615):
+
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+
+   That is after every generator and every Wave 1 layer, still inside the
+   main closure where buildings / P5_BUILD / bMeshes / NR22 / SPOTS /
+   AREAS / areaOf / scene / renderer are in scope. It must NOT be spliced
+   as a separate <script>: those bindings are IIFE-scoped. Splice this
+   lane BEFORE the Wave 2 kit and street lanes (they consume
+   window.__NR_WORLD_KERNEL / register()); splice order vs Wave 1
+   fade/interior does not matter, this module wraps nothing.
+
+   WHAT WAS WRONG (plain words): there is no building record. Four-plus
+   generations each keep their own list — buildings[] (collision solids),
+   P5_BUILD (visual footprint/type), bMeshes (occlusion-fade parts),
+   NR22.places (named places), plus world-scale InstancedMesh bodies for
+   G3 infill, plus RT93/EV91 presentation swaps — and identity is
+   re-derived everywhere by matching rounded (x,z) centres. Each layer
+   silently opts out of some systems (G3 never fades, nr24/nr25 solids
+   have no P5 entry, bespoke solids keep phantom AABBs). Audit 02 §4.5
+   stage 1 / PLAN Wave 2: one registry + census, NO visual change.
+
+   WHAT THIS DOES: harvest-and-reconcile. It cannot edit the generators
+   (standalone splice, baseline untouched), so at boot — and again on a
+   bounded poll while late layers settle (v2 Asda/Tesco/Zeeshan's build
+   on ticks, landmarks on start, EV91/RT93 poll-apply) — it joins every
+   discoverable source into ONE record per building/place:
+     G1 core rows      mfEmit            -> solid + P5 + bMesh (cm 6..10)
+     G2 bespoke/named  towers/Manchester/safe/Town Hall/nr22Shop/mosque/
+                       GX library/v2Collide -> solid + bMesh (+place),
+                       P5 only for some
+     G3 instanced      v30.17 emit / v30.18 emit18 / v30.19 emit19 /
+                       nr24Infill / nr25Districts -> solid (+P5 for
+                       v17/18/19, tagged v18/v19/nr24/nr25 on the solid)
+                       + InstancedMesh body instances in the scene
+     RT93              presentation overlay: RT93UNIT groups in the scene,
+                       matched to their host record by parent position
+     EV91              presentation overlay: clones are unnamed scene
+                       groups, so per-building attribution is honestly
+                       reported as unattributable; state counts only.
+   Legacy views (buildings/P5_BUILD/bMeshes/NR22.places shapes) are
+   DERIVED from the records by accessors; the live arrays are never
+   written, replaced or reordered. Collision truth is untouched.
+   Future kit/street lanes emit directly via register() instead of
+   pushing to three arrays.
+
+   KILL SWITCH: dale.wave2RegistryEnabled.v1, default ON (!=='0').
+   Flag-off is inert: no harvest, no poll, no scene walk, no storage
+   writes; only a minimal {enabled:false} surface so probes can tell
+   "killed" from "missing" (CONTRACTS C0.3). HQ: register the key in
+   CONTRACTS §2.1 + golden allowlist (WAVE2_DALE_KEYS) in the splice
+   change. No other new save keys, no save sections, no S.ui writes.
+
+   Identifier census: the building/place record variable is `rec`
+   everywhere in this file; there is no other name for it.
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var VERSION = 'wave2-registry-1';
+  var KILL_KEY = 'dale.wave2RegistryEnabled.v1';
+  var CELL = 700;            /* CONTRACTS §10 frozen cell size, game units */
+  var MATCH_TOL = 2.5;       /* centre join tolerance, game units */
+  var PLACE_NEAR = 60;       /* place -> host building attach radius */
+  var LIST_CAP = 50;         /* census example lists are capped, counts full */
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function slug(s) {
+    return String(s == null ? '' : s).toLowerCase()
+      .replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'unnamed';
+  }
+  function cellId(x, z) { return Math.floor(x / CELL) + ',' + Math.floor(z / CELL); }
+  /* Stable per-building seed: hash of rounded centre + type (audit 02 §4.1).
+     Style picks in the kit lane derive from this, never from stream order. */
+  function seedOf(x, z, type) {
+    var s = Math.round(x) + ',' + Math.round(z) + ':' + (type || '');
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0) / 4294967296;
+  }
+  function bump(map, key) { map[key] = (map[key] || 0) + 1; }
+  function dist(ax, az, bx, bz) { return Math.hypot(ax - bx, az - bz); }
+
+  /* ---- generation classification, with the evidence that decided it ----
+     Tags on the solid are authoritative where a generator left one
+     (v18/v19/nr24/nr25/v2/v17perim). Otherwise the source combination
+     decides: mfEmit is the only emitter of solid+P5+bMesh with cm>=6;
+     v30.17 emit is solid+P5 with cm=2 and no bMesh; bespoke/named is
+     solid+bMesh with cm=2 (P5 only for towers/Manchester blocks). */
+  function classify(rec) {
+    var solid = rec.refs.solid;
+    if (solid) {
+      if (solid.v2) return ['G2-v2', 'solid.v2 tag (v2Collide)'];
+      if (solid.nr24) return ['G3-nr24', 'solid.nr24 tag (nr24Infill)'];
+      if (solid.nr25) return ['G3-nr25', 'solid.nr25 tag (nr25Districts)'];
+      if (solid.v18) return ['G3-v18', 'solid.v18 tag (emit18)'];
+      if (solid.v19) return ['G3-v19', 'solid.v19 tag (emit19)'];
+      if (solid.v17perim) return ['G3-v17-perimeter', 'solid.v17perim tag'];
+    }
+    var hasSolid = !!rec.sources.solid, hasP5 = !!rec.sources.p5,
+        hasBm = !!rec.sources.bmesh, hasPlace = !!rec.sources.place;
+    if (hasSolid && hasP5 && hasBm && solid && fin(solid.cm) && solid.cm > 2)
+      return ['G1', 'solid+P5+bMesh, cm>2 (mfEmit)'];
+    if (hasSolid && hasP5 && !hasBm)
+      return ['G3-v17', 'solid+P5, no bMesh, untagged (v30.17 emit)'];
+    if (hasSolid && hasBm)
+      return ['G2-bespoke', 'solid+bMesh, cm=2 (named/hand-built)'];
+    if (hasSolid && hasPlace)
+      return ['G2-named', 'solid+place, no fade entry'];
+    if (hasSolid)
+      return ['unmatched-solid', 'collision solid with no visual/place source'];
+    if (hasP5 && hasBm) return ['G1-orphan-visual', 'P5+bMesh, no solid'];
+    if (hasP5) return ['orphan-p5', 'P5 entry with no solid'];
+    if (hasBm) return ['orphan-bmesh', 'fade entry with no solid'];
+    if (rec.sources.instanced) return ['G3-instanced-unmatched', 'instanced body, no solid'];
+    if (hasPlace) return ['place-only', 'named place, no building solid (marker-only?)'];
+    return ['registered', 'emitted via register()'];
+  }
+
+  /* ---- instanced-body discovery (same eligibility discipline as the
+     Wave 1 fade lane, read-only): scene-level InstancedMesh,
+     frustumCulled=false, single non-vertex-colour Lambert material,
+     unit box / 18-vertex prism geometry; body instances only
+     (sx,sz>=14, sy>26, bottom<8). Rejects canopies (icosahedron),
+     hedges/plots/plinths (too short), lit windows (Basic material),
+     NR12 detail sets (named, small parts) and per-cell kit sets
+     (not scene-level). Zero-scale instances (EV91/v2 sweep) skipped
+     and counted. ---- */
+  function instancedBodies(scene) {
+    var out = { bodies: [], sets: 0, zeroed: 0, error: null };
+    if (!scene || typeof scene.traverse !== 'function') return out;
+    var sets = [];
+    try {
+      scene.traverse(function (o) {
+        if (!o || !o.isInstancedMesh || o.parent !== scene) return;
+        if (o.frustumCulled !== false || !(o.count > 0)) return;
+        if (/^NR(12|34|58|91)[: ]/.test(o.name || '')) return;
+        var mat = o.material;
+        if (!mat || Array.isArray(mat) || !mat.isMeshLambertMaterial || mat.vertexColors) return;
+        var geo = o.geometry; if (!geo) return;
+        var prism = geo.type === 'BufferGeometry' && geo.attributes &&
+          geo.attributes.position && geo.attributes.position.count === 18;
+        if (geo.type !== 'BoxGeometry' && !prism) return;
+        if (!geo.boundingBox && geo.computeBoundingBox) geo.computeBoundingBox();
+        var bb = geo.boundingBox; if (!bb) return;
+        var gx = bb.max.x - bb.min.x, gy = bb.max.y - bb.min.y, gz = bb.max.z - bb.min.z;
+        if (gx < 0.9 || gx > 1.1 || gy < 0.9 || gy > 1.1 || gz < 0.9 || gz > 1.1) return;
+        sets.push({ mesh: o, bb: bb });
+      });
+    } catch (e) { out.error = String(e && e.message || e); return out; }
+    out.sets = sets.length;
+    sets.forEach(function (set) {
+      var bb = set.bb;
+      for (var i = 0; i < set.mesh.count; i++) {
+        var e = null;
+        try {
+          var m = set.mesh.getMatrixAt(i, MATRIX_SCRATCH);
+          e = (m && m.elements) || (MATRIX_SCRATCH && MATRIX_SCRATCH.elements);
+        } catch (err) { continue; }
+        if (!e) continue;
+        var sx = Math.hypot(e[0], e[2]), sy = Math.abs(e[5]), sz = Math.hypot(e[8], e[10]);
+        if (!(sx > 0.01 && sy > 0.01 && sz > 0.01)) { out.zeroed++; continue; }
+        var ry = Math.atan2(e[8], e[10]), c = Math.cos(ry), s = Math.sin(ry);
+        var gx = (bb.min.x + bb.max.x) / 2, gy = (bb.min.y + bb.max.y) / 2,
+            gz = (bb.min.z + bb.max.z) / 2;
+        var cx = e[12] + gx * sx * c + gz * sz * s;
+        var cy = e[13] + gy * sy;
+        var cz = e[14] - gx * sx * s + gz * sz * c;
+        var hx = (bb.max.x - bb.min.x) * sx / 2, hy = (bb.max.y - bb.min.y) * sy / 2,
+            hz = (bb.max.z - bb.min.z) * sz / 2;
+        if (!(hx * 2 >= 14 && hz * 2 >= 14 && sy > 26 && (cy - hy) < 8)) continue;
+        out.bodies.push({ x: cx, z: cz, w: hx * 2, d: hz * 2, h: cy + hy,
+          ry: ry, set: set.mesh.name || '(unnamed)', index: i });
+      }
+    });
+    return out;
+  }
+  /* Matrix scratch: real THREE.Matrix4 in game, plain stub under node.
+     getMatrixAt(i, target) writes target.elements in both. */
+  var MATRIX_SCRATCH = (typeof THREE !== 'undefined' && THREE.Matrix4)
+    ? new THREE.Matrix4() : { elements: new Float64Array(16) };
+
+  /* Scene walk for the mesh/draw baseline + RT93UNIT hosts. Read-only.
+     Triangle figure is an ESTIMATE (geometry triangles x instance
+     count, visibility ignored) and is labelled as such in the census;
+     renderer.info, when available, is the measured figure. */
+  function sceneBaseline(scene) {
+    var base = { meshes: 0, visibleMeshes: 0, instancedMeshes: 0,
+      instances: 0, trianglesEstimate: 0, rt93Units: [], error: null };
+    if (!scene || typeof scene.traverse !== 'function') return base;
+    try {
+      scene.traverse(function (o) {
+        if (!o) return;
+        if (o.name === 'RT93UNIT') {
+          var host = o.parent && o.parent.position;
+          base.rt93Units.push({ x: host ? host.x : null, z: host ? host.z : null,
+            visible: o.visible !== false });
+        }
+        if (!o.isMesh) return;
+        base.meshes++;
+        if (o.visible !== false) base.visibleMeshes++;
+        var tris = 0, geo = o.geometry;
+        if (geo) {
+          if (geo.index && fin(geo.index.count)) tris = geo.index.count / 3;
+          else if (geo.attributes && geo.attributes.position)
+            tris = geo.attributes.position.count / 3;
+        }
+        if (o.isInstancedMesh) {
+          base.instancedMeshes++;
+          base.instances += (o.count || 0);
+          base.trianglesEstimate += tris * (o.count || 0);
+        } else base.trianglesEstimate += tris;
+      });
+    } catch (e) { base.error = String(e && e.message || e); }
+    base.trianglesEstimate = Math.round(base.trianglesEstimate);
+    return base;
+  }
+
+  function createKernel(env) {
+    env = env || {};
+    var records = [];        /* building/place records, harvest order */
+    var anchors = {};        /* id -> anchor record (places/doors/spots) */
+    var registered = [];     /* register() emissions, survive re-harvest */
+    var lastCensus = null;
+    var harvestCount = 0;
+    var lastSignature = null;
+
+    function enabled() {
+      try { return !env.enabled || !!env.enabled(); } catch (e) { return true; }
+    }
+    function srcArray(name) {
+      var v = env[name];
+      try { v = (typeof v === 'function') ? v() : v; } catch (e) { v = null; }
+      return Array.isArray(v) ? v : [];
+    }
+    function srcPlaces() {
+      var v = env.places;
+      try { v = (typeof v === 'function') ? v() : v; } catch (e) { v = null; }
+      return (v && typeof v === 'object') ? v : {};
+    }
+    function districtOf(x, z) {
+      if (typeof env.areaOf !== 'function') return null;
+      try {
+        var a = env.areaOf(x, z);
+        if (!a) return null;
+        return (typeof a === 'string') ? a : (a.id || null);
+      } catch (e) { return null; }
+    }
+
+    function blankRecord(x, z) {
+      return {
+        id: null, kind: 'building', x: x, z: z, ry: 0,
+        w: null, d: null, h: null, type: 'unknown',
+        gen: null, genEvidence: null, district: null, cellId: cellId(x, z),
+        placeId: null, placeKey: null, name: null, road: null,
+        door: null, doorAnchorId: null, enterable: null,
+        footprint: null, solid: null, fade: null,
+        presentation: { rt93: false, ev91: null },
+        seed: null,
+        sources: { solid: null, p5: null, bmesh: null, place: null, instanced: null },
+        refs: { solid: null, p5: null, bmesh: null, place: null }
+      };
+    }
+
+    /* Greedy nearest-unique join: candidate pairs within tolerance,
+       closest first, each source used once. Duplicate centres are
+       reported, never silently merged (audit 02 weakness 1). */
+    function joinNearest(recs, items, tol, attach) {
+      var pairs = [];
+      recs.forEach(function (rec, ri) {
+        items.forEach(function (item, ii) {
+          var d = dist(rec.x, rec.z, item.x, item.z);
+          if (d <= tol) pairs.push({ d: d, ri: ri, ii: ii });
+        });
+      });
+      pairs.sort(function (a, b) { return a.d - b.d; });
+      var usedRec = {}, usedItem = {};
+      pairs.forEach(function (p) {
+        if (usedRec[p.ri] || usedItem[p.ii]) return;
+        usedRec[p.ri] = true; usedItem[p.ii] = true;
+        attach(recs[p.ri], items[p.ii], p.d);
+      });
+      return items.filter(function (item, ii) { return !usedItem[ii]; });
+    }
+
+    function harvest() {
+      if (!enabled()) return null;
+      harvestCount++;
+      var solids = srcArray('buildings');
+      var p5s = srcArray('P5_BUILD');
+      var bmeshes = srcArray('bMeshes');
+      var places = srcPlaces();
+      var errors = [];
+
+      /* 1. Records seeded from collision solids (the truth other
+         systems block on), then P5, then fade entries. */
+      var recs = solids.map(function (solid, i) {
+        var rec = blankRecord(solid.x, solid.z);
+        rec.sources.solid = { index: i };
+        rec.refs.solid = solid;
+        rec.solid = { hw: solid.hw, hd: solid.hd,
+          cm: fin(solid.cm) ? solid.cm : null,
+          mw: fin(solid.mw) ? solid.mw : null,
+          md: fin(solid.md) ? solid.md : null,
+          annotated: fin(solid.mw) && fin(solid.md) };
+        return rec;
+      });
+
+      var p5Items = p5s.map(function (p, i) {
+        return { x: p.x, z: p.z, index: i, ref: p };
+      });
+      var leftoverP5 = joinNearest(recs, p5Items, MATCH_TOL, function (rec, item, d) {
+        rec.sources.p5 = { index: item.index, matchDist: d };
+        rec.refs.p5 = item.ref;
+      });
+      leftoverP5.forEach(function (item) {
+        var rec = blankRecord(item.x, item.z);
+        rec.sources.p5 = { index: item.index, matchDist: 0 };
+        rec.refs.p5 = item.ref;
+        recs.push(rec);
+      });
+
+      var bmItems = bmeshes.map(function (bm, i) {
+        return { x: bm.x, z: bm.z, index: i, ref: bm };
+      });
+      var leftoverBm = joinNearest(recs, bmItems, MATCH_TOL, function (rec, item, d) {
+        rec.sources.bmesh = { index: item.index, matchDist: d,
+          parts: (item.ref.parts || []).length, top: fin(item.ref.top) ? item.ref.top : null };
+        rec.refs.bmesh = item.ref;
+        rec.fade = { hw: item.ref.hw, hd: item.ref.hd, top: rec.sources.bmesh.top };
+      });
+      /* Extra fade entries at an already-matched centre (Town Hall
+         tower shares the hall's centre) attach as fadeExtras on the
+         host instead of becoming phantom buildings. */
+      var stillBm = [];
+      leftoverBm.forEach(function (item) {
+        var host = null, hd = 1e9;
+        recs.forEach(function (rec) {
+          var d = dist(rec.x, rec.z, item.x, item.z);
+          if (d < hd) { hd = d; host = rec; }
+        });
+        if (host && hd <= 0.6 && host.sources.bmesh) {
+          (host.sources.bmesh.extras = host.sources.bmesh.extras || [])
+            .push({ index: item.index, top: fin(item.ref.top) ? item.ref.top : null,
+              parts: (item.ref.parts || []).length });
+        } else stillBm.push(item);
+      });
+      stillBm.forEach(function (item) {
+        var rec = blankRecord(item.x, item.z);
+        rec.sources.bmesh = { index: item.index, matchDist: 0,
+          parts: (item.ref.parts || []).length, top: fin(item.ref.top) ? item.ref.top : null };
+        rec.refs.bmesh = item.ref;
+        rec.fade = { hw: item.ref.hw, hd: item.ref.hd, top: rec.sources.bmesh.top };
+        recs.push(rec);
+      });
+
+      /* 2. G3 instanced bodies from the scene. */
+      var inst = instancedBodies(env.scene);
+      if (inst.error) errors.push('instanced: ' + inst.error);
+      var leftoverInst = joinNearest(recs, inst.bodies, MATCH_TOL, function (rec, item, d) {
+        rec.sources.instanced = { set: item.set, index: item.index, matchDist: d };
+        if (rec.w == null) { rec.w = item.w; rec.d = item.d; rec.h = item.h; rec.ry = item.ry; }
+      });
+      /* Duplicate-centre instances (church tower over church body)
+         attach as extras; the rest are bodies with no solid — the
+         census collision check the audit asked for. */
+      var unmatchedInst = [];
+      leftoverInst.forEach(function (item) {
+        var host = null, hd = 1e9;
+        recs.forEach(function (rec) {
+          var d = dist(rec.x, rec.z, item.x, item.z);
+          if (d < hd) { hd = d; host = rec; }
+        });
+        if (host && hd <= 0.6 && host.sources.instanced) {
+          (host.sources.instanced.extras = host.sources.instanced.extras || [])
+            .push({ set: item.set, index: item.index });
+        } else unmatchedInst.push(item);
+      });
+      unmatchedInst.forEach(function (item) {
+        var rec = blankRecord(item.x, item.z);
+        rec.sources.instanced = { set: item.set, index: item.index, matchDist: 0 };
+        rec.w = item.w; rec.d = item.d; rec.h = item.h; rec.ry = item.ry;
+        recs.push(rec);
+      });
+
+      /* 3. Named places (NR22.places). Exact-centre attach first;
+         v2 venues sit at group origin with solids offset, so a
+         nearest-host attach within PLACE_NEAR follows, with the
+         distance recorded. No host -> place-only record. */
+      var placeItems = Object.keys(places).map(function (key) {
+        var p = places[key] || {};
+        return { x: p.x, z: p.z, key: key, ref: p };
+      }).filter(function (item) { return fin(item.x) && fin(item.z); });
+      function attachPlace(rec, item, d) {
+        rec.sources.place = { key: item.key, matchDist: d };
+        rec.refs.place = item.ref;
+        rec.placeKey = item.key;
+        rec.placeId = 'place:' + slug(item.key);
+        rec.name = item.ref.name || null;
+        rec.road = item.ref.road || null;
+        var fascia = item.ref.fascia || {};
+        if (rec.type === 'unknown' && fascia.kind) rec.type = fascia.kind;
+        /* Door from the fascia mount, nr11Door's own formula
+           (mount + 7u along its facing). Authored door anchors
+           (door:fareeds / door:zeeshans) override in step 5. */
+        var mount = fascia.mount;
+        if (mount && mount.position && mount.rotation) {
+          var h = mount.rotation.y || 0;
+          rec.door = { x: item.ref.x + mount.position.x + Math.sin(h) * 7,
+            z: item.ref.z + mount.position.z + Math.cos(h) * 7, ry: h,
+            source: 'fascia-mount' };
+          rec.doorAnchorId = 'door:' + slug(item.key);
+          rec.enterable = fascia.kind || null;
+        }
+      }
+      var leftoverPlaces = joinNearest(recs, placeItems, MATCH_TOL, attachPlace);
+      var placeOnly = [];
+      leftoverPlaces.forEach(function (item) {
+        var host = null, hd = 1e9;
+        recs.forEach(function (rec) {
+          if (rec.sources.place) return;
+          var d = dist(rec.x, rec.z, item.x, item.z);
+          if (d < hd) { hd = d; host = rec; }
+        });
+        if (host && hd <= PLACE_NEAR) attachPlace(host, item, hd);
+        else placeOnly.push(item);
+      });
+      placeOnly.forEach(function (item) {
+        var rec = blankRecord(item.x, item.z);
+        rec.kind = 'place';
+        attachPlace(rec, item, 0);
+        recs.push(rec);
+      });
+
+      /* 4. Footprint/type/height from P5 where present; classify;
+         district + cell; ids. Id = bld:<gen>:<rounded centre>,
+         duplicate centres disambiguated #2, #3 in harvest order.
+         NOTE: mfEmit heights jitter +-1 per boot but centres are
+         seeded-stable; a centre that moves >0.5u between boots gets
+         a new id — ids are runtime identity, not save identity,
+         until the kit lane emits authored ids via register(). */
+      var base = sceneBaseline(env.scene);
+      if (base.error) errors.push('scene: ' + base.error);
+      base.rt93Units.forEach(function (unit) {
+        if (!fin(unit.x) || !fin(unit.z)) return;
+        var host = null, hd = 1e9;
+        recs.forEach(function (rec) {
+          var d = dist(rec.x, rec.z, unit.x, unit.z);
+          if (d < hd) { hd = d; host = rec; }
+        });
+        if (host && hd <= MATCH_TOL) host.presentation.rt93 = true;
+      });
+
+      var idSeen = {};
+      recs.forEach(function (rec) {
+        var p = rec.refs.p5;
+        if (p) {
+          rec.w = p.w; rec.d = p.d; rec.h = p.h; rec.ry = p.rot || 0;
+          if (p.type) rec.type = p.type;
+        }
+        if (rec.w != null && rec.d != null)
+          rec.footprint = { w: rec.w, d: rec.d, ry: rec.ry,
+            hw: rec.w / 2, hd: rec.d / 2 };
+        var cls = classify(rec);
+        rec.gen = cls[0]; rec.genEvidence = cls[1];
+        rec.district = districtOf(rec.x, rec.z);
+        rec.cellId = cellId(rec.x, rec.z);
+        rec.seed = seedOf(rec.x, rec.z, rec.type);
+        var baseId = 'bld:' + rec.gen + ':' +
+          Math.round(rec.x) + ',' + Math.round(rec.z);
+        var n = (idSeen[baseId] = (idSeen[baseId] || 0) + 1);
+        rec.id = (n > 1) ? baseId + '#' + n : baseId;
+      });
+
+      /* 5. Anchors: Wave 1 district anchors (authoritative ids),
+         drop spots derived per CONTRACTS §1 (spot:<area>:<slug>),
+         area ids. Each anchor links to its nearest building record. */
+      anchors = {};
+      var wave1Anchors = {};
+      try {
+        wave1Anchors = (typeof env.anchors === 'function' ? env.anchors() : env.anchors) || {};
+      } catch (e) { wave1Anchors = {}; }
+      Object.keys(wave1Anchors).forEach(function (id) {
+        var a = wave1Anchors[id] || {};
+        anchors[id] = { id: id, x: a.x, z: a.z, areaId: a.areaId || null,
+          kind: a.kind || null, evidence: a.evidence || 'wave1-district',
+          source: 'wave1' };
+      });
+      srcArray('spots').forEach(function (spot) {
+        if (!spot || !fin(spot.x) || !fin(spot.z)) return;
+        var street = String(spot.street || '').split(',')[0];
+        var id = 'spot:' + (spot.area || 'unknown') + ':' + slug(street);
+        if (anchors[id]) return; /* Wave 1 id already registered */
+        anchors[id] = { id: id, x: spot.x, z: spot.z,
+          areaId: spot.area || null, kind: 'drop-spot',
+          evidence: 'SPOTS ' + (spot.street || ''), source: 'spots-derived' };
+      });
+      Object.keys(anchors).forEach(function (id) {
+        var a = anchors[id];
+        var host = null, hd = 1e9;
+        recs.forEach(function (rec) {
+          var d = dist(rec.x, rec.z, a.x, a.z);
+          if (d < hd) { hd = d; host = rec; }
+        });
+        a.nearestBuildingId = (host && hd <= 120) ? host.id : null;
+        a.nearestDist = host ? Math.round(hd * 10) / 10 : null;
+        /* Authored door anchors override derived fascia doors. */
+        if (host && id.indexOf('door:') === 0 && hd <= PLACE_NEAR) {
+          host.door = { x: a.x, z: a.z, ry: host.door ? host.door.ry : 0,
+            source: 'authored-anchor' };
+          host.doorAnchorId = id;
+        }
+        if (host && id.indexOf('place:') === 0 && hd <= PLACE_NEAR && !host.placeId)
+          host.placeId = id;
+      });
+
+      /* 6. register() emissions re-join (kit/street lanes). */
+      registered.forEach(function (rec) { recs.push(rec); });
+
+      records = recs;
+      lastCensus = buildCensus({
+        solids: solids, p5s: p5s, bmeshes: bmeshes, places: places,
+        inst: inst, base: base, errors: errors,
+        unmatchedInst: unmatchedInst
+      });
+      return lastCensus;
+    }
+
+    function buildCensus(ctx) {
+      var byType = {}, byGen = {}, byDistrict = {}, byCell = {};
+      var unmatchedSolids = [], noSolid = [], dupCentres = {};
+      var annotated = 0, phantom = 0, phantomMax = 0, nonFinite = 0;
+      var withPlace = 0, withDoor = 0, rt93Dressed = 0, bmeshParts = 0;
+      records.forEach(function (rec) {
+        bump(byType, rec.type);
+        bump(byGen, rec.gen);
+        bump(byDistrict, rec.district || 'between');
+        bump(byCell, rec.cellId);
+        var ck = Math.round(rec.x) + ',' + Math.round(rec.z);
+        dupCentres[ck] = (dupCentres[ck] || 0) + 1;
+        if (!fin(rec.x) || !fin(rec.z)) nonFinite++;
+        if (rec.sources.place) withPlace++;
+        if (rec.door) withDoor++;
+        if (rec.presentation.rt93) rt93Dressed++;
+        if (rec.sources.bmesh) {
+          bmeshParts += rec.sources.bmesh.parts || 0;
+          (rec.sources.bmesh.extras || []).forEach(function (x) {
+            bmeshParts += x.parts || 0;
+          });
+        }
+        if (rec.gen === 'unmatched-solid' && unmatchedSolids.length < LIST_CAP)
+          unmatchedSolids.push({ id: rec.id, x: rec.x, z: rec.z,
+            hw: rec.solid.hw, hd: rec.solid.hd, district: rec.district });
+        if (!rec.sources.solid && rec.kind === 'building' && noSolid.length < LIST_CAP)
+          noSolid.push({ id: rec.id, gen: rec.gen, type: rec.type,
+            x: rec.x, z: rec.z, district: rec.district });
+        if (rec.solid && rec.solid.annotated) {
+          annotated++;
+          var aabbArea = (2 * rec.solid.hw) * (2 * rec.solid.hd);
+          var trueArea = rec.solid.mw * rec.solid.md;
+          if (trueArea > 0) {
+            var ratio = aabbArea / trueArea;
+            if (ratio > 1.2) phantom++;
+            if (ratio > phantomMax) phantomMax = ratio;
+          }
+        }
+      });
+      var dupList = Object.keys(dupCentres)
+        .filter(function (k) { return dupCentres[k] > 1; })
+        .map(function (k) { return { centre: k, count: dupCentres[k] }; });
+
+      function safeState(fn) {
+        try { return (typeof fn === 'function') ? fn() : null; }
+        catch (e) { return { error: String(e && e.message || e) }; }
+      }
+      var mapAudit = safeState(env.mapAudit);
+      var nr26 = safeState(env.nr26Audit);
+      var renderer = safeState(env.rendererInfo);
+
+      /* Legacy-view agreement: derived shapes vs live arrays. */
+      var derived = derivedViews();
+      function maxDelta(a, b) {
+        var m = 0, n = Math.min(a.length, b.length);
+        for (var i = 0; i < n; i++)
+          m = Math.max(m, Math.abs(a[i].x - b[i].x), Math.abs(a[i].z - b[i].z));
+        return m;
+      }
+
+      return {
+        version: VERSION, enabled: true, harvest: harvestCount,
+        generatedAt: (typeof env.now === 'function') ? env.now() : null,
+        totals: {
+          records: records.length,
+          buildings: records.filter(function (r) { return r.kind === 'building'; }).length,
+          placeOnly: records.filter(function (r) { return r.kind === 'place'; }).length,
+          withPlace: withPlace, withDoor: withDoor,
+          anchors: Object.keys(anchors).length,
+          cells: Object.keys(byCell).length
+        },
+        sources: {
+          solids: ctx.solids.length, p5: ctx.p5s.length,
+          bmeshes: ctx.bmeshes.length,
+          places: Object.keys(ctx.places).length,
+          instancedSets: ctx.inst.sets,
+          instancedBodies: ctx.inst.bodies.length,
+          instancedZeroed: ctx.inst.zeroed
+        },
+        byType: byType, byGen: byGen, byDistrict: byDistrict, byCell: byCell,
+        unmatched: {
+          solids: (byGen['unmatched-solid'] || 0),
+          solidExamples: unmatchedSolids,
+          noSolidRecords: records.filter(function (r) {
+            return !r.sources.solid && r.kind === 'building';
+          }).length,
+          noSolidExamples: noSolid,
+          instancedBodies: ctx.unmatchedInst.length,
+          duplicateCentres: dupList.length,
+          duplicateExamples: dupList.slice(0, LIST_CAP),
+          nonFinite: nonFinite
+        },
+        collision: {
+          solids: ctx.solids.length,
+          matchedToVisual: ctx.solids.length - (byGen['unmatched-solid'] || 0),
+          wallsAnnotated: annotated,
+          phantomAabbOver1_2: phantom,
+          phantomMaxRatio: Math.round(phantomMax * 100) / 100,
+          /* __MAP_AUDIT is computed at G1 build time (before G3/named
+             layers push their solids) — reported with its own count
+             so staleness is visible, never presented as current. */
+          mapAuditSnapshot: mapAudit,
+          mapAuditStale: !!(mapAudit && fin(mapAudit.buildings) &&
+            mapAudit.buildings !== ctx.solids.length),
+          nr26Footprints: nr26,
+          nr26Collision: 'none by construction if built (merged mesh, no solids); ' +
+            'NR26_MAP_DATA is null in baseline so count should be 0'
+        },
+        presentation: {
+          rt93: { state: safeState(env.rt93State), dressedRecords: rt93Dressed,
+            unitsInScene: ctx.base.rt93Units.length },
+          ev91: { state: safeState(env.ev91State),
+            perRecord: 'unattributable: EV91 clones are unnamed scene groups; ' +
+              'state counts only (default OFF since Wave 0)' }
+        },
+        meshBaseline: {
+          sceneMeshes: ctx.base.meshes,
+          visibleMeshes: ctx.base.visibleMeshes,
+          instancedMeshes: ctx.base.instancedMeshes,
+          instances: ctx.base.instances,
+          trianglesEstimate: ctx.base.trianglesEstimate,
+          trianglesNote: 'estimate: geometry tris x instance count, visibility ignored',
+          bmeshParts: bmeshParts,
+          renderer: renderer
+        },
+        anchors: {
+          ids: Object.keys(anchors).sort(),
+          unresolved: Object.keys(anchors).filter(function (id) {
+            return !anchors[id].nearestBuildingId &&
+              anchors[id].kind !== 'junction' && anchors[id].kind !== 'crew-spot' &&
+              anchors[id].kind !== 'drop-spot';
+          })
+        },
+        legacyViews: {
+          buildings: { derived: derived.buildings.length, live: ctx.solids.length,
+            maxCentreDelta: maxDelta(derived.buildings, ctx.solids) },
+          p5: { derived: derived.p5.length, live: ctx.p5s.length,
+            maxCentreDelta: maxDelta(derived.p5, ctx.p5s) },
+          bmeshes: { derived: derived.bmeshes.length, live: ctx.bmeshes.length },
+          places: { derived: Object.keys(derived.places).length,
+            live: Object.keys(ctx.places).length }
+        },
+        errors: ctx.errors
+      };
+    }
+
+    /* Legacy views DERIVED from records, in live-array order (source
+       index order), same shapes the shipped consumers read. These are
+       snapshots for migration/audit — shipped code keeps reading the
+       live arrays until a lane migrates it. */
+    function derivedViews() {
+      var withSolid = records.filter(function (r) { return r.sources.solid; })
+        .sort(function (a, b) { return a.sources.solid.index - b.sources.solid.index; });
+      var withP5 = records.filter(function (r) { return r.sources.p5; })
+        .sort(function (a, b) { return a.sources.p5.index - b.sources.p5.index; });
+      var bm = [];
+      records.forEach(function (rec) {
+        if (!rec.sources.bmesh) return;
+        bm.push({ index: rec.sources.bmesh.index, rec: rec });
+        (rec.sources.bmesh.extras || []).forEach(function (x) {
+          bm.push({ index: x.index, rec: rec, extra: x });
+        });
+      });
+      bm.sort(function (a, b) { return a.index - b.index; });
+      var places = {};
+      records.forEach(function (rec) {
+        if (rec.placeKey) places[rec.placeKey] = {
+          x: rec.refs.place.x, z: rec.refs.place.z, grp: rec.refs.place.grp,
+          fascia: rec.refs.place.fascia, road: rec.road, name: rec.name };
+      });
+      return {
+        buildings: withSolid.map(function (rec) {
+          var out = { x: rec.x, z: rec.z, hw: rec.solid.hw, hd: rec.solid.hd,
+            cm: rec.solid.cm };
+          if (rec.solid.annotated) { out.mw = rec.solid.mw; out.md = rec.solid.md; }
+          return out;
+        }),
+        p5: withP5.map(function (rec) {
+          return { x: rec.x, z: rec.z, w: rec.w, d: rec.d, h: rec.h,
+            rot: rec.ry, type: rec.type };
+        }),
+        bmeshes: bm.map(function (entry) {
+          var rec = entry.rec;
+          return { x: rec.x, z: rec.z,
+            hw: rec.fade ? rec.fade.hw : null, hd: rec.fade ? rec.fade.hd : null,
+            top: entry.extra ? entry.extra.top : rec.fade.top,
+            parts: rec.refs.bmesh ? (rec.refs.bmesh.parts || []) : [],
+            fade: 0, occ: false };
+        }),
+        places: places
+      };
+    }
+
+    /* Future emission path for the kit/street lanes: one record in,
+       no parallel-array pushes. Validated, id preserved across
+       re-harvests. Does NOT create collision/visuals — the emitting
+       lane owns those until it migrates consumers to the registry. */
+    function register(input) {
+      if (!enabled() || !input || !fin(input.x) || !fin(input.z)) return null;
+      var rec = blankRecord(input.x, input.z);
+      rec.kind = input.kind || 'building';
+      rec.type = input.type || 'unknown';
+      rec.gen = input.gen || 'registered';
+      rec.genEvidence = 'register() emission';
+      rec.w = fin(input.w) ? input.w : null;
+      rec.d = fin(input.d) ? input.d : null;
+      rec.h = fin(input.h) ? input.h : null;
+      rec.ry = fin(input.ry) ? input.ry : 0;
+      rec.name = input.name || null;
+      rec.road = input.road || null;
+      rec.placeId = input.placeId || null;
+      rec.doorAnchorId = input.doorAnchorId || null;
+      rec.door = input.door || null;
+      rec.enterable = input.enterable || null;
+      if (rec.w != null && rec.d != null)
+        rec.footprint = { w: rec.w, d: rec.d, ry: rec.ry, hw: rec.w / 2, hd: rec.d / 2 };
+      if (input.solid) rec.solid = input.solid;
+      rec.district = input.district || districtOf(rec.x, rec.z);
+      rec.cellId = cellId(rec.x, rec.z);
+      rec.seed = seedOf(rec.x, rec.z, rec.type);
+      rec.id = input.id || ('bld:' + rec.gen + ':' +
+        Math.round(rec.x) + ',' + Math.round(rec.z));
+      registered.push(rec);
+      records.push(rec);
+      return rec;
+    }
+
+    function signature() {
+      return [srcArray('buildings').length, srcArray('P5_BUILD').length,
+        srcArray('bMeshes').length, Object.keys(srcPlaces()).length].join('/');
+    }
+
+    return {
+      version: VERSION, killKey: KILL_KEY, cell: CELL,
+      enabled: enabled,
+      harvest: harvest,
+      refresh: harvest,
+      census: function () { return lastCensus; },
+      records: function () { return records.slice(); },
+      anchors: function () { return anchors; },
+      resolveAnchor: function (id) { return anchors[id] || null; },
+      byId: function (id) {
+        for (var i = 0; i < records.length; i++)
+          if (records[i].id === id) return records[i];
+        return null;
+      },
+      byPlaceKey: function (key) {
+        for (var i = 0; i < records.length; i++)
+          if (records[i].placeKey === key) return records[i];
+        return null;
+      },
+      byCell: function (id) {
+        return records.filter(function (r) { return r.cellId === id; });
+      },
+      byDistrict: function (id) {
+        return records.filter(function (r) { return r.district === id; });
+      },
+      byType: function (type) {
+        return records.filter(function (r) { return r.type === type; });
+      },
+      byGen: function (gen) {
+        return records.filter(function (r) { return r.gen === gen; });
+      },
+      nearest: function (x, z, maxD) {
+        var host = null, hd = (maxD == null) ? 1e9 : maxD;
+        records.forEach(function (rec) {
+          var d = dist(rec.x, rec.z, x, z);
+          if (d < hd) { hd = d; host = rec; }
+        });
+        return host;
+      },
+      views: derivedViews,
+      register: register,
+      signature: signature,
+      state: function () {
+        return { version: VERSION, enabled: enabled(),
+          harvests: harvestCount, records: records.length,
+          anchors: Object.keys(anchors).length,
+          signature: lastSignature };
+      },
+      _setSignature: function (s) { lastSignature = s; }
+    };
+  }
+
+  /* ---- node export (self-test stubs drive createKernel directly) ---- */
+  var api = { version: VERSION, killKey: KILL_KEY, cell: CELL,
+    createKernel: createKernel, slug: slug, cellId: cellId, seedOf: seedOf };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+
+  /* ---- game install (skipped under node / flag-off inert) ---- */
+  var inGame = (typeof buildings !== 'undefined' &&
+    typeof P5_BUILD !== 'undefined' && typeof bMeshes !== 'undefined' &&
+    typeof scene !== 'undefined' && typeof window !== 'undefined');
+  if (inGame) {
+    var on = true;
+    try { on = localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { on = true; }
+    if (!on) {
+      window.__NR_WORLD_KERNEL = { version: VERSION, killKey: KILL_KEY,
+        enabled: false,
+        state: function () { return { version: VERSION, enabled: false }; },
+        census: function () { return { version: VERSION, enabled: false }; },
+        records: function () { return []; } };
+    } else {
+      var kernel = createKernel({
+        buildings: function () { return buildings; },
+        P5_BUILD: function () { return P5_BUILD; },
+        bMeshes: function () { return bMeshes; },
+        places: function () {
+          return (typeof NR22 !== 'undefined' && NR22.places) || {};
+        },
+        spots: function () { return (typeof SPOTS !== 'undefined') ? SPOTS : []; },
+        anchors: function () {
+          return (window.__NR_WAVE1_DISTRICT &&
+            window.__NR_WAVE1_DISTRICT.anchors) || {};
+        },
+        areaOf: function (x, z) {
+          return (typeof areaOf === 'function') ? areaOf(x, z) : null;
+        },
+        scene: scene,
+        mapAudit: function () { return window.__MAP_AUDIT || null; },
+        nr26Audit: function () {
+          return (typeof window.__NR26MapAudit === 'function')
+            ? window.__NR26MapAudit() : null;
+        },
+        ev91State: function () {
+          return (window.__EV91 && window.__EV91.state) ? window.__EV91.state() : null;
+        },
+        rt93State: function () {
+          return (window.__RT93 && window.__RT93.state) ? window.__RT93.state() : null;
+        },
+        rendererInfo: function () {
+          if (typeof renderer === 'undefined' || !renderer.info ||
+              !renderer.info.render) return null;
+          return { calls: renderer.info.render.calls,
+            triangles: renderer.info.render.triangles };
+        },
+        now: function () { return Date.now(); }
+      });
+      try { kernel.harvest(); } catch (e) {
+        try { console.error('[NRWorldKernel]', e); } catch (x) {}
+      }
+      kernel._setSignature(kernel.signature());
+      window.__NR_WORLD_KERNEL = kernel;
+      /* Bounded settle poll: late layers (v2 ticks, landmarks on
+         start, EV91/RT93 poll-apply) grow the source arrays after
+         splice time. Re-harvest only when the signature changes;
+         stop after 40 polls (40s). No per-frame work, ever. */
+      var polls = 0;
+      var iv = setInterval(function () {
+        polls++;
+        try {
+          var sig = kernel.signature();
+          if (sig !== kernel.state().signature) {
+            kernel.harvest();
+            kernel._setSignature(sig);
+          }
+        } catch (e) { /* census must never break boot/gameplay */ }
+        if (polls >= 40) clearInterval(iv);
+      }, 1000);
+    }
+  }
+})();
+/* ================= WAVE 2 LANE B — RT93 KIT GENERALISED =================
+   Northern Reign test-build. Baseline: index.html md5
+   f41af67a995e62683fb330dbf42c22bc (Wave 1 candidate, read-only here).
+
+   HQ SPLICE: raw JS inside the main IIFE, immediately BEFORE the exact
+   whole line (unique at column 0 in the baseline, L50615):
+
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+
+   Splice AFTER the Wave 2 registry lane if it lands (this lane reads
+   window.__NR_WORLD_KERNEL.records() when present) and after Wave 1
+   fade (this lane wraps the then-current updateOcclusion outermost).
+   It does NOT depend on either: with no registry it reads the shipped
+   P5_BUILD + bMeshes registries directly (the RT93 seam), and with no
+   Wave 1 fade it still ghost-fades its own batches. It must NOT be a
+   separate <script>: THREE/scene/P5_BUILD/bMeshes/AREA_POLY/areaOf/
+   camera/player/footMode/updateOcclusion are IIFE-scoped.
+
+   WHAT WAS WRONG (plain words): RT93 proved the approved look — flat-
+   front orange-red brick, black/white lintels, tall narrow windows,
+   strong door colours, shallow slate roof, shared stacks, dishes —
+   on 5 Tweedale terraces + Fareed's. Everywhere else Deeplish and
+   Newbold still wear the generic painted-box G1 facade (same texture
+   on all four walls, 5 faces, alternating dressing) or G3 instanced
+   infill that never fades. Audit 02 stage 2 / PLAN Wave 2: generalise
+   the RT93 unit into a terrace + semi + shopfront kit and re-emit the
+   Deeplish/Newbold rows on the SAME footprints.
+
+   HOW: presentation swap only, RT93/EV91 pattern. Collision
+   (buildings[]) is never read for writing and never written; no
+   registry array is pushed/spliced; shipped parts are hidden
+   (visible=false) or instanced matrices zeroed, always recorded for
+   exact restore. Kit geometry is merged per 700u cell per material
+   (CONTRACTS §10 cell), so a dense street is ~8 draw calls per cell
+   instead of 3-6 per building. Ghost-fade mirrors Wave 1: an
+   occluding building's merged vertex ranges collapse to its centre
+   and a pooled transparent ghost box graduates 0.92 -> 0.16 (the G1
+   residual); restore writes the exact recorded vertices back. For
+   G1-matched buildings the occlusion signal is the shipped
+   bMeshes occ/fade itself; instanced-only buildings get the Wave 1
+   slab test + hysteresis. A faded building still collides.
+   EV91 stays exactly as Wave 1 left it: OFF by default, settings
+   toggle untouched, payload/code not removed. Where the kit dresses
+   a building it supersedes EV91 presentation for that building (the
+   RT93 supersede rule generalised); EV91 furniture and any building
+   the kit does not dress still swap normally, and with the kit kill
+   switch off EV91 behaves exactly as in Wave 1.
+   No downloaded models. No save keys/sections, no S.ui writes.
+
+   KILL SWITCH: dale.wave2KitEnabled.v1, default ON (!=='0').
+   '0' un-applies and restores Wave 1 presentation exactly (parts
+   visibility, instanced matrices, lit-window matrices, NR12 detail
+   matrices). HQ: register the key in CONTRACTS §2.1 + golden
+   allowlist in the splice change.
+   Identifier census: the building record variable is `rec` everywhere
+   in this file; there is no other name for it.
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var VERSION = 'wave2-kit-1';
+  var KEY = 'dale.wave2KitEnabled.v1';
+  var CELL = 700;              /* CONTRACTS §10 frozen cell size */
+  var DILATE = 150;            /* EV91 Deeplish census dilation precedent */
+  var MAX_GHOSTS = 20;         /* Wave 1 fade cap */
+  var SCAN_MS = 120;           /* Wave 1 fade cadence */
+  var CULL_MS = 600;           /* R1_CHUNKS / Wave 1 district cadence */
+  var CULL_SHOW = 2100, CULL_HIDE = 2400;
+  /* RT93-dressed buildings are already kit-look; never double-dress.
+     Coords are the RT93_SET + FAREED keys from the baseline module. */
+  var RT93_KEYS = [
+    [720.83, 1535.86], [967.53, 1557.70], [783.45, 1642.82],
+    [852.31, 1648.69], [887.33, 1652.19], [748.34, 1640.20]
+  ];
+  /* District polygons, world coords, only used if AREA_POLY is absent
+     (baseline AREA_POLY deeplish/newbold rects + R1 anchor offsets
+     deeplish dx658/dz1209, newbold dx2058/dz193). */
+  var FALLBACK_POLY = {
+    deeplish: [[648, 1389], [1128, 1389], [1128, 2019], [648, 2019]],
+    newbold: [[2488, 253], [3068, 253], [3068, 733], [2488, 733]]
+  };
+  var TYPES = { terrace: 1, semi: 1, shop: 1, pub: 1 };
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function key2(x, z) { return Math.round(x * 2) + ',' + Math.round(z * 2); }
+  function cellId(x, z) { return Math.floor(x / CELL) + ',' + Math.floor(z / CELL); }
+  /* Deterministic per-building seed: hash of rounded centre + type
+     (audit 02 §4.1). Style picks derive from this, never stream order,
+     so adding/removing a neighbour cannot reshuffle a street. */
+  function seedOf(x, z, type) {
+    var s = Math.round(x * 2) + ',' + Math.round(z * 2) + ':' + (type || '');
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  function rng(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function inPoly(x, z, pts) {
+    var inside = false;
+    for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      var xi = pts[i][0], zi = pts[i][1], xj = pts[j][0], zj = pts[j][1];
+      if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / (zj - zi) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+  function distToPoly(x, z, pts) {
+    if (inPoly(x, z, pts)) return 0;
+    var best = 1e18;
+    for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      var ax = pts[j][0], az = pts[j][1], bx = pts[i][0], bz = pts[i][1];
+      var dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1;
+      var t = clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
+      var px = ax + dx * t - x, pz = az + dz * t - z;
+      var d = px * px + pz * pz;
+      if (d < best) best = d;
+    }
+    return Math.sqrt(best);
+  }
+  function angDiff(a, b) {
+    var d = (a - b) % (Math.PI * 2);
+    if (d > Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+
+  /* ================= style assignment =================
+     Facade atlas cells 0-3 terrace, 4-7 semi (see painters). Shop
+     atlas cells 0 shop, 1 mini-market, 2 takeaway, 3 pub. A style is
+     the tuple a neighbour must not repeat exactly. */
+  function rollStyle(rec, r) {
+    var st = { cell: 0, mirror: r() < 0.5, tint: 0.9 + r() * 0.14,
+      roofTint: 0.86 + r() * 0.26, dish: false, shopCell: -1,
+      rise: 8.5 + r() * 2.5, awning: false, flatRoof: false };
+    if (rec.type === 'terrace') {
+      var v = r();
+      st.cell = v < 0.42 ? 0 : (v < 0.66 ? 1 : (v < 0.8 ? 2 : 3));
+      st.dish = r() < 0.38;
+    } else if (rec.type === 'semi') {
+      st.cell = 4 + Math.floor(r() * 4) % 4;
+      st.dish = r() < 0.3;
+    } else if (rec.type === 'pub') {
+      st.shopCell = 3;
+    } else { /* shop */
+      var s = r();
+      st.shopCell = s < 0.55 ? 0 : (s < 0.8 ? 1 : 2);
+      st.awning = st.shopCell !== 2 && r() < 0.45;
+      st.flatRoof = rec.h > 46 || r() < 0.3;
+      st.rise = 6.5 + r() * 2;
+    }
+    st.key = st.cell + '|' + (st.mirror ? 1 : 0) + '|' +
+      Math.round(st.tint * 20) + '|' + Math.round(st.roofTint * 12) +
+      '|' + st.shopCell + '|' + (st.dish ? 1 : 0);
+    return st;
+  }
+  /* Neighbour-difference rule (audit 02 §4.2): deterministic order,
+     re-roll while the style tuple equals a same-facing neighbour's
+     within 64u. Opposite side of the street (rot differs by ~pi) is
+     not a neighbour. Returns the re-roll count. */
+  function assignStyles(recs) {
+    var ordered = recs.slice().sort(function (a, b) {
+      if (a.district !== b.district) return a.district < b.district ? -1 : 1;
+      if (a.z !== b.z) return a.z - b.z;
+      return a.x - b.x;
+    });
+    var rerolls = 0, adjacentEqual = 0;
+    ordered.forEach(function (rec) {
+      var r = rng(rec.seed);
+      var st = rollStyle(rec, r);
+      function clashes(candidate) {
+        for (var i = 0; i < ordered.length; i++) {
+          var other = ordered[i];
+          if (other === rec || !other.style) continue;
+          if (Math.abs(angDiff(other.ry, rec.ry)) > 0.35) continue;
+          var dx = other.x - rec.x, dz = other.z - rec.z;
+          if (dx * dx + dz * dz > 64 * 64) continue;
+          if (other.style.key === candidate.key) return true;
+        }
+        return false;
+      }
+      var tries = 0;
+      while (clashes(st) && tries < 10) { st = rollStyle(rec, r); rerolls++; tries++; }
+      if (clashes(st)) {
+        /* Deterministic escape: step the atlas cell until distinct. */
+        for (var k = 0; k < 8 && clashes(st); k++) {
+          if (st.shopCell >= 0 && rec.type === 'shop') st.shopCell = (st.shopCell + 1) % 3;
+          else if (rec.type === 'terrace') st.cell = (st.cell + 1) % 4;
+          else if (rec.type === 'semi') st.cell = 4 + ((st.cell - 3) % 4);
+          else st.mirror = !st.mirror;
+          st.key = st.cell + '|' + (st.mirror ? 1 : 0) + '|' +
+            Math.round(st.tint * 20) + '|' + Math.round(st.roofTint * 12) +
+            '|' + st.shopCell + '|' + (st.dish ? 1 : 0) + '|esc' + k;
+          rerolls++;
+        }
+      }
+      rec.style = st;
+      if (clashes(st)) adjacentEqual++;
+    });
+    return { rerolls: rerolls, adjacentEqual: adjacentEqual };
+  }
+
+  /* ================= canvas painters =================
+     Generalised from RT93 paintBrick/paintBay: same brick base
+     [163,79,44], lintels, tall windows, door colours, plinth, soil
+     pipe. Cells are painted in a 40u-tall nominal frame and stretched
+     to the live height (heights jitter +-1, as RT93 accepted). */
+  function paintBrick(g, W, H, base, seed, courseH, brickL) {
+    var r = rng(seed);
+    g.fillStyle = 'rgb(' + (base[0] - 26) + ',' + (base[1] - 20) + ',' + (base[2] - 14) + ')';
+    g.fillRect(0, 0, W, H);
+    var row = 0;
+    for (var y = 0; y < H; y += courseH, row++) {
+      var off = (row % 2) * (brickL / 2);
+      for (var x = -brickL; x < W + brickL; x += brickL) {
+        var j = (r() - 0.5) * 22, j2 = (r() - 0.5) * 10;
+        g.fillStyle = 'rgb(' + Math.round(base[0] + j + j2) + ',' +
+          Math.round(base[1] + j * 0.72) + ',' + Math.round(base[2] + j * 0.5) + ')';
+        g.fillRect(x + off + 1.5, y + 1.5, brickL - 3, courseH - 3);
+        if (r() < 0.06) {
+          g.fillStyle = 'rgba(60,32,20,0.25)';
+          g.fillRect(x + off + 3, y + 3, brickL - 8, courseH - 6);
+        }
+      }
+    }
+    var gr = g.createLinearGradient(0, H * 0.72, 0, H);
+    gr.addColorStop(0, 'rgba(40,26,18,0)');
+    gr.addColorStop(1, 'rgba(40,26,18,0.28)');
+    g.fillStyle = gr; g.fillRect(0, H * 0.72, W, H * 0.28);
+  }
+  function band(g, x, y, w, h, col) { g.fillStyle = col; g.fillRect(x, y, w, h); }
+
+  /* One residential bay cell, 256x1024. `semi` cells get a ground bay
+     window + porch canopy painted; the geometry adds the shallow bay
+     box whose front face samples the bay-window region of the cell. */
+  var FACADE_CELLS = [
+    { base: [163, 79, 44], lintel: '#16151a', sill: '#201e24', frame: '#26221f', door: '#6e1f1a', treat: 0 },
+    { base: [163, 79, 44], lintel: '#e9e3d5', sill: '#e9e3d5', frame: '#ddd6c6', door: '#274a72', treat: 1 },
+    { render: '#d9cfb8', lintel: '#b3a284', sill: '#b3a284', frame: '#26221f', door: '#232323', treat: 2 },
+    { base: [138, 66, 40], lintel: '#16151a', sill: '#201e24', frame: '#26221f', door: '#7a4a22', treat: 3 },
+    { base: [163, 79, 44], lintel: '#e9e3d5', sill: '#e9e3d5', frame: '#ddd6c6', door: '#1f4d2e', treat: 0, semi: true },
+    { render: '#d9cfb8', lintel: '#b3a284', sill: '#b3a284', frame: '#26221f', door: '#6e1f1a', treat: 1, semi: true },
+    { base: [138, 66, 40], lintel: '#16151a', sill: '#201e24', frame: '#26221f', door: '#274a72', treat: 2, semi: true },
+    { base: [168, 150, 128], lintel: '#e9e3d5', sill: '#e9e3d5', frame: '#3a352e', door: '#232323', treat: 3, semi: true }
+  ];
+  function paintBay(g, ox, cellIdx, seed) {
+    var spec = FACADE_CELLS[cellIdx];
+    var SY = 1024 / 40;
+    function Y(u) { return 1024 - u * SY; }
+    var r = rng(seed);
+    if (spec.render) {
+      g.fillStyle = spec.render; g.fillRect(ox, 0, 256, 1024);
+      for (var i = 0; i < 260; i++) {
+        g.fillStyle = 'rgba(120,105,80,' + (r() * 0.08) + ')';
+        g.fillRect(ox + r() * 256, r() * 1024, 3 + r() * 14, 2 + r() * 5);
+      }
+      var gr2 = g.createLinearGradient(0, 760, 0, 1024);
+      gr2.addColorStop(0, 'rgba(70,58,40,0)');
+      gr2.addColorStop(1, 'rgba(70,58,40,0.25)');
+      g.fillStyle = gr2; g.fillRect(ox, 760, 256, 264);
+    } else {
+      g.save(); g.beginPath(); g.rect(ox, 0, 256, 1024); g.clip();
+      g.translate(ox, 0);
+      paintBrick(g, 256, 1024, spec.base, seed, 16, 44);
+      g.restore();
+    }
+    band(g, ox, Y(1.35), 256, 1.35 * SY, '#1b1917');           /* plinth */
+    band(g, ox + 246, 0, 7, 1024, 'rgba(28,24,22,0.85)');      /* soil pipe */
+    band(g, ox + 244, Y(21.2), 11, 5, 'rgba(28,24,22,0.9)');
+    band(g, ox + 244, Y(2.2), 11, 5, 'rgba(28,24,22,0.9)');
+    function windowAt(cxFrac, sillU, headU, wFrac, treat) {
+      var wpx = wFrac * 256, x0 = ox + cxFrac * 256 - wpx / 2;
+      var yT = Y(headU), hpx = (headU - sillU) * SY;
+      band(g, x0 - 7, yT - 1.7 * SY + 6, wpx + 14, 1.7 * SY - 4, spec.lintel);
+      band(g, x0 - 5, yT, wpx + 10, hpx, spec.frame);
+      var gx = x0 + 4, gw = wpx + 2, gy = yT + 5, gh = hpx - 10;
+      var grd = g.createLinearGradient(0, gy, 0, gy + gh);
+      grd.addColorStop(0, '#4d5a60'); grd.addColorStop(0.5, '#39444a'); grd.addColorStop(1, '#2c3438');
+      g.fillStyle = grd; g.fillRect(gx, gy, gw, gh);
+      if (treat === 0) {
+        g.fillStyle = 'rgba(232,226,210,0.92)'; g.fillRect(gx, gy, gw, gh * 0.52);
+        g.fillStyle = 'rgba(24,22,20,0.55)'; g.fillRect(gx, gy + gh * 0.55, gw, gh * 0.45);
+      } else if (treat === 1) {
+        g.fillStyle = 'rgba(214,208,192,0.85)';
+        for (var by = gy + 3; by < gy + gh * 0.66; by += 7) g.fillRect(gx, by, gw, 3.4);
+        g.fillStyle = 'rgba(20,20,20,0.35)'; g.fillRect(gx, gy + gh * 0.66, gw, gh * 0.34);
+      } else if (treat === 2) {
+        g.fillStyle = 'rgba(226,220,204,0.75)'; g.fillRect(gx, gy, gw, gh);
+        g.fillStyle = 'rgba(160,150,130,0.35)';
+        for (var nx = gx + 4; nx < gx + gw; nx += 9)
+          for (var ny = gy + 5; ny < gy + gh; ny += 11) g.fillRect(nx, ny, 2, 2);
+      } else {
+        g.fillStyle = 'rgba(190,205,210,0.20)'; g.beginPath();
+        g.moveTo(gx + gw * 0.15, gy + gh); g.lineTo(gx + gw * 0.55, gy);
+        g.lineTo(gx + gw * 0.8, gy); g.lineTo(gx + gw * 0.4, gy + gh); g.fill();
+      }
+      band(g, gx + gw / 2 - 2, gy, 4, gh, spec.frame);
+      band(g, x0 - 6, Y(sillU) - 4, wpx + 12, 0.95 * SY, spec.sill);
+    }
+    /* door near one edge, window beside it (mirror flips the pair).
+       Semi cells paint a 24u pair-half, so the door is narrower. */
+    var doorCx = spec.semi ? 0.17 : 0.25;
+    var dw = (spec.semi ? 0.15 : 0.34) * 256;
+    var dx0 = ox + doorCx * 256 - dw / 2;
+    var dTop = Y(18.3), dBot = Y(0.25);
+    band(g, dx0 - 8, dTop - 1.7 * SY + 6, dw + 16, 1.7 * SY - 4, spec.lintel);
+    band(g, dx0 - 5, dTop, dw + 10, dBot - dTop, '#211d1a');
+    band(g, dx0, dTop + 5, dw, dBot - dTop - 8, spec.door);
+    var gg = g.createLinearGradient(0, dTop + 26, 0, dTop + 150);
+    gg.addColorStop(0, '#c8d2cc'); gg.addColorStop(1, '#8d9a94');
+    g.fillStyle = gg;
+    var gw2 = dw * 0.52, gx2 = dx0 + (dw - gw2) / 2;
+    g.fillRect(gx2, dTop + 26, gw2, 118);
+    band(g, gx2 + gw2 / 2 - 2, dTop + 26, 4, 118, spec.door);
+    band(g, dx0 + 8, dTop + 205, dw - 16, 10, '#c9a44f');
+    g.fillStyle = '#d8c26a'; g.beginPath();
+    g.arc(dx0 + dw - 11, dTop + 168, 4.5, 0, 7); g.fill();
+    band(g, dx0 - 9, dBot - 2, dw + 18, 8, '#3d3a37');
+    band(g, dx0 + dw + 13, dTop + 60, 10, 14, 'rgba(20,20,20,0.65)');
+    if (spec.semi) {
+      /* ground bay window: wide glazed unit right of the door; the
+         geometry bay box samples u 0.52..0.96, v for y 2..17 */
+      windowAt(0.68, 3.2, 16.4, 0.52, spec.treat);
+      band(g, ox + 0.4 * 256, Y(17.6), 0.58 * 256, 0.9 * SY, '#2c2c30');
+      /* porch canopy over the door */
+      band(g, dx0 - 16, Y(19.6), dw + 32, 0.8 * SY, '#2c2c30');
+    } else {
+      windowAt(0.7, 5.4, 17.2, 0.32, spec.treat);
+    }
+    if (spec.semi) {
+      windowAt(0.2, 24.2, 34.8, 0.17, (spec.treat + 1) % 4);
+      windowAt(0.68, 24.2, 34.8, 0.3, spec.treat === 1 ? 0 : spec.treat);
+    } else {
+      windowAt(0.26, 24.2, 34.8, 0.24, (spec.treat + 1) % 4);
+      windowAt(0.73, 24.2, 34.8, 0.24, spec.treat === 1 ? 0 : spec.treat);
+    }
+  }
+
+  /* Shopfront cells, 512x1024 each: shop / mini-market / takeaway /
+     pub. Generic fascia names only (audit 02 owner item 3 — flagged
+     in NOTES, no real logos). Upper floors are terrace bays. */
+  var SHOP_CELLS = [
+    { name: 'LOCAL STORES', fascia: '#5f1d16', trim: '#d8c9a3', glass: ['#3d4a4e', '#232a2d'] },
+    { name: 'MINI MARKET', fascia: '#14453f', trim: '#e8e2cc', glass: ['#3d4a4e', '#232a2d'] },
+    { name: 'TAKEAWAY', fascia: '#7a2d12', trim: '#f0d9a8', glass: ['#8a948e', '#5d6a62'], steamed: true },
+    { name: 'THE NORTHERN ARMS', fascia: '#2e2118', trim: '#c9a44f', glass: ['#4a3a28', '#2b2015'], pub: true }
+  ];
+  function paintShop(g, ox, cellIdx, seed) {
+    var spec = SHOP_CELLS[cellIdx];
+    var W = 512, SY = 1024 / 40;
+    function Y(u) { return 1024 - u * SY; }
+    g.save(); g.beginPath(); g.rect(ox, 0, W, 1024); g.clip();
+    g.translate(ox, 0);
+    if (spec.pub) {
+      g.fillStyle = '#e3d7bd'; g.fillRect(0, 0, W, 1024);
+      var r = rng(seed);
+      for (var i = 0; i < 320; i++) {
+        g.fillStyle = 'rgba(120,105,80,' + (r() * 0.09) + ')';
+        g.fillRect(r() * W, r() * 1024, 3 + r() * 14, 2 + r() * 5);
+      }
+    } else {
+      paintBrick(g, W, 1024, [163, 79, 44], seed, 16, 44);
+    }
+    g.restore();
+    /* upper windows x4 */
+    [0.14, 0.38, 0.62, 0.86].forEach(function (cxFrac, wi) {
+      var wpx = 0.11 * W, x0 = ox + cxFrac * W - wpx / 2;
+      var yT = Y(34.5), hpx = (34.5 - 24) * SY;
+      band(g, x0 - 8, yT - 1.7 * SY + 6, wpx + 16, 1.7 * SY - 4, '#16151a');
+      band(g, x0 - 5, yT, wpx + 10, hpx, '#26221f');
+      var grd = g.createLinearGradient(0, yT, 0, yT + hpx);
+      grd.addColorStop(0, '#57646a'); grd.addColorStop(1, '#2e363a');
+      g.fillStyle = grd; g.fillRect(x0 + 4, yT + 5, wpx - 8, hpx - 10);
+      if (wi % 2 === 0) {
+        g.fillStyle = 'rgba(230,224,208,0.85)';
+        g.fillRect(x0 + 4, yT + 5, wpx - 8, (hpx - 10) * 0.5);
+      }
+      band(g, x0 + wpx / 2 - 2, yT + 5, 4, hpx - 10, '#26221f');
+      band(g, x0 - 6, Y(24) - 4, wpx + 12, 0.95 * SY, '#201e24');
+    });
+    band(g, ox + W - 10, 0, 8, Y(17), 'rgba(28,24,22,0.85)');  /* soil pipe */
+    /* fascia board y 12.3..17 */
+    band(g, ox, Y(17), W, (17 - 12.3) * SY, spec.fascia);
+    band(g, ox, Y(17), W, 5, spec.trim);
+    band(g, ox, Y(12.3) - 5, W, 5, spec.trim);
+    g.fillStyle = spec.trim;
+    g.font = '700 ' + (spec.name.length > 12 ? 44 : 62) + 'px Arial, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    try { g.fillText(spec.name, ox + W / 2, (Y(17) + Y(12.3)) / 2 + 2); } catch (e) {}
+    /* ground floor: stallriser + plate glass + recessed door right */
+    band(g, ox, Y(1.0), W, 1.0 * SY, spec.pub ? '#3a2c1e' : '#232120');
+    var glassY = Y(12.3), glassH = (12.3 - 1.0) * SY;
+    var grd2 = g.createLinearGradient(0, glassY, 0, glassY + glassH);
+    grd2.addColorStop(0, spec.glass[0]); grd2.addColorStop(1, spec.glass[1]);
+    g.fillStyle = grd2;
+    g.fillRect(ox + 0.03 * W, glassY, 0.66 * W, glassH);
+    if (spec.steamed) {
+      g.fillStyle = 'rgba(230,236,230,0.35)';
+      g.fillRect(ox + 0.03 * W, glassY, 0.66 * W, glassH * 0.55);
+      /* menu board */
+      band(g, ox + 0.08 * W, glassY + 30, 0.2 * W, glassH * 0.62, 'rgba(240,236,220,0.92)');
+      g.fillStyle = 'rgba(90,40,20,0.8)';
+      for (var ml = 0; ml < 7; ml++)
+        g.fillRect(ox + 0.1 * W, glassY + 52 + ml * 34, 0.16 * W, 7);
+    } else {
+      g.fillStyle = 'rgba(214,196,150,0.16)';
+      for (var sh = 0; sh < 3; sh++)
+        g.fillRect(ox + 0.06 * W, glassY + 26 + sh * 74, 0.58 * W, 7);
+      g.fillStyle = 'rgba(226,220,200,0.75)';
+      g.fillRect(ox + 0.1 * W, glassY + 34, 0.1 * W, 4.6 * SY);
+      g.fillStyle = 'rgba(196,60,44,0.8)';
+      g.fillRect(ox + 0.11 * W, glassY + 44, 0.08 * W, 1.7 * SY);
+    }
+    if (spec.pub) {
+      /* etched-glass band + lanterns painted; geometry adds sign */
+      band(g, ox + 0.03 * W, glassY + glassH * 0.42, 0.66 * W, 26, 'rgba(201,164,79,0.55)');
+    }
+    band(g, ox + 0.25 * W - 5, glassY, 10, glassH, '#1e1c1a');
+    band(g, ox + 0.47 * W - 5, glassY, 10, glassH, '#1e1c1a');
+    band(g, ox + 0.03 * W - 6, glassY - 4, 0.66 * W + 12, 9, '#1e1c1a');
+    var dX = ox + 0.74 * W, dW = 0.17 * W;
+    band(g, dX - 6, glassY - 4, dW + 12, glassH + 4, '#1e1c1a');
+    band(g, dX, glassY + 4, dW, glassH - 6, spec.pub ? '#2e2118' : '#3a2320');
+    var grd3 = g.createLinearGradient(0, glassY + 14, 0, glassY + 150);
+    grd3.addColorStop(0, '#b9c4be'); grd3.addColorStop(1, '#7e8c86');
+    g.fillStyle = grd3;
+    g.fillRect(dX + dW * 0.22, glassY + 14, dW * 0.56, 128);
+    band(g, dX + 10, glassY + glassH - 58, dW - 20, 9, '#c9a44f');
+  }
+
+  function buildTextures(env) {
+    var THREE = env.THREE;
+    function cnv(w, h) {
+      var c = env.document.createElement('canvas');
+      c.width = w; c.height = h; return c;
+    }
+    function texOf(c, repeat) {
+      var t = new THREE.CanvasTexture(c);
+      if (THREE.sRGBEncoding) t.encoding = THREE.sRGBEncoding;
+      t.anisotropy = 4;
+      if (repeat) { t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; }
+      return t;
+    }
+    var atlas = cnv(2048, 1024), ag = atlas.getContext('2d');
+    for (var i = 0; i < 8; i++) paintBay(ag, i * 256, i, 101 + i * 37);
+    var shop = cnv(2048, 1024), pg = shop.getContext('2d');
+    for (var s = 0; s < 4; s++) paintShop(pg, s * 512, s, 77 + s * 41);
+    var back = cnv(256, 1024), bg = back.getContext('2d');
+    paintBrick(bg, 256, 1024, [148, 72, 42], 55, 16, 44);
+    band(bg, 0, 1024 - 1.35 * 25.6, 256, 1.35 * 25.6, '#1b1917');
+    function backWin(cxFrac, sillU, headU, wFrac) {
+      var wpx = wFrac * 256, x0 = cxFrac * 256 - wpx / 2;
+      var yT = 1024 - headU * 25.6, hpx = (headU - sillU) * 25.6;
+      band(bg, x0 - 4, yT, wpx + 8, hpx, '#241f1c');
+      band(bg, x0 + 3, yT + 4, wpx - 6, hpx - 8, '#33393d');
+      band(bg, x0 - 5, 1024 - sillU * 25.6 - 3, wpx + 10, 20, '#201e24');
+    }
+    backWin(0.27, 5.5, 14.5, 0.28); backWin(0.73, 5.5, 14.5, 0.28);
+    backWin(0.27, 24.5, 34.5, 0.24); backWin(0.73, 24.5, 34.5, 0.24);
+    /* rear door + outrigger shadow line (painted; no protrusion) */
+    band(bg, 0.44 * 256, 1024 - 15 * 25.6, 0.2 * 256, 15 * 25.6, '#2a2320');
+    band(bg, 128, 0, 7, 1024, 'rgba(28,24,22,0.8)');
+    var tile = cnv(256, 256), tg = tile.getContext('2d');
+    paintBrick(tg, 256, 256, [163, 79, 44], 91, 32, 62);
+    var slate = cnv(256, 256), sg = slate.getContext('2d');
+    var sr = rng(31);
+    sg.fillStyle = '#33383f'; sg.fillRect(0, 0, 256, 256);
+    for (var yy = 0; yy < 256; yy += 32) {
+      for (var xx = 0; xx < 256; xx += 42) {
+        var sj = (sr() - 0.5) * 12;
+        sg.fillStyle = 'rgb(' + Math.round(56 + sj) + ',' + Math.round(62 + sj) +
+          ',' + Math.round(70 + sj) + ')';
+        sg.fillRect(xx + ((yy / 32) % 2) * 21 - 21, yy + 2, 39, 28);
+      }
+      sg.fillStyle = 'rgba(12,13,16,0.55)'; sg.fillRect(0, yy, 256, 2.5);
+    }
+    function lambert(opts) {
+      opts.vertexColors = true;
+      return new THREE.MeshLambertMaterial(opts);
+    }
+    return {
+      facade: lambert({ map: texOf(atlas) }),
+      shop: lambert({ map: texOf(shop) }),
+      back: lambert({ map: texOf(back, true) }),
+      tile: lambert({ map: texOf(tile, true) }),
+      slate: lambert({ map: texOf(slate, true), side: THREE.DoubleSide }),
+      dark: lambert({ color: 0x232326 }),
+      brick: lambert({ color: 0x9a5638, side: THREE.DoubleSide }),
+      dish: lambert({ color: 0x8f9599, side: THREE.DoubleSide })
+    };
+  }
+
+  /* ================= merged geometry buckets =================
+     One bucket per (cell, material). Vertices are world-space; the
+     cell group sits at the origin with matrixAutoUpdate off. Each
+     building records its vertex ranges so ghost-fade can collapse
+     exactly its slice and restore it byte-for-byte. */
+  function newBucket() { return { pos: [], nor: [], uv: [], col: [] }; }
+  function pushVert(bucket, p, n, u, v, tint) {
+    bucket.pos.push(p[0], p[1], p[2]);
+    bucket.nor.push(n[0], n[1], n[2]);
+    bucket.uv.push(u, v);
+    bucket.col.push(tint[0], tint[1], tint[2]);
+  }
+  function triNormal(a, b, c) {
+    var ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    var vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    var nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    var len = Math.hypot(nx, ny, nz) || 1;
+    return [nx / len, ny / len, nz / len];
+  }
+  /* quad a-b-c-d (two triangles), uv rect [u0,v0,u1,v1] */
+  function quad(bucket, a, b, c, d, uv, tint) {
+    var n = triNormal(a, b, c);
+    pushVert(bucket, a, n, uv[0], uv[1], tint);
+    pushVert(bucket, b, n, uv[2], uv[1], tint);
+    pushVert(bucket, c, n, uv[2], uv[3], tint);
+    pushVert(bucket, a, n, uv[0], uv[1], tint);
+    pushVert(bucket, c, n, uv[2], uv[3], tint);
+    pushVert(bucket, d, n, uv[0], uv[3], tint);
+  }
+
+  /* Emitter in one building's local frame (front = +z, as RT93). */
+  function emitter(rec, buckets) {
+    var cosr = Math.cos(rec.ry), sinr = Math.sin(rec.ry);
+    function W(lx, ly, lz) {
+      return [rec.x + lx * cosr + lz * sinr, ly, rec.z - lx * sinr + lz * cosr];
+    }
+    var ranges = [];
+    function rangeStart(bucket) {
+      return { bucket: bucket, start: bucket.pos.length / 3, count: 0, orig: null, mesh: null };
+    }
+    function mark(bucket) {
+      var r = rangeStart(bucket);
+      ranges.push(r);
+      return r;
+    }
+    /* box in local frame; uvScale = world units per texture repeat */
+    function box(bucket, cx, cy, cz, sx, sy, sz, tint, uvFront) {
+      var x0 = cx - sx / 2, x1 = cx + sx / 2;
+      var y0 = cy - sy / 2, y1 = cy + sy / 2;
+      var z0 = cz - sz / 2, z1 = cz + sz / 2;
+      var us = 1 / 9, vs = 1 / 9;
+      quad(bucket, W(x0, y0, z1), W(x1, y0, z1), W(x1, y1, z1), W(x0, y1, z1),
+        uvFront || [0, 0, sx * us, sy * vs], tint);                       /* front */
+      quad(bucket, W(x1, y0, z0), W(x0, y0, z0), W(x0, y1, z0), W(x1, y1, z0),
+        [0, 0, sx * us, sy * vs], tint);                                  /* back */
+      quad(bucket, W(x1, y0, z1), W(x1, y0, z0), W(x1, y1, z0), W(x1, y1, z1),
+        [0, 0, sz * us, sy * vs], tint);                                  /* right */
+      quad(bucket, W(x0, y0, z0), W(x0, y0, z1), W(x0, y1, z1), W(x0, y1, z0),
+        [0, 0, sz * us, sy * vs], tint);                                  /* left */
+      quad(bucket, W(x0, y1, z1), W(x1, y1, z1), W(x1, y1, z0), W(x0, y1, z0),
+        [0, 0, sx * us, sz * vs], tint);                                  /* top */
+      quad(bucket, W(x0, y0, z0), W(x1, y0, z0), W(x1, y0, z1), W(x0, y0, z1),
+        [0, 0, sx * us, sz * vs], tint);                                  /* bottom */
+    }
+    return { W: W, box: box, mark: mark, ranges: ranges, buckets: buckets };
+  }
+
+  function emitBuilding(rec, buckets) {
+    var st = rec.style, w = rec.w, d = rec.d, h = rec.h;
+    var em = emitter(rec, buckets);
+    var tint = [st.tint, st.tint * 0.99, st.tint * 0.97];
+    var white = [1, 1, 1];
+    var roofTint = [st.roofTint, st.roofTint, st.roofTint * 1.04];
+    var nB = rec.type === 'semi' ? 2 : Math.max(1, Math.round(w / 11.5));
+    var bayW = w / nB;
+    var rise = st.flatRoof ? 0 : st.rise;
+    rec.top = h + rise + 4.8;
+
+    var rTile = em.mark(buckets.tile);
+    em.box(buckets.tile, 0, h / 2, 0, w, h, d, tint);
+    rTile.count = buckets.tile.pos.length / 3 - rTile.start;
+
+    if (st.shopCell >= 0) {
+      var rShop = em.mark(buckets.shop);
+      var u0 = st.shopCell * 0.25 + 0.5 / 2048, u1 = (st.shopCell + 1) * 0.25 - 0.5 / 2048;
+      if (st.mirror) { var tmp = u0; u0 = u1; u1 = tmp; }
+      quad(buckets.shop, em.W(-w / 2, 0, d / 2 + 0.12), em.W(w / 2, 0, d / 2 + 0.12),
+        em.W(w / 2, h, d / 2 + 0.12), em.W(-w / 2, h, d / 2 + 0.12),
+        [u0, 0, u1, 1], white);
+      rShop.count = buckets.shop.pos.length / 3 - rShop.start;
+    } else {
+      var rFacade = em.mark(buckets.facade);
+      for (var b = 0; b < nB; b++) {
+        var cell = st.cell;
+        if (rec.type === 'terrace' && b === 2) cell = (st.cell + 2) % 4;
+        var fu0 = cell * 0.125 + 0.5 / 2048, fu1 = (cell + 1) * 0.125 - 0.5 / 2048;
+        var mir = st.mirror !== (rec.type === 'semi' && b % 2 === 1);
+        if (mir) { var ft = fu0; fu0 = fu1; fu1 = ft; }
+        var lx0 = -w / 2 + bayW * b, lx1 = lx0 + bayW;
+        quad(buckets.facade, em.W(lx0, 0, d / 2 + 0.12), em.W(lx1, 0, d / 2 + 0.12),
+          em.W(lx1, h, d / 2 + 0.12), em.W(lx0, h, d / 2 + 0.12),
+          [fu0, 0, fu1, 1], tint);
+      }
+      rFacade.count = buckets.facade.pos.length / 3 - rFacade.start;
+    }
+
+    var rBack = em.mark(buckets.back);
+    quad(buckets.back, em.W(w / 2, 0, -d / 2 - 0.07), em.W(-w / 2, 0, -d / 2 - 0.07),
+      em.W(-w / 2, h, -d / 2 - 0.07), em.W(w / 2, h, -d / 2 - 0.07),
+      [0, 0, nB, 1], tint);
+    rBack.count = buckets.back.pos.length / 3 - rBack.start;
+
+    var rSlate = em.mark(buckets.slate);
+    if (st.flatRoof) {
+      em.box(buckets.slate, 0, h + 1.2, 0, w + 1.6, 2.4, d + 1.6, roofTint);
+    } else {
+      var over = 2.2, halfD = d / 2 + over;
+      var slopeLen = Math.hypot(halfD, rise);
+      quad(buckets.slate, em.W(-w / 2 - 1.3, h, halfD), em.W(w / 2 + 1.3, h, halfD),
+        em.W(w / 2 + 1.3, h + rise, 0), em.W(-w / 2 - 1.3, h + rise, 0),
+        [0, 0, (w + 2.6) / 8, slopeLen / 8], roofTint);
+      quad(buckets.slate, em.W(w / 2 + 1.3, h, -halfD), em.W(-w / 2 - 1.3, h, -halfD),
+        em.W(-w / 2 - 1.3, h + rise, 0), em.W(w / 2 + 1.3, h + rise, 0),
+        [0, 0, (w + 2.6) / 8, slopeLen / 8], roofTint);
+    }
+    rSlate.count = buckets.slate.pos.length / 3 - rSlate.start;
+
+    var rBrick = em.mark(buckets.brick);
+    if (!st.flatRoof) {
+      quad(buckets.brick, em.W(-w / 2, h - 0.1, -d / 2), em.W(-w / 2, h - 0.1, d / 2),
+        em.W(-w / 2, h + rise, 0), em.W(-w / 2, h + rise, 0), [0, 0, 1, 1], tint);
+      quad(buckets.brick, em.W(w / 2, h - 0.1, d / 2), em.W(w / 2, h - 0.1, -d / 2),
+        em.W(w / 2, h + rise, 0), em.W(w / 2, h + rise, 0), [0, 0, 1, 1], tint);
+      var stackX = [];
+      if (rec.type === 'terrace') { for (var s2 = 1; s2 < nB; s2++) stackX.push(-w / 2 + bayW * s2); }
+      else if (rec.type === 'semi') stackX.push(0);
+      else stackX.push(-w / 4);
+      stackX.forEach(function (sx2) {
+        em.box(buckets.brick, sx2, h + rise + 1.1, 0, 2.6, 6.2, 2.6, tint);
+        em.box(buckets.brick, sx2, h + rise + 4.4, 0, 3.2, 0.8, 3.2, tint);
+      });
+    }
+    if (rec.type === 'semi') {
+      /* Shallow ground bay box on each pair-half: tile sides, front
+         face samples the bay-window region of the semi cell. Ranges
+         extend the already-open tile/facade ranges (both buckets are
+         append-only and nothing else wrote to them in between). */
+      for (var hb = 0; hb < nB; hb++) {
+        var mirBay = st.mirror !== (hb % 2 === 1);
+        var bayCx = -w / 2 + bayW * (hb + (mirBay ? 0.32 : 0.68));
+        em.box(buckets.tile, bayCx, 9.8, d / 2 + 1.1, bayW * 0.52, 13.2, 2.2, tint);
+        var bu0 = (st.cell + 0.42) * 0.125, bu1 = (st.cell + 0.94) * 0.125;
+        if (mirBay) { var bt = bu0; bu0 = bu1; bu1 = bt; }
+        quad(buckets.facade,
+          em.W(bayCx - bayW * 0.26, 3.2, d / 2 + 2.21),
+          em.W(bayCx + bayW * 0.26, 3.2, d / 2 + 2.21),
+          em.W(bayCx + bayW * 0.26, 16.4, d / 2 + 2.21),
+          em.W(bayCx - bayW * 0.26, 16.4, d / 2 + 2.21),
+          [bu0, 3.2 / 40, bu1, 16.4 / 40], tint);
+      }
+      em.ranges.forEach(function (range) {
+        if (range.bucket === buckets.tile || range.bucket === buckets.facade)
+          range.count = range.bucket.pos.length / 3 - range.start;
+      });
+    }
+    rBrick.count = buckets.brick.pos.length / 3 - rBrick.start;
+
+    var rDark = em.mark(buckets.dark);
+    if (!st.flatRoof) {
+      em.box(buckets.dark, 0, h + rise + 0.2, 0, w + 2.6, 0.7, 1.6, white);
+      em.box(buckets.dark, 0, h + 0.35, d / 2 + 1.9, w + 1.4, 0.85, 0.6, white);
+      em.box(buckets.dark, 0, h + 0.35, -(d / 2 + 1.9), w + 1.4, 0.85, 0.6, white);
+    }
+    if (rec.type === 'terrace' || rec.type === 'semi') {
+      for (var sb = 0; sb < nB; sb++) {
+        var scx = -w / 2 + bayW * (sb + 0.5);
+        em.box(buckets.dark, scx, h * 0.43, d / 2 + 0.3, bayW * 0.96, 0.38, 0.46, white);
+        em.box(buckets.dark, scx, h * 0.92, d / 2 + 0.3, bayW * 0.96, 0.42, 0.46, white);
+      }
+      em.box(buckets.dark, -w * 0.25, 0.8, d / 2 + 1.2, 10, 1.6, 3, white);
+    }
+    if (rec.type === 'semi') {
+      em.box(buckets.dark, -w * 0.25, 19.2, d / 2 + 1.6, bayW * 0.7, 0.8, 3.4, white);
+    }
+    if (st.shopCell >= 0) {
+      /* shopfront relief: pilasters, stallriser, threshold step */
+      em.box(buckets.dark, -w / 2 + 1, h * (6.5 / 40), d / 2 + 0.5, 2, h * (13 / 40), 1, white);
+      em.box(buckets.dark, w / 2 - 1, h * (6.5 / 40), d / 2 + 0.5, 2, h * (13 / 40), 1, white);
+      em.box(buckets.dark, -w * 0.08, 1.1, d / 2 + 0.45, w * 0.68, 2.2, 0.9, white);
+      em.box(buckets.dark, w * 0.33, 0.7, d / 2 + 1.3, w * 0.2, 1.4, 2.6, white);
+      if (st.flatRoof) {
+        em.box(buckets.dark, 0, h + 2.8, d / 2 + 0.4, w + 1.8, 1.6, 0.8, white);
+        em.box(buckets.dark, w * 0.18, h + 4.2, -d * 0.12, 7, 3.6, 6, white);
+      }
+      em.box(buckets.dark, 0, h * (17.2 / 40), d / 2 + 0.55, w + 0.4, 0.7, 0.9, white);
+      em.box(buckets.dark, 0, h * (12.1 / 40), d / 2 + 0.55, w + 0.4, 0.7, 0.9, white);
+      if (st.awning) {
+        quad(buckets.dark, em.W(-w * 0.4, h * 0.24, d / 2 + 5.2),
+          em.W(w * 0.4, h * 0.24, d / 2 + 5.2),
+          em.W(w * 0.4, h * 0.3, d / 2 + 0.3),
+          em.W(-w * 0.4, h * 0.3, d / 2 + 0.3), [0, 0, 1, 1],
+          [0.55, 0.22, 0.18]);
+      }
+      if (st.shopCell === 2) {
+        /* takeaway extract flue up the front */
+        em.box(buckets.dark, w * 0.42, h * 0.55, d / 2 + 0.8, 1.6, h * 0.8, 1.6,
+          [1.6, 1.6, 1.6]);
+      }
+      if (rec.type === 'pub') {
+        /* hanging sign, perpendicular at the right end */
+        em.box(buckets.dark, w / 2 - 2, h * 0.52, d / 2 + 2.8, 0.5, 7.5, 6.5,
+          [1.35, 1.1, 0.55]);
+        em.box(buckets.dark, w / 2 - 2, h * 0.52 + 4.4, d / 2 + 1.4, 0.4, 0.4, 3.4, white);
+      }
+    }
+    rDark.count = buckets.dark.pos.length / 3 - rDark.start;
+
+    if (st.dish) {
+      var rDish = em.mark(buckets.dish);
+      for (var db = 0; db < nB; db++) {
+        var dr = rng(rec.seed + 21 + db)();
+        if (dr > 0.42) continue;
+        var dcx = -w / 2 + bayW * (db + 0.5) - bayW * 0.22;
+        var dcy = h * (0.68 + rng(rec.seed + 31 + db)() * 0.14);
+        var centre = em.W(dcx, dcy, d / 2 + 2.0);
+        var seg = 10, prev = null;
+        for (var di = 0; di <= seg; di++) {
+          var ang = di / seg * Math.PI * 2;
+          var pt = em.W(dcx + Math.cos(ang) * 1.7,
+            dcy + Math.sin(ang) * 1.7 * 0.82, d / 2 + 2.0 - Math.sin(ang) * 0.8);
+          if (prev) {
+            var n = triNormal(centre, prev, pt);
+            pushVert(buckets.dish, centre, n, 0.5, 0.5, white);
+            pushVert(buckets.dish, prev, n, 0, 0, white);
+            pushVert(buckets.dish, pt, n, 1, 0, white);
+          }
+          prev = pt;
+        }
+        em.box(buckets.dish, dcx, dcy - 0.3, d / 2 + 1.1, 0.28, 0.28, 1.8, white);
+      }
+      rDish.count = buckets.dish.pos.length / 3 - rDish.start;
+    }
+    rec.ranges = em.ranges.filter(function (r) { return r.count > 0; });
+    var tris = 0;
+    rec.ranges.forEach(function (r) { tris += r.count / 3; });
+    rec.tris = tris;
+  }
+
+  /* ================= kit core ================= */
+  function createKit(env) {
+    var THREE = env.THREE, scene = env.scene;
+    var applied = false, source = 'none';
+    var recs = [], cells = {}, cellGroups = [];
+    var ghosts = [], textures = null;
+    var census = null;
+    var stats = { dressed: 0, failed: [], instZeroed: 0, detailZeroed: 0,
+      winZeroed: 0, swaps: 0, restores: 0, flips: 0, errors: 0,
+      skippedForeign: 0, rerolls: 0, adjacentEqual: 0, triangles: 0,
+      meshes: 0, cellsVisible: 0 };
+    var lastScan = -1e9, lastCull = -1e9, evSeen = null;
+    var lastApplyTry = -1e9, applyTries = 0;
+
+    function districtPolys() {
+      var polys = { deeplish: FALLBACK_POLY.deeplish, newbold: FALLBACK_POLY.newbold };
+      try {
+        var ap = env.areaPoly && env.areaPoly();
+        if (ap && ap.length) {
+          ap.forEach(function (entry) {
+            if ((entry.id === 'deeplish' || entry.id === 'newbold') &&
+                entry.pts && entry.pts.length > 2 && !polys[entry.id + 'Live']) {
+              /* First polygon per district wins: later rects are
+                 map-display extensions, not the row geography. The
+                 Wave 1 deeplish extension rect is appended last. */
+              polys[entry.id] = entry.pts;
+              polys[entry.id + 'Live'] = true;
+            }
+          });
+        }
+      } catch (e) {}
+      return polys;
+    }
+    function isRt93Key(x, z) {
+      for (var i = 0; i < RT93_KEYS.length; i++)
+        if (Math.abs(x - RT93_KEYS[i][0]) < 1.5 && Math.abs(z - RT93_KEYS[i][1]) < 1.5)
+          return true;
+      return false;
+    }
+
+    /* Candidate buildings: registry records if Lane A landed and
+       looks sane, else shipped P5_BUILD. Either way the kit only
+       dresses terrace/semi/shop/pub inside the dilated district
+       polygons (plus row completions, below), never RT93 hosts. */
+    function candidates() {
+      var polys = districtPolys();
+      var raw = [], usedRegistry = false;
+      try {
+        var kernel = env.kernel && env.kernel();
+        var records = kernel && kernel.records && kernel.records();
+        if (records && records.length > 50) {
+          records.forEach(function (rec) {
+            if (!rec || rec.kind !== 'building') return;
+            if (!fin(rec.x) || !fin(rec.z) || !fin(rec.w) || !fin(rec.d) || !fin(rec.h)) return;
+            if (!TYPES[rec.type]) return;
+            raw.push({ x: rec.x, z: rec.z, w: rec.w, d: rec.d, h: rec.h,
+              ry: fin(rec.ry) ? rec.ry : 0, type: rec.type,
+              registryRec: rec,
+              bme: (rec.refs && rec.refs.bmesh) || null,
+              rt93: !!(rec.presentation && rec.presentation.rt93) });
+          });
+          usedRegistry = raw.length > 20;
+          if (!usedRegistry) raw = [];
+        }
+      } catch (e) { raw = []; usedRegistry = false; }
+      if (!usedRegistry) {
+        var bmByKey = {};
+        (env.bMeshes() || []).forEach(function (bme) {
+          if (bme && fin(bme.x) && fin(bme.z)) bmByKey[key2(bme.x, bme.z)] = bme;
+        });
+        (env.p5Build() || []).forEach(function (p5e) {
+          if (!p5e || !TYPES[p5e.type]) return;
+          if (!fin(p5e.x) || !fin(p5e.z) || !fin(p5e.w) || !fin(p5e.d) || !fin(p5e.h)) return;
+          raw.push({ x: p5e.x, z: p5e.z, w: p5e.w, d: p5e.d, h: p5e.h,
+            ry: fin(p5e.rot) ? p5e.rot : 0, type: p5e.type,
+            registryRec: null, bme: bmByKey[key2(p5e.x, p5e.z)] || null,
+            rt93: false });
+        });
+      }
+      source = usedRegistry ? 'registry' : 'p5-build';
+      var seen = {}, selected = [], excluded = { rt93: 0, outside: 0, duplicate: 0 };
+      var denom = { deeplish: 0, newbold: 0 };
+      raw.forEach(function (rec) {
+        var dd = distToPoly(rec.x, rec.z, polys.deeplish);
+        var dn = distToPoly(rec.x, rec.z, polys.newbold);
+        rec.district = dd <= dn ? 'deeplish' : 'newbold';
+        rec.polyDist = Math.min(dd, dn);
+        if (rec.polyDist > DILATE) { rec.outside = true; return; }
+        denom[rec.district]++;
+        if (rec.rt93 || isRt93Key(rec.x, rec.z)) { excluded.rt93++; rec.rt93Host = true; return; }
+        var k = key2(rec.x, rec.z);
+        if (seen[k]) { excluded.duplicate++; return; }
+        seen[k] = true;
+        selected.push(rec);
+      });
+      /* Row completions (EV91 precedent): a same-type, same-size,
+         same-facing building just outside the dilation that continues
+         a selected row is dressed too, so a row is never split. The
+         two frozen EV91 completions (southern shop + semi) enter
+         through this rule, not through hard-coded coords. */
+      raw.forEach(function (rec) {
+        if (!rec.outside || rec.polyDist > DILATE + 180) return;
+        if (rec.rt93 || isRt93Key(rec.x, rec.z)) return;
+        var k = key2(rec.x, rec.z);
+        if (seen[k]) return;
+        for (var i = 0; i < selected.length; i++) {
+          var other = selected[i];
+          if (other.district !== rec.district || other.type !== rec.type) continue;
+          if (Math.abs(other.w - rec.w) > 1.5 || Math.abs(other.d - rec.d) > 1.5) continue;
+          if (Math.abs(angDiff(other.ry, rec.ry)) > 0.12) continue;
+          var dx = other.x - rec.x, dz = other.z - rec.z;
+          if (dx * dx + dz * dz > 150 * 150) continue;
+          seen[k] = true;
+          denom[rec.district]++;
+          selected.push(rec);
+          break;
+        }
+      });
+      excluded.outside = raw.filter(function (rec) { return rec.outside; }).length;
+      selected.forEach(function (rec) {
+        rec.seed = seedOf(rec.x, rec.z, rec.type);
+        rec.cellId = cellId(rec.x, rec.z);
+        rec.style = null; rec.ranges = []; rec.tris = 0; rec.top = rec.h + 12;
+        rec.underVis = null; rec.zeroedList = []; rec.detailList = [];
+        rec.winSaved = []; rec.amt = 0; rec.want = false;
+        rec.collapsed = false; rec.ghost = null; rec.clearScans = 0;
+        rec.lastChange = -1e9; rec.dressed = false;
+      });
+      return { selected: selected, denom: denom, excluded: excluded,
+        rawCount: raw.length };
+    }
+
+    /* ---- underlying presentation: index + hide/zero + restore ---- */
+    function sceneIndex(bounds) {
+      var byCentre = {}, detailSets = [], winSets = [];
+      var tmpM = new THREE.Matrix4();
+      scene.traverse(function (o) {
+        if (!o || !o.isInstancedMesh || !o.count) return;
+        var name = o.name || '';
+        var isWin = o.material && o.material.isMeshBasicMaterial &&
+          o.material.color && o.material.color.getHex &&
+          (o.material.color.getHex() === 0xffb45c ||
+           o.material.color.getHex() === 0xffc98a);
+        if (isWin) winSets.push(o);
+        var isDetail = /^NR12:house:/.test(name);
+        if (isDetail) detailSets.push(o);
+        if (!isWin && !isDetail && o.material &&
+            o.material.isMeshBasicMaterial) return;
+        for (var i = 0; i < o.count; i++) {
+          o.getMatrixAt(i, tmpM);
+          var e = tmpM.elements;
+          var cx = e[12], cz = e[14];
+          if (cx < bounds.minX || cx > bounds.maxX ||
+              cz < bounds.minZ || cz > bounds.maxZ) continue;
+          var entry = { mesh: o, index: i, detail: isDetail, win: isWin,
+            x: cx, y: e[13], z: cz,
+            sx: Math.hypot(e[0], e[2]), sy: Math.abs(e[5]),
+            sz: Math.hypot(e[8], e[10]),
+            els: Array.prototype.slice.call(e) };
+          var k = Math.floor(cx / 64) + ',' + Math.floor(cz / 64);
+          (byCentre[k] = byCentre[k] || []).push(entry);
+        }
+      });
+      return { byCentre: byCentre, winSets: winSets, detailSets: detailSets };
+    }
+    function nearEntries(index, x, z) {
+      var out = [];
+      var gx = Math.floor(x / 64), gz = Math.floor(z / 64);
+      for (var a = gx - 1; a <= gx + 1; a++)
+        for (var b = gz - 1; b <= gz + 1; b++) {
+          var list = index.byCentre[a + ',' + b];
+          if (list) for (var i = 0; i < list.length; i++) out.push(list[i]);
+        }
+      return out;
+    }
+    function writeMatrix(entry, els) {
+      var m = new THREE.Matrix4();
+      if (m.elements.set) m.elements.set(els); else m.elements = els.slice();
+      entry.mesh.setMatrixAt(entry.index, m);
+      if (entry.mesh.instanceMatrix) entry.mesh.instanceMatrix.needsUpdate = true;
+    }
+    function currentEls(entry) {
+      var m = new THREE.Matrix4();
+      entry.mesh.getMatrixAt(entry.index, m);
+      return Array.prototype.slice.call(m.elements);
+    }
+    function sameEls(a, b) {
+      for (var i = 0; i < 16; i++) if (Math.abs(a[i] - b[i]) > 1e-4) return false;
+      return true;
+    }
+    var ZERO_ELS = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    function zeroEntry(entry, keepCentre) {
+      var z = ZERO_ELS.slice();
+      if (keepCentre) { z[12] = entry.x; z[13] = entry.y; z[14] = entry.z; }
+      entry.zeroedEls = z;
+      writeMatrix(entry, z);
+    }
+    /* Resolve how the shipped building is drawn. G1: bMeshes parts.
+       G3: instanced body (+ roof cap) matched by centre + shape, the
+       EV91 matcher generalised to nr24 wall height. Neither: the
+       building is left exactly as shipped (degrade, count failed). */
+    function resolveUnderlying(rec, index) {
+      if (rec.bme && rec.bme.parts && rec.bme.parts.length &&
+          rec.bme.parts[0] && rec.bme.parts[0].parent) {
+        rec.kind = 'indiv';
+        return true;
+      }
+      rec.bme = null;
+      var entries = nearEntries(index, rec.x, rec.z);
+      var body = null, caps = [];
+      entries.forEach(function (entry) {
+        if (entry.detail) return;
+        if (Math.abs(entry.x - rec.x) > 0.75 || Math.abs(entry.z - rec.z) > 0.75) return;
+        var isBody = Math.abs(entry.sx - rec.w) < 1.2 &&
+          Math.abs(entry.sz - rec.d) < 1.2 && entry.sy > 20 &&
+          (Math.abs(entry.y) < 0.75 || Math.abs(entry.y - rec.h / 2) < 1.5);
+        var isCap = entry.y > rec.h - 1.5 && entry.y < rec.h + 2.5 &&
+          entry.sx > rec.w + 0.5 && entry.sx < rec.w + 6 &&
+          entry.sz > rec.d + 0.5 && entry.sz < rec.d + 6;
+        if (isBody && !body) body = entry;
+        else if (isCap) caps.push(entry);
+      });
+      if (!body) return false;
+      rec.kind = 'instanced';
+      rec.zeroedList = [body].concat(caps);
+      return true;
+    }
+    function collectDetails(rec, index) {
+      var cosr = Math.cos(rec.ry), sinr = Math.sin(rec.ry);
+      rec.detailList = nearEntries(index, rec.x, rec.z).filter(function (entry) {
+        if (!entry.detail) return false;
+        var dx = entry.x - rec.x, dz = entry.z - rec.z;
+        var lx = dx * cosr - dz * sinr, lz = dx * sinr + dz * cosr;
+        return Math.abs(lx) <= rec.w / 2 + 2 && Math.abs(lz) <= rec.d / 2 + 2 &&
+          entry.y > -2 && entry.y < rec.h + 18 && entry.sy > 0.01;
+      });
+    }
+    function zeroWindows(rec, index) {
+      rec.winSaved = [];
+      if (!index.winSets.length) return 0;
+      var cosr = Math.cos(rec.ry), sinr = Math.sin(rec.ry);
+      var n = 0;
+      nearEntries(index, rec.x, rec.z).forEach(function (entry) {
+        if (!entry.win) return;
+        var dx = entry.x - rec.x, dz = entry.z - rec.z;
+        var lx = dx * cosr - dz * sinr, lz = dx * sinr + dz * cosr;
+        if (Math.abs(Math.abs(lz) - (rec.d / 2 + 0.35)) > 0.35 &&
+            Math.abs(Math.abs(lz) - (rec.d / 2 + 0.4)) > 0.35) return;
+        if (Math.abs(lx) > rec.w / 2 - 2) return;
+        if (entry.y < 2 || entry.y > rec.h + 1) return;
+        if (entry.sx < 1e-6 && entry.sy < 1e-6) return;  /* already zero */
+        rec.winSaved.push(entry);
+        writeMatrix(entry, ZERO_ELS);
+        n++;
+      });
+      return n;
+    }
+    function restoreWindows(rec) {
+      rec.winSaved.forEach(function (entry) { writeMatrix(entry, entry.els); });
+      rec.winSaved = [];
+    }
+    function hideUnderlying(rec, index) {
+      if (rec.kind === 'indiv') {
+        rec.underVis = rec.bme.parts.map(function (p) { return p.visible; });
+        rec.bme.parts.forEach(function (p) { p.visible = false; });
+      } else {
+        rec.zeroedList.forEach(function (entry) { zeroEntry(entry, true); });
+        stats.instZeroed += rec.zeroedList.length;
+      }
+      rec.detailList.forEach(function (entry) { zeroEntry(entry, true); });
+      stats.detailZeroed += rec.detailList.length;
+      stats.winZeroed += zeroWindows(rec, index);
+    }
+    function restoreUnderlying(rec) {
+      if (rec.kind === 'indiv' && rec.bme) {
+        rec.bme.parts.forEach(function (p, i) {
+          if (rec.underVis && i < rec.underVis.length) p.visible = rec.underVis[i];
+          else p.visible = !(env.ev91 && env.ev91() && env.ev91().on);
+        });
+        rec.underVis = null;
+      }
+      rec.zeroedList.concat(rec.detailList).forEach(function (entry) {
+        var cur = currentEls(entry);
+        if (entry.zeroedEls && !sameEls(cur, entry.zeroedEls)) {
+          stats.skippedForeign++;   /* another layer owns it now */
+          return;
+        }
+        writeMatrix(entry, entry.els);
+      });
+      rec.zeroedList = []; rec.detailList = [];
+      restoreWindows(rec);
+    }
+    /* EV91 toggled while the kit is applied: hand lit windows back
+       before EV91 records them, then re-hide every part (including
+       any EV91 clone) and re-zero. Kit supersedes EV91 presentation
+       for dressed buildings; furniture/uncovered still swap. */
+    function reassert() {
+      if (!applied) return;
+      recs.forEach(function (rec) {
+        if (!rec.dressed) return;
+        restoreWindows(rec);
+        if (rec.kind === 'indiv' && rec.bme)
+          rec.bme.parts.forEach(function (p) { p.visible = false; });
+      });
+      var index = sceneIndex(districtBounds());
+      recs.forEach(function (rec) {
+        if (rec.dressed) stats.winZeroed += zeroWindows(rec, index);
+      });
+    }
+    function districtBounds() {
+      var polys = districtPolys();
+      var minX = 1e18, maxX = -1e18, minZ = 1e18, maxZ = -1e18;
+      ['deeplish', 'newbold'].forEach(function (id) {
+        polys[id].forEach(function (p) {
+          minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+          minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]);
+        });
+      });
+      var pad = DILATE + 220;
+      return { minX: minX - pad, maxX: maxX + pad,
+        minZ: minZ - pad, maxZ: maxZ + pad };
+    }
+
+    function apply() {
+      if (applied) return true;
+      try {
+        census = candidates();
+        var index = sceneIndex(districtBounds());
+        var dressable = [];
+        census.selected.forEach(function (rec) {
+          if (resolveUnderlying(rec, index)) {
+            collectDetails(rec, index);
+            dressable.push(rec);
+          } else {
+            stats.failed.push('unresolved ' + rec.type + ' ' +
+              Math.round(rec.x) + ',' + Math.round(rec.z));
+          }
+        });
+        var styleStats = assignStyles(dressable);
+        stats.rerolls = styleStats.rerolls;
+        stats.adjacentEqual = styleStats.adjacentEqual;
+        if (!textures) textures = buildTextures(env);
+        var bucketsByCell = {};
+        dressable.forEach(function (rec) {
+          var buckets = bucketsByCell[rec.cellId];
+          if (!buckets) {
+            buckets = {};
+            Object.keys(textures).forEach(function (name) {
+              buckets[name] = newBucket();
+            });
+            bucketsByCell[rec.cellId] = buckets;
+          }
+          emitBuilding(rec, buckets);
+        });
+        cells = {}; cellGroups = [];
+        stats.meshes = 0; stats.triangles = 0;
+        Object.keys(bucketsByCell).forEach(function (cellKey) {
+          var group = new THREE.Group();
+          group.name = 'WAVE2KIT_CELL_' + cellKey;
+          group.matrixAutoUpdate = false;
+          var buckets = bucketsByCell[cellKey];
+          Object.keys(buckets).forEach(function (name) {
+            var bucket = buckets[name];
+            if (!bucket.pos.length) return;
+            var geo = new THREE.BufferGeometry();
+            geo.setAttribute('position',
+              new THREE.Float32BufferAttribute(bucket.pos, 3));
+            geo.setAttribute('normal',
+              new THREE.Float32BufferAttribute(bucket.nor, 3));
+            geo.setAttribute('uv',
+              new THREE.Float32BufferAttribute(bucket.uv, 2));
+            geo.setAttribute('color',
+              new THREE.Float32BufferAttribute(bucket.col, 3));
+            if (geo.computeBoundingSphere) geo.computeBoundingSphere();
+            var mesh = new THREE.Mesh(geo, textures[name]);
+            mesh.name = 'WAVE2KIT_' + name;
+            mesh.matrixAutoUpdate = false;
+            mesh.frustumCulled = true;
+            group.add(mesh);
+            bucket.mesh = mesh;
+            stats.meshes++;
+            stats.triangles += bucket.pos.length / 9;
+          });
+          scene.add(group);
+          cellGroups.push(group);
+          cells[cellKey] = { group: group, visible: true, buckets: buckets };
+        });
+        /* Record exact vertex slices for ghost-fade collapse/restore. */
+        dressable.forEach(function (rec) {
+          rec.ranges.forEach(function (range) {
+            range.mesh = range.bucket.mesh;
+            range.orig = new Float32Array(range.count * 3);
+            for (var i = 0; i < range.count * 3; i++)
+              range.orig[i] = range.bucket.pos[range.start * 3 + i];
+          });
+          rec.dressed = true;
+          hideUnderlying(rec, index);
+          if (rec.registryRec) {
+            try {
+              rec.registryRec.presentation = rec.registryRec.presentation || {};
+              rec.registryRec.presentation.kit = true;
+            } catch (e) {}
+          }
+        });
+        recs = dressable;
+        stats.dressed = recs.length;
+        census.dressedByDistrict = {};
+        recs.forEach(function (rec) {
+          census.dressedByDistrict[rec.district] =
+            (census.dressedByDistrict[rec.district] || 0) + 1;
+        });
+        applied = true;
+        evSeen = env.ev91 && env.ev91() ? !!env.ev91().applied : null;
+        cull(env.now(), true);
+        return true;
+      } catch (e) {
+        stats.errors++;
+        if (env.onError) env.onError(e);
+        try { unapply(); } catch (x) {}
+        return false;
+      }
+    }
+    function unapply() {
+      recs.forEach(function (rec) {
+        if (rec.collapsed) restoreRanges(rec);
+        if (rec.ghost) { rec.ghost.visible = false; rec.ghost = null; }
+        rec.amt = 0; rec.want = false; rec.collapsed = false;
+        if (rec.dressed) restoreUnderlying(rec);
+        rec.dressed = false;
+        if (rec.registryRec) {
+          try {
+            if (rec.registryRec.presentation)
+              rec.registryRec.presentation.kit = false;
+          } catch (e) {}
+        }
+      });
+      cellGroups.forEach(function (group) {
+        scene.remove(group);
+        group.children.slice().forEach(function (mesh) {
+          if (mesh.geometry && mesh.geometry.dispose) mesh.geometry.dispose();
+        });
+      });
+      cellGroups = []; cells = {}; recs = [];
+      stats.dressed = 0; stats.instZeroed = 0;
+      stats.detailZeroed = 0; stats.winZeroed = 0;
+      stats.meshes = 0; stats.triangles = 0; stats.cellsVisible = 0;
+      applied = false;
+    }
+
+    /* ---- ghost-fade (Wave 1 compatible) ---- */
+    function ghostFor(rec) {
+      for (var i = 0; i < ghosts.length; i++)
+        if (!ghosts[i].visible) return ghosts[i];
+      if (ghosts.length >= MAX_GHOSTS) return null;
+      var g = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshLambertMaterial({ color: 0x9a6a4a, transparent: true,
+          opacity: 0.92, depthWrite: false }));
+      g.name = 'WAVE2KIT_GHOST';
+      g.frustumCulled = false;
+      g.visible = false;
+      scene.add(g);
+      ghosts.push(g);
+      return g;
+    }
+    function paintGhost(rec) {
+      var g = rec.ghost;
+      if (!g) return;
+      var hgt = Math.max(1, rec.top);
+      g.position.set(rec.x, hgt / 2, rec.z);
+      g.rotation.set(0, rec.ry, 0);
+      g.scale.set(rec.w, hgt, rec.d);
+      g.material.opacity = 0.92 - 0.76 * rec.amt;
+      g.visible = true;
+    }
+    function writeRange(range, collapsed, rec) {
+      var attr = range.mesh.geometry.attributes.position;
+      var arr = attr.array;
+      for (var i = 0; i < range.count; i++) {
+        var o = (range.start + i) * 3;
+        if (collapsed) {
+          arr[o] = rec.x; arr[o + 1] = 0; arr[o + 2] = rec.z;
+        } else {
+          arr[o] = range.orig[i * 3];
+          arr[o + 1] = range.orig[i * 3 + 1];
+          arr[o + 2] = range.orig[i * 3 + 2];
+        }
+      }
+      if (attr.updateRange) {
+        attr.updateRange.offset = range.start * 3;
+        attr.updateRange.count = range.count * 3;
+      }
+      attr.needsUpdate = true;
+    }
+    function collapseRanges(rec) {
+      rec.ranges.forEach(function (range) { writeRange(range, true, rec); });
+      rec.collapsed = true;
+      stats.swaps++; stats.flips++;
+    }
+    function restoreRanges(rec) {
+      rec.ranges.forEach(function (range) { writeRange(range, false, rec); });
+      rec.collapsed = false;
+      stats.restores++; stats.flips++;
+    }
+    /* Slab test for instanced-only buildings: same shape, pads and
+       top rule as Wave 1 fade occludes(). */
+    function occludes(rec, cam, foc, pad) {
+      var c = Math.cos(rec.ry), s = Math.sin(rec.ry);
+      var hx = rec.w / 2 + pad, hz = rec.d / 2 + pad;
+      var ox = cam.x - rec.x, oz = cam.z - rec.z;
+      if (cam.y < rec.top + 2 &&
+          Math.abs(ox * c - oz * s) < hx &&
+          Math.abs(ox * s + oz * c) < hz) return true;
+      var dx = foc.x - cam.x, dz = foc.z - cam.z;
+      var lox = ox * c - oz * s, loz = ox * s + oz * c;
+      var ldx = dx * c - dz * s, ldz = dx * s + dz * c;
+      var t0 = 0, t1 = 1, ta, tb, tmp;
+      if (Math.abs(ldx) < 1e-9) { if (lox < -hx || lox > hx) return false; }
+      else {
+        ta = (-hx - lox) / ldx; tb = (hx - lox) / ldx;
+        if (ta > tb) { tmp = ta; ta = tb; tb = tmp; }
+        if (ta > t0) t0 = ta;
+        if (tb < t1) t1 = tb;
+        if (t0 > t1) return false;
+      }
+      if (Math.abs(ldz) < 1e-9) { if (loz < -hz || loz > hz) return false; }
+      else {
+        ta = (-hz - loz) / ldz; tb = (hz - loz) / ldz;
+        if (ta > tb) { tmp = ta; ta = tb; tb = tmp; }
+        if (ta > t0) t0 = ta;
+        if (tb < t1) t1 = tb;
+        if (t0 > t1) return false;
+      }
+      if (t0 >= 0.98) return false;
+      var yA = cam.y + (foc.y - cam.y) * t0;
+      var yB = cam.y + (foc.y - cam.y) * Math.min(t1, 1);
+      return Math.min(yA, yB) < rec.top + 3;
+    }
+    function scanInstanced(now) {
+      var cam = env.camera(), foc = env.focus();
+      if (!cam || !foc || !fin(cam.x) || !fin(foc.x)) return;
+      var half = foc.half || 10;
+      recs.forEach(function (rec) {
+        if (rec.kind === 'indiv') return;   /* shipped fade drives it */
+        if (Math.abs(rec.x - foc.x) > 420 || Math.abs(rec.z - foc.z) > 420) {
+          rec.want = false; rec.clearScans++;
+          return;
+        }
+        if (!rec.collapsed) {
+          rec.want = occludes(rec, cam, foc, 5 + half * 0.5);
+          rec.clearScans = rec.want ? 0 : rec.clearScans + 1;
+        } else {
+          var still = occludes(rec, cam, foc, 11 + half * 0.5);
+          rec.want = still;
+          rec.clearScans = still ? 0 : rec.clearScans + 1;
+        }
+      });
+    }
+    function fadeTick(dt, now) {
+      if (now - lastScan >= SCAN_MS) { lastScan = now; scanInstanced(now); }
+      var collapsedCount = 0;
+      recs.forEach(function (rec) {
+        if (rec.kind === 'indiv' && rec.bme) {
+          /* Shipped graduation: bme.fade is already rate-limited by
+             updateOcclusion (9 in / 3.5 out, instant when inside). */
+          rec.want = !!rec.bme.occ;
+          rec.amt = clamp(rec.bme.fade || 0, 0, 1);
+        } else {
+          var target = rec.want ? 1 : 0;
+          if (target === 0 && rec.clearScans < 2) target = 1;
+          if (target === 0 && now - rec.lastChange < 500) target = 1;
+          var rate = target > rec.amt ? 6 : 4;
+          rec.amt = clamp(rec.amt + clamp(target - rec.amt, -dt * rate, dt * rate), 0, 1);
+        }
+        if (rec.want && !rec.collapsed && collapsedCount < MAX_GHOSTS) {
+          var g = ghostFor(rec);
+          if (g) {
+            rec.ghost = g;
+            collapseRanges(rec);
+            rec.lastChange = now;
+          }
+        }
+        if (rec.collapsed) {
+          collapsedCount++;
+          if (rec.amt <= 0 && !rec.want) {
+            restoreRanges(rec);
+            if (rec.ghost) { rec.ghost.visible = false; rec.ghost = null; }
+            rec.lastChange = now;
+          } else {
+            paintGhost(rec);
+          }
+        }
+      });
+      stats.faded = collapsedCount;
+    }
+    function restoreFade() {
+      recs.forEach(function (rec) {
+        if (rec.collapsed) restoreRanges(rec);
+        if (rec.ghost) { rec.ghost.visible = false; rec.ghost = null; }
+        rec.amt = 0; rec.want = false;
+      });
+      stats.faded = 0;
+    }
+
+    /* ---- per-cell culling: visibility only, collision untouched ---- */
+    function cull(now, force) {
+      if (!force && now - lastCull < CULL_MS) return;
+      lastCull = now;
+      var foc = env.focus() || env.camera();
+      if (!foc || !fin(foc.x)) return;
+      var visible = 0;
+      Object.keys(cells).forEach(function (cellKey) {
+        var parts = cellKey.split(',');
+        var cx = Number(parts[0]) * CELL, cz = Number(parts[1]) * CELL;
+        var dx = Math.max(cx - foc.x, 0, foc.x - (cx + CELL));
+        var dz = Math.max(cz - foc.z, 0, foc.z - (cz + CELL));
+        var dist = Math.hypot(dx, dz);
+        var cell = cells[cellKey];
+        if (dist <= CULL_SHOW) cell.visible = true;
+        else if (dist >= CULL_HIDE) cell.visible = false;
+        cell.group.visible = cell.visible;
+        if (cell.visible) visible++;
+      });
+      stats.cellsVisible = visible;
+    }
+
+    function tick(dt, now) {
+      try {
+        if (!env.enabled()) {
+          if (applied) unapply();
+          return;
+        }
+        if (!applied) {
+          if (now - lastApplyTry >= 2000 && applyTries < 20) {
+            lastApplyTry = now; applyTries++;
+            apply();
+          }
+          return;
+        }
+        var ev = env.ev91 && env.ev91();
+        var evApplied = ev ? !!ev.applied : null;
+        if (evSeen !== null && evApplied !== null && evApplied !== evSeen) {
+          evSeen = evApplied;
+          reassert();
+        }
+        if (env.playing && !env.playing()) {
+          restoreFade();   /* menu backdrop never shows a ghost */
+        } else {
+          fadeTick(dt, now);
+        }
+        cull(now, false);
+      } catch (e) {
+        stats.errors++;
+        if (env.onError) env.onError(e);
+      }
+    }
+
+    function coverage() {
+      var out = {};
+      ['deeplish', 'newbold'].forEach(function (district) {
+        var dressed = census && census.dressedByDistrict
+          ? (census.dressedByDistrict[district] || 0)
+          : recs.filter(function (rec) {
+              return rec.district === district;
+            }).length;
+        var denom = census ? census.denom[district] : 0;
+        var rt93 = district === 'deeplish' && census ? census.excluded.rt93 : 0;
+        out[district] = {
+          denominator: denom, kitDressed: dressed, rt93Covered: rt93,
+          percent: denom ? Math.round((dressed + rt93) / denom * 1000) / 10 : null
+        };
+      });
+      return out;
+    }
+    function state() {
+      var byDistrict = {}, byType = {}, byKind = {};
+      recs.forEach(function (rec) {
+        byDistrict[rec.district] = (byDistrict[rec.district] || 0) + 1;
+        byType[rec.type] = (byType[rec.type] || 0) + 1;
+        byKind[rec.kind] = (byKind[rec.kind] || 0) + 1;
+      });
+      var ev = env.ev91 && env.ev91();
+      return {
+        version: VERSION, enabled: !!env.enabled(), applied: applied,
+        source: source, dressed: stats.dressed,
+        selected: census ? census.selected.length : 0,
+        byDistrict: byDistrict, byType: byType, byKind: byKind,
+        excluded: census ? census.excluded : null,
+        coverage: coverage(),
+        cells: Object.keys(cells).length, cellsVisible: stats.cellsVisible,
+        meshes: stats.meshes, triangles: stats.triangles,
+        instZeroed: stats.instZeroed, detailZeroed: stats.detailZeroed,
+        winZeroed: stats.winZeroed, faded: stats.faded || 0,
+        swaps: stats.swaps, restores: stats.restores, flips: stats.flips,
+        rerolls: stats.rerolls, adjacentEqual: stats.adjacentEqual,
+        skippedForeign: stats.skippedForeign, errors: stats.errors,
+        ev91: ev ? { on: !!ev.on, applied: !!ev.applied,
+          superseded: applied ? stats.dressed : 0 } : null,
+        failed: stats.failed.slice(0, 20)
+      };
+    }
+    return { apply: apply, unapply: unapply, tick: tick, state: state,
+      reassert: reassert, restoreFade: restoreFade,
+      _recs: function () { return recs; } };
+  }
+
+  /* ---- synthetic stubs: in-game selfTest + node test share this ---- */
+  function stubTHREE() {
+    function Matrix4() {
+      this.elements = new Float64Array(16);
+      this.elements[15] = 1;
+    }
+    Matrix4.prototype.fromArray = function (a) {
+      this.elements.set(a); return this;
+    };
+    function Color(hex) { this.hex = hex || 0; }
+    Color.prototype.getHex = function () { return this.hex; };
+    Color.prototype.copy = function (o) { this.hex = o.hex; return this; };
+    function Float32BufferAttribute(array, itemSize) {
+      this.array = new Float32Array(array);
+      this.itemSize = itemSize;
+      this.count = this.array.length / itemSize;
+      this.needsUpdate = false;
+      this.updateRange = { offset: 0, count: -1 };
+    }
+    function BufferGeometry() {
+      this.attributes = {}; this.type = 'BufferGeometry';
+      this.boundingSphere = null; this.disposed = false;
+    }
+    BufferGeometry.prototype.setAttribute = function (name, attr) {
+      this.attributes[name] = attr;
+    };
+    BufferGeometry.prototype.computeBoundingSphere = function () {
+      this.boundingSphere = { radius: 1 };
+    };
+    BufferGeometry.prototype.dispose = function () { this.disposed = true; };
+    function BoxGeometry() {
+      this.type = 'BoxGeometry';
+      this.boundingBox = { min: { x: -0.5, y: -0.5, z: -0.5 },
+        max: { x: 0.5, y: 0.5, z: 0.5 } };
+    }
+    function CanvasTexture(canvas) { this.image = canvas; }
+    function MeshLambertMaterial(opts) {
+      opts = opts || {};
+      this.isMeshLambertMaterial = true;
+      this.map = opts.map || null;
+      this.color = new Color(opts.color || 0xffffff);
+      this.transparent = !!opts.transparent;
+      this.opacity = opts.opacity !== undefined ? opts.opacity : 1;
+      this.depthWrite = opts.depthWrite !== false;
+      this.vertexColors = !!opts.vertexColors;
+      this.side = opts.side;
+    }
+    function MeshBasicMaterial(opts) {
+      opts = opts || {};
+      this.isMeshBasicMaterial = true;
+      this.color = new Color(opts.color || 0xffffff);
+    }
+    function Object3D() {
+      this.children = []; this.visible = true; this.parent = null;
+      this.name = ''; this.matrixAutoUpdate = true; this.frustumCulled = true;
+      var self = this;
+      this.position = { x: 0, y: 0, z: 0,
+        set: function (x, y, z) { self.position.x = x; self.position.y = y; self.position.z = z; } };
+      this.rotation = { x: 0, y: 0, z: 0,
+        set: function (x, y, z) { self.rotation.x = x; self.rotation.y = y; self.rotation.z = z; } };
+      this.scale = { x: 1, y: 1, z: 1,
+        set: function (x, y, z) { self.scale.x = x; self.scale.y = y; self.scale.z = z; } };
+    }
+    Object3D.prototype.add = function (o) {
+      o.parent = this; this.children.push(o);
+    };
+    Object3D.prototype.remove = function (o) {
+      var i = this.children.indexOf(o);
+      if (i >= 0) this.children.splice(i, 1);
+      o.parent = null;
+    };
+    Object3D.prototype.traverse = function (fn) {
+      fn(this);
+      this.children.slice().forEach(function (c) { c.traverse(fn); });
+    };
+    function Group() { Object3D.call(this); this.isGroup = true; }
+    Group.prototype = Object.create(Object3D.prototype);
+    function Mesh(geo, mat) {
+      Object3D.call(this);
+      this.isMesh = true; this.geometry = geo; this.material = mat;
+    }
+    Mesh.prototype = Object.create(Object3D.prototype);
+    function InstancedMesh(geo, mat, count) {
+      Object3D.call(this);
+      this.isInstancedMesh = true; this.geometry = geo;
+      this.material = mat; this.count = count;
+      this.frustumCulled = false;
+      this.uuid = 'stub' + Math.random();
+      this.mats = [];
+      for (var i = 0; i < count; i++) this.mats.push(new Float64Array(16));
+      this.instanceMatrix = { needsUpdate: false };
+      this.instanceColor = null;
+    }
+    InstancedMesh.prototype = Object.create(Object3D.prototype);
+    InstancedMesh.prototype.getMatrixAt = function (i, m) {
+      m.elements.set(this.mats[i]);
+    };
+    InstancedMesh.prototype.setMatrixAt = function (i, m) {
+      this.mats[i].set(m.elements);
+    };
+    function compose(x, y, z, ry, sx, sy, sz) {
+      var c = Math.cos(ry), s = Math.sin(ry), e = new Float64Array(16);
+      e[0] = c * sx; e[2] = -s * sx; e[5] = sy;
+      e[8] = s * sz; e[10] = c * sz;
+      e[12] = x; e[13] = y; e[14] = z; e[15] = 1;
+      return e;
+    }
+    return { Matrix4: Matrix4, Color: Color,
+      Float32BufferAttribute: Float32BufferAttribute,
+      BufferGeometry: BufferGeometry, BoxGeometry: BoxGeometry,
+      CanvasTexture: CanvasTexture,
+      MeshLambertMaterial: MeshLambertMaterial,
+      MeshBasicMaterial: MeshBasicMaterial,
+      Group: Group, Mesh: Mesh, InstancedMesh: InstancedMesh,
+      DoubleSide: 2, RepeatWrapping: 1000, sRGBEncoding: 3001,
+      _compose: compose };
+  }
+  function stubDocument() {
+    function ctx() {
+      var grad = { addColorStop: function () {} };
+      var c = {
+        fillStyle: '', font: '', textAlign: '', textBaseline: '',
+        fillRect: function () {}, beginPath: function () {},
+        rect: function () {}, clip: function () {}, save: function () {},
+        restore: function () {}, translate: function () {},
+        moveTo: function () {}, lineTo: function () {}, fill: function () {},
+        arc: function () {}, fillText: function () {},
+        createLinearGradient: function () { return grad; }
+      };
+      return c;
+    }
+    return { createElement: function () {
+      return { width: 0, height: 0, getContext: function () { return ctx(); } };
+    } };
+  }
+  function stubScene(THREE) {
+    var scene = new THREE.Group();
+    scene.isScene = true;
+    return scene;
+  }
+
+  function selfTest() {
+    var T = stubTHREE(), scene = stubScene(T);
+    var out = { pass: false, checks: {} };
+    /* A Deeplish terrace row (G1) + semi + shop + pub (G3 instanced)
+       + one Newbold terrace + one outside + one RT93 host. */
+    var p5 = [], bmes = [];
+    function g1(x, z, w, d, h, ry, type) {
+      p5.push({ x: x, z: z, w: w, d: d, h: h, rot: ry, type: type });
+      var grp = new T.Group();
+      grp.position.set(x, 0, z); grp.rotation.y = ry;
+      var parts = [];
+      for (var i = 0; i < 3; i++) {
+        var part = new T.Mesh(new T.BoxGeometry(),
+          new T.MeshLambertMaterial({}));
+        grp.add(part); parts.push(part);
+      }
+      scene.add(grp);
+      var bme = { x: x, z: z, hw: 28, hd: 28, top: h + 12,
+        parts: parts, fade: 0, occ: false };
+      bmes.push(bme);
+      return bme;
+    }
+    for (var i = 0; i < 8; i++) g1(700 + i * 35.2, 1600, 34, 46, 40, Math.PI, 'terrace');
+    g1(852.31, 1648.69, 34, 46, 40, 3.04, 'terrace');       /* RT93 host */
+    g1(2600, 400, 34, 46, 40, 0, 'terrace');                /* Newbold */
+    g1(0, 0, 34, 46, 40, 0, 'terrace');                     /* outside */
+    p5.push({ x: 900, z: 1900, w: 48, d: 44, h: 38, rot: 0, type: 'semi' });
+    p5.push({ x: 1000, z: 1900, w: 42, d: 40, h: 34, rot: 0, type: 'shop' });
+    p5.push({ x: 800, z: 1900, w: 52, d: 44, h: 44, rot: 0, type: 'pub' });
+    var body = new T.InstancedMesh(new T.BoxGeometry(),
+      new T.MeshLambertMaterial({}), 3);
+    body.mats[0].set(T._compose(900, 0, 1900, 0, 48, 38, 44));
+    body.mats[1].set(T._compose(1000, 0, 1900, 0, 42, 34, 40));
+    body.mats[2].set(T._compose(800, 0, 1900, 0, 52, 44, 44));
+    scene.add(body);
+    var cap = new T.InstancedMesh(new T.BoxGeometry(),
+      new T.MeshLambertMaterial({}), 3);
+    cap.mats[0].set(T._compose(900, 38, 1900, 0, 51, 11, 47));
+    cap.mats[1].set(T._compose(1000, 34, 1900, 0, 45, 3, 43));
+    cap.mats[2].set(T._compose(800, 44, 1900, 0, 55, 12, 47));
+    scene.add(cap);
+    var detail = new T.InstancedMesh(new T.BoxGeometry(),
+      new T.MeshLambertMaterial({}), 1);
+    detail.name = 'NR12:house:chimney';
+    detail.mats[0].set(T._compose(700, 48, 1600, 0, 3, 8, 3));
+    scene.add(detail);
+    var wins = new T.InstancedMesh(new T.BoxGeometry(),
+      new T.MeshBasicMaterial({ color: 0xffb45c }), 1);
+    wins.mats[0].set(T._compose(700, 20, 1600 - 23.35, 0, 7, 9, 1));
+    scene.add(wins);
+    var origBody = Array.prototype.slice.call(body.mats[0]);
+    var origWin = Array.prototype.slice.call(wins.mats[0]);
+    var cam = { x: 700, y: 26, z: 1450 };
+    var foc = { x: 700, y: 10, z: 1750, half: 10 };
+    var on = true, now = 0;
+    var kit = createKit({
+      THREE: T, scene: scene, document: stubDocument(),
+      p5Build: function () { return p5; },
+      bMeshes: function () { return bmes; },
+      areaPoly: function () { return null; },
+      kernel: function () { return null; },
+      ev91: function () { return { on: false, applied: false }; },
+      enabled: function () { return on; },
+      playing: function () { return true; },
+      camera: function () { return cam; },
+      focus: function () { return foc; },
+      now: function () { return now; }
+    });
+    function run(ms) {
+      var end = now + ms;
+      while (now < end) { now += 16; kit.tick(0.016, now); }
+    }
+    kit.apply();
+    var st = kit.state();
+    out.checks.dressed = st.dressed === 12;   /* 8+1 newbold+semi+shop+pub */
+    out.checks.rt93Excluded = st.excluded.rt93 === 1;
+    out.checks.coverage = st.coverage.deeplish.percent === 100 &&
+      st.coverage.newbold.percent === 100;
+    out.checks.neighbourDiff = st.adjacentEqual === 0;
+    out.checks.underlyingHidden = bmes[0].parts.every(function (p) {
+      return p.visible === false;
+    }) && Math.abs(body.mats[0][0]) < 1e-9;
+    out.checks.detailAndWindowsZeroed =
+      Math.abs(detail.mats[0][0]) < 1e-9 && Math.abs(wins.mats[0][0]) < 1e-9;
+    out.checks.batched = st.meshes > 0 && st.meshes <= st.cells * 9 &&
+      st.triangles > 500;
+    /* G1 fade: shipped occ/fade drives collapse + ghost */
+    bmes[0].occ = true; bmes[0].fade = 1;
+    run(100);
+    st = kit.state();
+    out.checks.ghostFade = st.faded >= 1 && st.swaps >= 1;
+    bmes[0].occ = false; bmes[0].fade = 0;
+    run(100);
+    out.checks.ghostRestore = kit.state().faded === 0;
+    /* kill switch: exact Wave 1 restore */
+    on = false;
+    run(50);
+    st = kit.state();
+    out.checks.killRestores = !st.applied &&
+      bmes[0].parts.every(function (p) { return p.visible === true; }) &&
+      Math.abs(body.mats[0][0] - origBody[0]) < 1e-9 &&
+      Math.abs(wins.mats[0][0] - origWin[0]) < 1e-9;
+    /* determinism: re-apply gives identical style keys */
+    on = true;
+    kit.apply();
+    var keys1 = kit._recs().map(function (rec) { return rec.style.key; }).join(';');
+    kit.unapply();
+    kit.apply();
+    var keys2 = kit._recs().map(function (rec) { return rec.style.key; }).join(';');
+    out.checks.deterministic = keys1 === keys2 && keys1.length > 0;
+    kit.unapply();
+    out.state = kit.state();
+    out.pass = Object.keys(out.checks).every(function (k) {
+      return out.checks[k];
+    });
+    return out;
+  }
+
+  var api = { version: VERSION, killKey: KEY, createKit: createKit,
+    selfTest: selfTest, stubTHREE: stubTHREE,
+    stubDocument: stubDocument, stubScene: stubScene,
+    seedOf: seedOf, assignStyles: assignStyles, state: null };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+
+  /* ---- game install (skipped under node) ---- */
+  if (typeof scene !== 'undefined' && typeof THREE !== 'undefined' &&
+      typeof P5_BUILD !== 'undefined' && typeof bMeshes !== 'undefined' &&
+      typeof window !== 'undefined') {
+    var kit = createKit({
+      THREE: THREE, scene: scene, document: document,
+      p5Build: function () { return P5_BUILD; },
+      bMeshes: function () { return bMeshes; },
+      areaPoly: function () {
+        return (typeof AREA_POLY !== 'undefined') ? AREA_POLY : null;
+      },
+      kernel: function () { return window.__NR_WORLD_KERNEL || null; },
+      ev91: function () {
+        return (window.__EV91 && window.__EV91.state)
+          ? { on: !!window.__EV91.on, applied: !!window.__EV91.state().applied }
+          : null;
+      },
+      enabled: function () {
+        try { return localStorage.getItem(KEY) !== '0'; }
+        catch (e) { return true; }
+      },
+      playing: function () {
+        return (typeof S === 'undefined' || !S || !!S.playing);
+      },
+      camera: function () {
+        return (typeof camera !== 'undefined') ? camera.position : null;
+      },
+      focus: function () {
+        var f = (typeof footMode !== 'undefined' && footMode) ? footMode
+          : (typeof player !== 'undefined' ? player : null);
+        if (!f) return null;
+        return { x: f.x, y: (typeof footMode !== 'undefined' && footMode) ? 7 : 10,
+          z: f.z, half: (typeof footMode !== 'undefined' && footMode) ? 4 : 10 };
+      },
+      now: function () { return performance.now(); },
+      onError: function (e) {
+        try { console.error('[NRWave2Kit]', e); } catch (x) {}
+      }
+    });
+    api.state = kit.state;
+    api.apply = kit.apply;
+    api.unapply = kit.unapply;
+    api.setEnabled = function (on) {
+      try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) {}
+      if (on) kit.apply(); else kit.unapply();
+      return !!on;
+    };
+    window.__NRWave2Kit = api;
+    /* Apply synchronously at splice time: registries are complete,
+       EV91/RT93 poll-applies have not fired yet, so the kit records
+       the true underlying state and supersedes EV91 cleanly. If the
+       census somehow finds nothing, tick() retries via the wrap. */
+    try {
+      var enabledNow = true;
+      try { enabledNow = localStorage.getItem(KEY) !== '0'; } catch (e) {}
+      if (enabledNow) kit.apply();
+    } catch (e) {
+      try { console.error('[NRWave2Kit]', e); } catch (x) {}
+    }
+    /* Coordinate with EV91 like RT93 does: hand lit windows back
+       before any EV91 toggle records them, re-assert after. */
+    if (window.__EV91 && window.__EV91.setEnabled &&
+        !window.__EV91.__wave2KitWrapped) {
+      var origSet91 = window.__EV91.setEnabled;
+      window.__EV91.setEnabled = function (on) {
+        var r = origSet91(on);
+        try { kit.reassert(); } catch (e) {}
+        return r;
+      };
+      window.__EV91.__wave2KitWrapped = true;
+    }
+    /* Kill-switch watcher (RT93 watcher precedent): toggling the
+       key in the menu, where updateOcclusion may not run, still
+       restores/re-applies within 600 ms. */
+    setInterval(function () {
+      try {
+        var on = localStorage.getItem(KEY) !== '0';
+        var isApplied = kit.state().applied;
+        if (on && !isApplied) kit.apply();
+        else if (!on && isApplied) kit.unapply();
+      } catch (e) {}
+    }, 600);
+    /* Wrap updateOcclusion outermost (after Wave 1 fade): shipped
+       G1 fade + Wave 1 ghost-fade run first, kit fade/cull after.
+       Also the kill-switch watcher: toggling the key restores or
+       re-applies without a reload. */
+    if (typeof updateOcclusion === 'function') {
+      var origUpdateOcclusion = updateOcclusion;
+      var lastTickMs = 0;
+      updateOcclusion = function (dt) {
+        var r = origUpdateOcclusion.apply(this, arguments);
+        var nowMs = performance.now();
+        var step = lastTickMs
+          ? clamp((nowMs - lastTickMs) / 1000, 0, 0.05) : 0.016;
+        lastTickMs = nowMs;
+        kit.tick(step, nowMs);
+        return r;
+      };
+    }
+  }
+})();
+/* =====================================================================
+   NORTHERN REIGN TEST-BUILD — WAVE 2, LANE C: STREET DEDUP + JUNCTION
+   SIGN KIT (standalone, splice-ready). Baseline f41af67a, read-only.
+
+   HQ SPLICE: raw JS inside the main IIFE, immediately BEFORE the exact
+   whole line (unique in f41af67a, L50615):
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   That point is after Phase 3 furniture, NR12/NR34, NR_WORLD signs and
+   NR_ART lamps have all built, and scene/ROADS/rh/buildings/SPOTS/
+   AREAS/camera are in scope. Nothing is wrapped; no save keys, no
+   collision, no gameplay numbers are touched.
+
+   WHAT WAS WRONG (plain words, audit 04): the town's street furniture
+   was built three times over. Two lamppost rows (Phase 3 + art module)
+   with two night-pool systems; two kerb systems (Phase 3 slabs on top
+   of the NR12 kerb strip); three litter-bin sets; three sign systems
+   (abstract blue plates, 6 Phase 3 name plates, 22+9 NR_WORLD plates
+   with mirrored back text). Centre dressed, outer districts bare.
+
+   ONE OWNER PER FACT (CONTRACTS C0.2), duplicates HIDDEN not deleted
+   (reversible: off() restores every recorded visible flag exactly):
+     lamps  -> Phase 3 row + Phase 5 night (nr88LampHeads feeds it);
+               art-module poles/heads/pools hidden.
+     kerbs  -> NR12 rebuilt network; Phase 3 kerb slabs hidden.
+     bins   -> NR34 A/B-road bins + this kit's junction bins (same
+               style); Phase 3 centre bins + stranded Tweedale bin
+               copies hidden.
+     signs  -> this kit; abstract plates, Phase 3 name plates+posts,
+               NR_WORLD plates+posts hidden.
+   Keepers are never touched: NR34 crossings/beacons/bins/planters,
+   bollards, trees, post boxes, bus flags/shelters, river railings,
+   phone box, NR_ART terrace kit, NR_WORLD re-anchored dressing.
+
+   SIGNS: district-entry welcome plates, green direction plates on
+   corridor approaches, street-name plates at main junctions, with
+   real Rochdale destinations. Placement is solved + verified in code
+   (see verifySgn): offset from host centreline > half-width + margin,
+   clear of every other carriageway, clear of building footprints,
+   >=28u from drop spots (SPOTS), >=45u from the next kit sign.
+   Deterministic candidate search (fixed t-jitter/side/margin ladder,
+   no RNG at all), bounded counts (<=56 signs, <=24 junction bins).
+   One 2048x2048 text atlas for every plate (was ~37 canvas textures);
+   direction plates get a blank green back (no mirrored text); plates
+   are Lambert, not Basic, so they stop glowing at night. Posts sit
+   under the plate ends on the plate's own axis. Everything is grouped
+   in 700u cells: posts/bins are per-cell InstancedMesh with computed
+   bounding spheres, plates frustum-cull individually, and a 600ms
+   tick hides cell groups beyond the R1 chunk distance (3100u,
+   restore <2900u) from the camera.
+
+   KILL SWITCH: localStorage 'dale.wave2StreetEnabled.v1' === '0'
+   (default ON). Flag-off at boot = total no-op. Runtime
+   __NR_WAVE2_STREET.off() restores duplicates + hides the kit;
+   .on() re-applies. HQ: register the key in CONTRACTS + golden
+   allowlist in the same change.
+   ===================================================================== */
+(function () {
+  'use strict';
+  if (typeof window !== 'undefined' && window.__NR_WAVE2_STREET) return;
+
+  var KILL_KEY = 'dale.wave2StreetEnabled.v1';
+  var CELL = 700, MAX_SIGNS = 56, MAX_BINS = 24;
+  var SPOT_CLEAR = 28, SIGN_CLEAR = 45, BUILD_PAD = 3, OTHER_ROAD_CLEAR = 2.5;
+
+  var ST = {
+    enabled: false, built: false, errors: 0, lastError: null,
+    hidden: [], /* {obj, was, kind} — exact restore list */
+    hiddenByKind: {}, hiddenInstances: 0,
+    signs: [], skipped: [], bins: 0, cells: 0, atlasCells: 0
+  };
+  function err(e) { ST.errors++; ST.lastError = String(e && e.message || e); }
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+  function flagOff() {
+    try {
+      return typeof localStorage !== 'undefined' &&
+        localStorage.getItem(KILL_KEY) === '0';
+    } catch (e) { return false; }
+  }
+
+  /* ================= pure geometry / placement ================= */
+  function halfOf(road) {
+    try { if (typeof rh === 'function') return rh(road); } catch (e) {}
+    if (road && fin(road.w)) return road.w;
+    return road && road.cls === 'A' ? 17 : (road && road.cls === 'B' ? 12 : 8);
+  }
+  function segDist(px, pz, ax, az, bx, bz) {
+    var dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    var t = l2 ? clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1) : 0;
+    var ex = ax + dx * t - px, ez = az + dz * t - pz;
+    return Math.hypot(ex, ez);
+  }
+  function roadPointAt(road, t) {
+    var pts = road.pts, lens = [], total = 0, i, l;
+    for (i = 1; i < pts.length; i++) {
+      l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      lens.push(l); total += l;
+    }
+    if (!total) return null;
+    var want = clamp(t, 0, 1) * total;
+    for (i = 0; i < lens.length; i++) {
+      if (want <= lens[i] || i === lens.length - 1) {
+        var f = lens[i] ? want / lens[i] : 0;
+        var dx = pts[i + 1][0] - pts[i][0], dz = pts[i + 1][1] - pts[i][1];
+        var L = Math.hypot(dx, dz) || 1;
+        return { x: pts[i][0] + dx * f, z: pts[i][1] + dz * f,
+                 dx: dx / L, dz: dz / L, total: total };
+      }
+      want -= lens[i];
+    }
+    return null;
+  }
+  function roadByNameOcc(roads, name, occ) {
+    var seen = 0;
+    for (var i = 0; i < roads.length; i++) {
+      if (roads[i].name === name) { seen++; if (seen === (occ || 1)) return roads[i]; }
+    }
+    return null;
+  }
+  function inBuildingAt(buildings, x, z, pad) {
+    if (!buildings) return false;
+    for (var i = 0; i < buildings.length; i++) {
+      var b = buildings[i];
+      if (!b || !fin(b.x) || !fin(b.z)) continue;
+      var dx = x - b.x, dz = z - b.z;
+      if (b.mw && b.md && fin(b.mcs) && fin(b.msn)) {
+        if (Math.abs(dx * b.mcs - dz * b.msn) < b.mw / 2 + pad &&
+            Math.abs(dx * b.msn + dz * b.mcs) < b.md / 2 + pad) return true;
+      } else if (fin(b.hw) && fin(b.hd)) {
+        if (Math.abs(dx) < b.hw + pad && Math.abs(dz) < b.hd + pad) return true;
+      }
+    }
+    return false;
+  }
+
+  /* The placement contract, checked for every candidate and re-checked
+     by the self-test over every placed sign:
+       - host offset > host half-width + margin (by construction, and
+         re-measured against the host polyline so bends cannot cheat)
+       - clear of every other carriageway by OTHER_ROAD_CLEAR
+       - outside every building footprint + BUILD_PAD (door frontages
+         sit inside footprints, so this also keeps doors clear)
+       - >= SPOT_CLEAR from every drop spot / gameplay anchor in SPOTS
+       - >= SIGN_CLEAR from every already-placed kit sign            */
+  function verifySgn(cand, ctx) {
+    var roads = ctx.roads || [], i, j, road, d;
+    for (i = 0; i < roads.length; i++) {
+      road = roads[i];
+      if (!road.pts || road.cls === 'R') continue;
+      var need = (road === cand.host)
+        ? halfOf(road) + 2
+        : halfOf(road) + OTHER_ROAD_CLEAR;
+      for (j = 1; j < road.pts.length; j++) {
+        d = segDist(cand.x, cand.z, road.pts[j - 1][0], road.pts[j - 1][1],
+                    road.pts[j][0], road.pts[j][1]);
+        if (d <= need) return 'carriageway:' + road.name;
+      }
+    }
+    if (cand.offset <= cand.half + cand.margin - 0.01) return 'offset';
+    if (inBuildingAt(ctx.buildings, cand.x, cand.z, BUILD_PAD)) return 'building';
+    var spots = ctx.spots || [];
+    for (i = 0; i < spots.length; i++) {
+      if (Math.hypot(cand.x - spots[i].x, cand.z - spots[i].z) < SPOT_CLEAR)
+        return 'spot';
+    }
+    var placed = ctx.placed || [];
+    for (i = 0; i < placed.length; i++) {
+      if (Math.hypot(cand.x - placed[i].x, cand.z - placed[i].z) < SIGN_CLEAR)
+        return 'sign-clearance';
+    }
+    return null;
+  }
+
+  function areaCentre(areas, id) {
+    if (areas) for (var i = 0; i < areas.length; i++)
+      if (areas[i].id === id) return { x: areas[i].x, z: areas[i].z };
+    return null;
+  }
+
+  /* Deterministic solver: fixed ladder, first candidate that verifies
+     wins. Same inputs -> same town, every boot, no RNG stream spent. */
+  function planSigns(specs, ctx) {
+    var placed = [], skipped = [];
+    /* jitter in world units along the road (a t-fraction is metres on
+       a corridor but nothing on a 290u terrace street) */
+    var duLadder = [0, 25, -25, 50, -50, 90, -90, 140, -140];
+    specs.slice(0, MAX_SIGNS).forEach(function (spec) {
+      var road = roadByNameOcc(ctx.roads, spec.road, spec.occ);
+      if (!road) { skipped.push({ id: spec.id, why: 'road-missing' }); return; }
+      var half = halfOf(road);
+      var margins = spec.kind === 'name' ? [7, 9, 12] : [8, 10, 13];
+      var prefSide = spec.side || 1, found = null, lastWhy = 'none';
+      var probe = roadPointAt(road, spec.t);
+      var totalLen = probe ? probe.total : 1;
+      for (var a = 0; a < duLadder.length && !found; a++) {
+        var dt = duLadder[a] / totalLen;
+        var p = roadPointAt(road, spec.t + dt);
+        if (!p) continue;
+        for (var s = 0; s < 2 && !found; s++) {
+          var side = s === 0 ? prefSide : -prefSide;
+          for (var m = 0; m < margins.length && !found; m++) {
+            var off = half + margins[m];
+            var cand = {
+              id: spec.id, kind: spec.kind, lines: spec.lines,
+              road: spec.road, host: road, half: half,
+              margin: margins[m], offset: off, side: side,
+              x: p.x + p.dz * side * off, z: p.z - p.dx * side * off,
+              dx: p.dx, dz: p.dz, t: spec.t + dt
+            };
+            var why = verifySgn(cand,
+              { roads: ctx.roads, buildings: ctx.buildings,
+                spots: ctx.spots, placed: placed });
+            if (!why) found = cand; else lastWhy = why;
+          }
+        }
+      }
+      if (!found) { skipped.push({ id: spec.id, why: lastWhy }); return; }
+      /* Facing: direction/welcome plates face the driver travelling
+         toward faceArea (normal points back at the driver); name
+         plates read along the road, text on both faces. */
+      if (spec.kind === 'name') {
+        found.ry = Math.atan2(found.dx, found.dz);
+      } else {
+        var fc = areaCentre(ctx.areas, spec.faceArea) || { x: found.x, z: found.z };
+        var tx = fc.x - found.x, tz = fc.z - found.z;
+        var tl = Math.hypot(tx, tz) || 1;
+        found.ry = Math.atan2(-tx / tl, -tz / tl);
+      }
+      found.w = spec.kind === 'direction' ? 36 : (spec.kind === 'welcome' ? 32 : 27);
+      found.h = spec.kind === 'direction' ? 11.5 : (spec.kind === 'welcome' ? 10 : 6.5);
+      found.y = spec.kind === 'direction' ? 13.5 : (spec.kind === 'welcome' ? 12 : 9.5);
+      placed.push(found);
+    });
+    return { placed: placed, skipped: skipped };
+  }
+
+  /* Junction bins beside welcome/direction signs (outer-district
+     coverage where the hand lists never went). Same verify contract,
+     plus clear of the sign itself. Bounded, deterministic order. */
+  function planBins(signs, ctx) {
+    var bins = [];
+    for (var i = 0; i < signs.length && bins.length < MAX_BINS; i++) {
+      var sgn = signs[i];
+      if (sgn.kind === 'name') continue;
+      var cand = {
+        x: sgn.x + sgn.dx * 19, z: sgn.z + sgn.dz * 19,
+        host: sgn.host, half: sgn.half, margin: sgn.margin,
+        offset: sgn.offset, kind: 'bin', id: 'bin:' + sgn.id
+      };
+      var why = verifySgn(cand,
+        { roads: ctx.roads, buildings: ctx.buildings, spots: ctx.spots,
+          placed: [] });
+      if (!why && Math.hypot(cand.x - sgn.x, cand.z - sgn.z) >= 14)
+        bins.push(cand);
+    }
+    return bins;
+  }
+
+  /* ================= sign specs =================
+     t = fraction along the named road's runtime polyline (post-R1
+     transplant + Wave 1 Deeplish re-lay). Destinations follow the
+     game's real corridor order (audit 01): A58 Heywood<->centre<->east,
+     A680/Spotland Rd to Spotland/Norden, B6223 to Deeplish, A640 to
+     Newbold/Milnrow, A671 to Belfield/Oldham, A664 Kingsway east,
+     Manchester Rd to Castleton roundabout, A664 south through
+     Middleton to Manchester. */
+  var A58 = 'A58 \u00B7 St Mary\u2019s Gate';
+  var SPECS = [
+    /* ---- district entries (welcome plates, facing inbound) ---- */
+    { id: 'welcome:centre', kind: 'welcome', road: A58, t: 0.70, faceArea: 'centre', lines: ['TOWN CENTRE', 'Rochdale'] },
+    { id: 'welcome:deeplish', kind: 'welcome', road: 'B6223 \u00B7 Milkstone Road', t: 0.52, faceArea: 'deeplish', lines: ['DEEPLISH', 'Milkstone & Deeplish'] },
+    { id: 'welcome:newbold', kind: 'welcome', road: 'A640 \u00B7 Milnrow Road', t: 0.34, faceArea: 'newbold', lines: ['NEWBOLD', 'Moss Street'] },
+    { id: 'welcome:spotland', kind: 'welcome', road: 'Spotland Road', t: 0.20, faceArea: 'spotland', lines: ['SPOTLAND', 'College Bank'] },
+    { id: 'welcome:norden', kind: 'welcome', road: 'A680 \u00B7 Edenfield Road', t: 0.84, faceArea: 'norden', lines: ['NORDEN', 'Edenfield Road'] },
+    { id: 'welcome:bamford', kind: 'welcome', road: 'A680 \u00B7 Edenfield Road', t: 0.57, faceArea: 'bamford', lines: ['BAMFORD', 'Spotland & Norden'] },
+    { id: 'welcome:heywood', kind: 'welcome', road: A58, t: 0.16, faceArea: 'heywood', lines: ['HEYWOOD', 'Market Street'] },
+    { id: 'welcome:castleton', kind: 'welcome', road: 'Manchester Road', t: 0.88, faceArea: 'castleton', lines: ['CASTLETON', 'Station Road'] },
+    { id: 'welcome:kingsway', kind: 'welcome', road: 'A664 \u00B7 Kingsway', t: 0.55, faceArea: 'kingsway', lines: ['KINGSWAY', 'Retail & Industrial'] },
+    { id: 'welcome:middleton', kind: 'welcome', road: 'A664 \u00B7 Manchester New Road', t: 0.90, faceArea: 'middleton', lines: ['MIDDLETON', 'Long Street'] },
+    { id: 'welcome:manchester', kind: 'welcome', road: 'A664 \u00B7 Rochdale Road', t: 0.82, faceArea: 'manchester', lines: ['MANCHESTER', 'City Centre'] },
+    /* ---- direction plates on corridor approaches ---- */
+    { id: 'dir:a58-in-west', kind: 'direction', road: A58, t: 0.60, faceArea: 'centre', lines: ['Town Centre', 'Spotland \u00B7 Norden'] },
+    { id: 'dir:a58-in-east', kind: 'direction', road: A58, t: 0.74, faceArea: 'centre', lines: ['Town Centre', 'Heywood \u00B7 Bury'] },
+    { id: 'dir:a58-heywood-out', kind: 'direction', road: A58, t: 0.21, faceArea: 'centre', lines: ['Rochdale Town Centre', 'Castleton \u00B7 Middleton'] },
+    { id: 'dir:a680-out', kind: 'direction', road: 'A680 \u00B7 Edenfield Road', t: 0.05, faceArea: 'spotland', lines: ['Spotland', 'Norden \u00B7 Edenfield'] },
+    { id: 'dir:a680-in', kind: 'direction', road: 'A680 \u00B7 Edenfield Road', t: 0.12, faceArea: 'centre', lines: ['Town Centre', 'Deeplish \u00B7 Newbold'] },
+    { id: 'dir:spotland-rd', kind: 'direction', road: 'Spotland Road', t: 0.30, faceArea: 'spotland', lines: ['Spotland \u00B7 College Bank', 'Norden'] },
+    { id: 'dir:milkstone-out', kind: 'direction', road: 'B6223 \u00B7 Milkstone Road', t: 0.30, faceArea: 'deeplish', lines: ['Deeplish', 'Kingsway \u00B7 Middleton'] },
+    { id: 'dir:milkstone-in', kind: 'direction', road: 'B6223 \u00B7 Milkstone Road', t: 0.72, faceArea: 'centre', lines: ['Town Centre', 'Spotland \u00B7 Heywood'] },
+    { id: 'dir:a640-out', kind: 'direction', road: 'A640 \u00B7 Milnrow Road', t: 0.25, faceArea: 'newbold', lines: ['Newbold', 'Milnrow \u00B7 Oldham'] },
+    { id: 'dir:a640-in', kind: 'direction', road: 'A640 \u00B7 Milnrow Road', t: 0.48, faceArea: 'centre', lines: ['Town Centre', 'Deeplish'] },
+    { id: 'dir:a671-out', kind: 'direction', road: 'A671 \u00B7 Oldham Road', t: 0.45, faceArea: 'newbold', lines: ['Belfield', 'Oldham'] },
+    { id: 'dir:kingsway-out', kind: 'direction', road: 'A664 \u00B7 Kingsway', t: 0.45, faceArea: 'kingsway', lines: ['Kingsway Retail', 'Newbold \u00B7 Milnrow'] },
+    { id: 'dir:kingsway-in', kind: 'direction', road: 'A664 \u00B7 Kingsway', t: 0.68, faceArea: 'centre', lines: ['Town Centre', 'Deeplish'] },
+    { id: 'dir:manchester-rd-out', kind: 'direction', road: 'Manchester Road', t: 0.55, faceArea: 'castleton', lines: ['Castleton', 'Middleton \u00B7 Manchester'] },
+    { id: 'dir:manchester-rd-in', kind: 'direction', road: 'Manchester Road', t: 0.75, faceArea: 'centre', lines: ['Town Centre', 'Heywood'] },
+    { id: 'dir:castleton-in', kind: 'direction', road: 'A664 \u00B7 Manchester New Road', t: 0.08, faceArea: 'castleton', lines: ['Castleton', 'Rochdale Town Centre'] },
+    { id: 'dir:middleton-out', kind: 'direction', road: 'A664 \u00B7 Manchester New Road', t: 0.55, faceArea: 'middleton', lines: ['Middleton', 'Manchester'] },
+    { id: 'dir:manchester-out', kind: 'direction', road: 'A664 \u00B7 Rochdale Road', t: 0.35, faceArea: 'manchester', lines: ['Manchester', 'City Centre'] },
+    /* ---- street-name plates at main junctions ---- */
+    { id: 'name:tweedale', kind: 'name', road: 'Tweedale Street', t: 0.08, lines: ['TWEEDALE STREET', 'Deeplish'] },
+    { id: 'name:ann', kind: 'name', road: 'Ann Street', t: 0.08, lines: ['ANN STREET', 'Deeplish'] },
+    { id: 'name:milkstone', kind: 'name', road: 'B6223 \u00B7 Milkstone Road', t: 0.45, lines: ['MILKSTONE ROAD'] },
+    { id: 'name:moss', kind: 'name', road: 'Moss Street', t: 0.10, lines: ['MOSS STREET', 'Newbold'] },
+    { id: 'name:chichester', kind: 'name', road: 'Chichester Street', t: 0.10, lines: ['CHICHESTER STREET', 'Newbold'] },
+    { id: 'name:yorkshire', kind: 'name', road: 'Yorkshire Street', t: 0.15, lines: ['YORKSHIRE STREET'] },
+    { id: 'name:drake', kind: 'name', road: 'Drake Street', t: 0.15, lines: ['DRAKE STREET'] },
+    { id: 'name:esplanade', kind: 'name', road: 'The Esplanade', t: 0.20, lines: ['THE ESPLANADE'] },
+    { id: 'name:spotland-rd', kind: 'name', road: 'Spotland Road', t: 0.35, lines: ['SPOTLAND ROAD'] },
+    { id: 'name:edenfield', kind: 'name', road: 'A680 \u00B7 Edenfield Road', t: 0.18, lines: ['EDENFIELD ROAD'] },
+    { id: 'name:ings', kind: 'name', road: 'Ings Lane', t: 0.15, lines: ['INGS LANE', 'Spotland'] },
+    { id: 'name:college-bank', kind: 'name', road: 'College Bank', t: 0.15, lines: ['COLLEGE BANK'] },
+    { id: 'name:bamford-rd', kind: 'name', road: 'Bamford Road', t: 0.20, lines: ['BAMFORD ROAD'] },
+    { id: 'name:norden-rd', kind: 'name', road: 'Norden Road', t: 0.20, lines: ['NORDEN ROAD'] },
+    { id: 'name:queensway', kind: 'name', road: 'Queensway', t: 0.50, lines: ['QUEENSWAY', 'Castleton'] },
+    { id: 'name:manchester-rd', kind: 'name', road: 'Manchester Road', t: 0.30, lines: ['MANCHESTER ROAD'] },
+    { id: 'name:bridge-heywood', kind: 'name', road: 'Bridge Street', t: 0.15, lines: ['BRIDGE STREET', 'Heywood'] },
+    { id: 'name:market-heywood', kind: 'name', road: 'Market Street', occ: 1, t: 0.15, lines: ['MARKET STREET', 'Heywood'] },
+    { id: 'name:kingsway', kind: 'name', road: 'A664 \u00B7 Kingsway', t: 0.62, lines: ['KINGSWAY'] },
+    { id: 'name:long-middleton', kind: 'name', road: 'Long Street', t: 0.20, lines: ['LONG STREET', 'Middleton'] },
+    { id: 'name:townley-middleton', kind: 'name', road: 'Townley Street', t: 0.20, lines: ['TOWNLEY STREET', 'Middleton'] },
+    { id: 'name:deansgate', kind: 'name', road: 'Deansgate', t: 0.20, lines: ['DEANSGATE', 'Manchester'] },
+    { id: 'name:market-manchester', kind: 'name', road: 'Market Street', occ: 2, t: 0.20, lines: ['MARKET STREET', 'Manchester'] }
+  ];
+
+  /* ================= duplicate classification =================
+     Signatures read from the shipped builders (f41af67a):
+       art lamps   NRART_ROOT children; poles Cylinder(.42,.55,1,6),
+                   heads unit Box + MeshBasicMaterial, pools
+                   Circle(27). Terrace kit shares the root but is
+                   Lambert box / Cylinder(.5,.62,1,7) pots — kept.
+       P3 kerbs    scene InstancedMesh, vertex-colour material, baked
+                   unit-box geometry, instance scales (6.2|3, 1.15|.6,
+                   len<=40). Other P3 sets have tall baked geometry.
+       P3 bins     scene InstancedMesh, vertex-colour, baked geometry
+                   ~4.7 x 5.1 x 4.4, count <= 12 (8 hand-placed).
+       P3 abstract scene InstancedMesh, vertex-colour, baked geometry
+                   9.5 x 14.7, count <= 12 (6 plates).
+       P3 name     scene Mesh, PlaneGeometry 25 x 4.8 at y~9.4.
+       P3 posts    scene merged Mesh, vertex-colour + colour attr,
+                   town-spanning bbox, top y 9..12 (railings top ~5.4,
+                   phone box is small in plan — both kept).
+       NR_WORLD    name NR_WORLD_SIGN_* / NR_WORLD_SIGN_POSTS plates,
+                   NR_WORLD_Tweedale bin A/B copies. The re-anchored
+                   slabs/post box in the same group are kept.        */
+  function geoParams(obj) {
+    return (obj && obj.geometry && obj.geometry.parameters) || {};
+  }
+  function geoBox(obj) {
+    try {
+      var g = obj.geometry;
+      if (!g) return null;
+      if (!g.boundingBox && g.computeBoundingBox) g.computeBoundingBox();
+      var b = g.boundingBox;
+      if (!b) return null;
+      return {
+        sx: b.max.x - b.min.x, sy: b.max.y - b.min.y, sz: b.max.z - b.min.z,
+        minY: b.min.y, maxY: b.max.y
+      };
+    } catch (e) { return null; }
+  }
+  function isVC(obj) {
+    var m = obj && obj.material;
+    return !!(m && m.vertexColors);
+  }
+  function hasColourAttr(obj) {
+    try {
+      return !!(obj.geometry && obj.geometry.attributes &&
+        obj.geometry.attributes.color);
+    } catch (e) { return false; }
+  }
+  function instanceScales(obj, sample) {
+    var out = [];
+    try {
+      if (!obj.getMatrixAt || typeof THREE === 'undefined') return out;
+      var m4 = new THREE.Matrix4();
+      var n = Math.min(obj.count || 0, sample || 24);
+      for (var i = 0; i < n; i++) {
+        obj.getMatrixAt(i, m4);
+        var e = m4.elements;
+        out.push({
+          sx: Math.hypot(e[0], e[1], e[2]),
+          sy: Math.hypot(e[4], e[5], e[6]),
+          sz: Math.hypot(e[8], e[9], e[10])
+        });
+      }
+    } catch (e) {}
+    return out;
+  }
+  function classify(obj, sceneRoot) {
+    if (!obj || !obj.isMesh) return null;
+    var name = obj.name || '';
+    if (name.indexOf('NR_WORLD_SIGN_') === 0) return 'nrworld-sign';
+    if (name === 'NR_WORLD_Tweedale bin A' ||
+        name === 'NR_WORLD_Tweedale bin B') return 'nrworld-bin';
+    var parentName = obj.parent && obj.parent.name;
+    var p = geoParams(obj);
+    if (parentName === 'NRART_ROOT' && obj.isInstancedMesh) {
+      if (fin(p.radius) && Math.abs(p.radius - 27) < 0.5) return 'art-lamp-pool';
+      if (fin(p.radiusTop) && Math.abs(p.radiusTop - 0.42) < 0.03 &&
+          Math.abs(p.radiusBottom - 0.55) < 0.03) return 'art-lamp-pole';
+      if (fin(p.width) && p.width === 1 && p.height === 1 && p.depth === 1 &&
+          obj.material && obj.material.isMeshBasicMaterial) return 'art-lamp-head';
+      return null; /* terrace kit: keeper */
+    }
+    if (obj.parent !== sceneRoot) return null;
+    var box = geoBox(obj);
+    if (obj.isInstancedMesh && isVC(obj) && box) {
+      if (Math.abs(box.sx - 1) < 0.05 && Math.abs(box.sy - 1) < 0.05 &&
+          Math.abs(box.sz - 1) < 0.05) {
+        var scales = instanceScales(obj, 24), hits = 0;
+        scales.forEach(function (sc) {
+          if (sc.sx > 2.8 && sc.sx < 6.4 && sc.sy > 0.5 && sc.sy < 1.3 &&
+              sc.sz > 4) hits++;
+        });
+        if (scales.length && hits >= Math.ceil(scales.length * 0.7))
+          return 'p3-kerb';
+        return null;
+      }
+      if ((obj.count || 0) <= 12 && box.sx > 4.2 && box.sx < 5.2 &&
+          box.sy > 4.6 && box.sy < 5.6 && box.sz > 3.8 && box.sz < 5.0)
+        return 'p3-bin';
+      if ((obj.count || 0) <= 12 && box.sx > 9 && box.sx < 10 &&
+          box.sy > 14 && box.sy < 15.5) return 'p3-abstract-sign';
+      return null; /* lamps/bollards/trees/postboxes/flags/shelters */
+    }
+    if (!obj.isInstancedMesh) {
+      if (fin(p.width) && Math.abs(p.width - 25) < 0.1 &&
+          Math.abs(p.height - 4.8) < 0.1 &&
+          obj.position && Math.abs(obj.position.y - 9.4) < 1)
+        return 'p3-name-plate';
+      if (isVC(obj) && hasColourAttr(obj) && box &&
+          (box.sx > 400 || box.sz > 400) &&
+          box.maxY > 9 && box.maxY < 12 && box.minY > -0.1)
+        return 'p3-sign-posts';
+    }
+    return null;
+  }
+
+  function hideDuplicates(sceneRoot) {
+    var found = [];
+    try {
+      sceneRoot.traverse(function (obj) {
+        var kind = classify(obj, sceneRoot);
+        if (kind) found.push({ obj: obj, kind: kind });
+      });
+    } catch (e) { err(e); }
+    ST.hidden = found.map(function (rec) {
+      return { obj: rec.obj, kind: rec.kind, was: rec.obj.visible !== false };
+    });
+    ST.hiddenByKind = {}; ST.hiddenInstances = 0;
+    ST.hidden.forEach(function (rec) {
+      ST.hiddenByKind[rec.kind] = (ST.hiddenByKind[rec.kind] || 0) + 1;
+      if (rec.obj.isInstancedMesh) ST.hiddenInstances += rec.obj.count || 0;
+      rec.obj.visible = false;
+    });
+  }
+  function restoreDuplicates() {
+    ST.hidden.forEach(function (rec) { rec.obj.visible = rec.was; });
+  }
+
+  /* ================= build the kit ================= */
+  var root = null, cellGroups = [], tickTimer = null;
+
+  function drawAtlas(signs) {
+    var cols = 4, cellW = 512, cellH = 128;
+    var rows = Math.ceil(signs.length / cols) || 1;
+    var c = document.createElement('canvas');
+    c.width = cols * cellW; c.height = rows * cellH;
+    var g = c.getContext('2d');
+    signs.forEach(function (sgn, i) {
+      var ox = (i % cols) * cellW, oy = Math.floor(i / cols) * cellH;
+      var dir = sgn.kind === 'direction';
+      g.fillStyle = dir ? '#0b6e3c' : '#f4f1e8';
+      g.fillRect(ox, oy, cellW, cellH);
+      g.strokeStyle = dir ? '#ffffff' : '#14161a';
+      g.lineWidth = 8; g.strokeRect(ox + 4, oy + 4, cellW - 8, cellH - 8);
+      if (sgn.kind === 'welcome') {
+        g.fillStyle = '#0b6e3c'; g.fillRect(ox + 4, oy + 4, cellW - 8, 14);
+      }
+      g.fillStyle = dir ? '#ffffff' : '#14161a';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      var lines = sgn.lines;
+      if (lines.length === 1) {
+        g.font = '700 54px "Barlow Condensed", sans-serif';
+        g.fillText(lines[0], ox + cellW / 2, oy + cellH / 2 + 2, cellW - 28);
+      } else {
+        g.font = '700 ' + (sgn.kind === 'name' ? 46 : 50) +
+          'px "Barlow Condensed", sans-serif';
+        g.fillText(lines[0], ox + cellW / 2, oy + 40, cellW - 28);
+        g.font = '700 36px "Barlow Condensed", sans-serif';
+        g.fillText(lines[1], ox + cellW / 2, oy + 92, cellW - 28);
+      }
+      sgn.atlas = { col: i % cols, row: Math.floor(i / cols), cols: cols, rows: rows };
+    });
+    ST.atlasCells = signs.length;
+    var tex = new THREE.CanvasTexture(c);
+    if (THREE.sRGBEncoding !== undefined) tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = 4;
+    return tex;
+  }
+  function plateGeometry(sgn) {
+    var geo = new THREE.PlaneGeometry(sgn.w, sgn.h);
+    var a = sgn.atlas;
+    var u0 = a.col / a.cols, u1 = (a.col + 1) / a.cols;
+    var v1 = 1 - a.row / a.rows, v0 = 1 - (a.row + 1) / a.rows;
+    var uv = geo.attributes.uv;
+    for (var i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) > 0.5 ? u1 : u0, uv.getY(i) > 0.5 ? v1 : v0);
+    }
+    uv.needsUpdate = true;
+    return geo;
+  }
+  function cellKey(x, z) {
+    return Math.floor(x / CELL) + ',' + Math.floor(z / CELL);
+  }
+  function buildKit(signs, bins, sceneRoot) {
+    root = new THREE.Group();
+    root.name = 'NR_WAVE2_STREET';
+    sceneRoot.add(root);
+    var tex = drawAtlas(signs);
+    var plateMat = new THREE.MeshLambertMaterial({ map: tex });
+    var blankMat = new THREE.MeshLambertMaterial({ color: 0x0b6e3c });
+    var postMat = new THREE.MeshLambertMaterial({ color: 0x3c4247 });
+    var binMat = new THREE.MeshLambertMaterial({ color: 0x34413e });
+    var cells = {};
+    function cellGroup(x, z) {
+      var k = cellKey(x, z);
+      if (!cells[k]) {
+        var grp = new THREE.Group();
+        grp.name = 'NR_WAVE2_CELL_' + k;
+        grp.userData.cx = (Math.floor(x / CELL) + 0.5) * CELL;
+        grp.userData.cz = (Math.floor(z / CELL) + 0.5) * CELL;
+        grp.userData.posts = []; grp.userData.bins = [];
+        cells[k] = grp; root.add(grp); cellGroups.push(grp);
+      }
+      return cells[k];
+    }
+    signs.forEach(function (sgn) {
+      var grp = cellGroup(sgn.x, sgn.z);
+      var geo = plateGeometry(sgn);
+      var front = new THREE.Mesh(geo, plateMat);
+      front.name = 'NR_WAVE2_SIGN_' + sgn.id;
+      front.position.set(sgn.x, sgn.y, sgn.z);
+      front.rotation.y = sgn.ry;
+      grp.add(front);
+      /* back face: text again for name/welcome, blank green for
+         direction (kills the mirrored-text bug) */
+      var nx = Math.sin(sgn.ry), nz = Math.cos(sgn.ry);
+      var back = new THREE.Mesh(geo,
+        sgn.kind === 'direction' ? blankMat : plateMat);
+      back.name = 'NR_WAVE2_SIGN_BACK_' + sgn.id;
+      back.position.set(sgn.x - nx * 0.18, sgn.y, sgn.z - nz * 0.18);
+      back.rotation.y = sgn.ry + Math.PI;
+      grp.add(back);
+      /* posts under the plate ends, on the plate's own width axis */
+      var ax = Math.cos(sgn.ry), az = -Math.sin(sgn.ry);
+      var inset = sgn.w / 2 - 2;
+      [-1, 1].forEach(function (s) {
+        grp.userData.posts.push({
+          x: sgn.x + ax * inset * s, z: sgn.z + az * inset * s, h: sgn.y
+        });
+      });
+    });
+    bins.forEach(function (bin) {
+      cellGroup(bin.x, bin.z).userData.bins.push(bin);
+    });
+    var dummy = new THREE.Object3D();
+    var postGeo = new THREE.CylinderGeometry(0.45, 0.45, 1, 6);
+    var binGeo = new THREE.CylinderGeometry(2.0, 1.7, 5.4, 9);
+    cellGroups.forEach(function (grp) {
+      var posts = grp.userData.posts;
+      if (posts.length) {
+        var pim = new THREE.InstancedMesh(postGeo, postMat, posts.length);
+        posts.forEach(function (post, i) {
+          dummy.position.set(post.x, post.h / 2, post.z);
+          dummy.scale.set(1, post.h, 1); dummy.rotation.set(0, 0, 0);
+          dummy.updateMatrix(); pim.setMatrixAt(i, dummy.matrix);
+        });
+        pim.instanceMatrix.needsUpdate = true;
+        pim.frustumCulled = true;
+        if (pim.computeBoundingSphere) pim.computeBoundingSphere();
+        pim.name = 'NR_WAVE2_POSTS';
+        grp.add(pim);
+      }
+      var cellBins = grp.userData.bins;
+      if (cellBins.length) {
+        var bim = new THREE.InstancedMesh(binGeo, binMat, cellBins.length);
+        cellBins.forEach(function (bin, i) {
+          dummy.position.set(bin.x, 2.7, bin.z);
+          dummy.scale.set(1, 1, 1); dummy.rotation.set(0, 0, 0);
+          dummy.updateMatrix(); bim.setMatrixAt(i, dummy.matrix);
+        });
+        bim.instanceMatrix.needsUpdate = true;
+        bim.frustumCulled = true;
+        if (bim.computeBoundingSphere) bim.computeBoundingSphere();
+        bim.name = 'NR_WAVE2_BINS';
+        grp.add(bim);
+      }
+      delete grp.userData.posts; delete grp.userData.bins;
+    });
+    ST.cells = cellGroups.length;
+  }
+
+  /* Cell distance culling on the R1 cadence/distances: hide whole
+     700u cell groups beyond 3100u from the camera, restore <2900u.
+     Frustum culling still applies inside visible cells. */
+  function cellTick() {
+    if (!ST.enabled || typeof camera === 'undefined' || !camera.position) return;
+    var cx = camera.position.x, cz = camera.position.z;
+    cellGroups.forEach(function (grp) {
+      var d = Math.hypot(grp.userData.cx - cx, grp.userData.cz - cz);
+      if (grp.visible && d > 3100) grp.visible = false;
+      else if (!grp.visible && d < 2900) grp.visible = true;
+    });
+  }
+
+  /* ================= boot / toggle ================= */
+  function boot() {
+    if (flagOff()) { ST.enabled = false; return; }
+    if (typeof scene === 'undefined' || typeof THREE === 'undefined' ||
+        typeof ROADS === 'undefined') {
+      ST.enabled = false; err(new Error('street kit: scene/THREE/ROADS missing'));
+      return;
+    }
+    var ctx = {
+      roads: ROADS,
+      buildings: (typeof buildings !== 'undefined') ? buildings : [],
+      spots: (typeof SPOTS !== 'undefined') ? SPOTS : [],
+      areas: (typeof AREAS !== 'undefined') ? AREAS : []
+    };
+    var plan = planSigns(SPECS, ctx);
+    ST.signs = plan.placed; ST.skipped = plan.skipped;
+    var bins = planBins(plan.placed, ctx);
+    ST.bins = bins.length;
+    hideDuplicates(scene);
+    buildKit(plan.placed, bins, scene);
+    ST.enabled = true; ST.built = true;
+    try { tickTimer = setInterval(cellTick, 600); } catch (e) {}
+    cellTick();
+  }
+  try { boot(); } catch (e) { err(e); ST.enabled = false; }
+
+  var api = {
+    version: 'wave2-street-1',
+    state: function () {
+      return {
+        enabled: ST.enabled, built: ST.built, killKey: KILL_KEY,
+        hiddenByKind: ST.hiddenByKind,
+        hiddenMeshes: ST.hidden.length,
+        hiddenInstances: ST.hiddenInstances,
+        signs: ST.signs.length,
+        signsByKind: ST.signs.reduce(function (acc, sgn) {
+          acc[sgn.kind] = (acc[sgn.kind] || 0) + 1; return acc;
+        }, {}),
+        skipped: ST.skipped, bins: ST.bins, cells: ST.cells,
+        atlasCells: ST.atlasCells, errors: ST.errors,
+        lastError: ST.lastError
+      };
+    },
+    off: function () {
+      restoreDuplicates();
+      if (root) root.visible = false;
+      if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+      ST.enabled = false;
+      return 'wave2 street off (duplicates restored exactly, kit hidden)';
+    },
+    on: function () {
+      if (!ST.built) { try { boot(); } catch (e) { err(e); } }
+      else {
+        ST.hidden.forEach(function (rec) { rec.obj.visible = false; });
+        if (root) root.visible = true;
+        if (!tickTimer) { try { tickTimer = setInterval(cellTick, 600); } catch (e) {} }
+        ST.enabled = true; cellTick();
+      }
+      return 'wave2 street on';
+    },
+    /* exposed for the node self-test; not used by the game */
+    _test: {
+      SPECS: SPECS, planSigns: planSigns, planBins: planBins,
+      verifySgn: verifySgn, classify: classify,
+      MAX_SIGNS: MAX_SIGNS, MAX_BINS: MAX_BINS, CELL: CELL
+    }
+  };
+  if (typeof window !== 'undefined') window.__NR_WAVE2_STREET = api;
+})();
+/* ============================================================================
+   NR WAVE 2 LANE D — ATMOS: ONE ATMOSPHERE CLOCK / GRADE OWNER  (module.js)
+   Baseline (READ-ONLY): test-build-dev/index.html, Wave 1 candidate
+   md5 f41af67a995e62683fb330dbf42c22bc, 52,825 lines. Audit: audit/16-weather.md
+   Stage 0+2 (Atmosphere service + grade consolidation). NO snow/seasons
+   (PLAN §9 deferred), NO weather-state/drift/odds change, NO grip change,
+   NO save/schema change, NO clock/forecast display change (Wave 0 honest
+   clock/forecast preserved untouched — this module never writes fmtClock,
+   toast, lastText or #miniText).
+
+   THE FIVE GRADE LAYERS IN THE WAVE 1 FILE (census, NOTES.md §1):
+     1. P5 lighting rig (L13584-13906) — scene bg/fog, sun/hemi, exposure,
+        wet roads, rain, WET_GRIP. THE TRUTH. Untouched; ATMOS reads it.
+     2. NR-SKY-1 dome (L22454-22570) — samples P5, own rAF, duplicate COVMAP
+        whose values equal WXS cloud for all 6 states today. Kept (1 draw);
+        ATMOS publishes the single cloud value it should read (see NOTES).
+     3. NRGrade (L40982-41284) — 3 fullscreen DOM overlays (grade gradient,
+        glow mix-blend:screen, vignette mix-blend:multiply) + CSS filter
+        saturate/contrast/brightness/sepia on the WebGL canvas, 250 ms tick,
+        wraps nr85Grade (sat+0.07, contrast+0.025, cool-0.035n, bloom*1.15).
+     4. NR18 overlays (separate script L51228-51268) — hidden by NRGrade,
+        still ticking every 200 ms writing to hidden nodes; reads
+        window.P5 (never exported) so night/wet/hour are dead 0/0/13.
+     5. NR85 HDR post (L3169-3354) — fullscreen shader grade; desktop High
+        only, never mobile/tier-0/cooling (nr85Render L3345 gate).
+
+   WHAT ATMOS DOES (sole arbitrator; redundant fullscreen work disabled or
+   routed through it):
+     - Publishes ONE snapshot {hour, clockText, night, dusk, dawn, weather,
+       label, rain, fog, cloud, wet, grip, visibility, inside, playing}
+       derived from the exact inputs NRGrade's tick used (closure P5.hour/
+       night/wet + __daleP5.info() weather/fog/rain + race-hour override),
+       so no consumer needs its own hour formula / cloud map / poll.
+       onChange(cb) fires on the same quantised bucket NRGrade used.
+     - Stops NRGrade's tick via its own __NRGrade.off() (hides its 3 layers,
+       clears the canvas filter, stops its 250 ms interval), then routes
+       __NRGrade.setFilter/on/off through ATMOS arbitration: the perf
+       governor's setFilter(false/true) shed/restore (L47185-47189) and any
+       QA on/off keep their intent, but the canvas CSS filter NEVER comes
+       back while ATMOS is on, and NR18 is never resurrected.
+     - Replaces NRGrade's 3 overlays + canvas filter with ONE non-blend
+       overlay (#nratmos-grade): the same three gradients stacked as
+       background layers (vignette > glow > grade, shipped DOM order),
+       each stop alpha = shipped layer opacity x shipped stop alpha,
+       computed by the pure core below from NRGrade's exact formulas.
+       No mix-blend-mode, no canvas filter: phone fullscreen grade cost
+       goes 4 compositor passes (filter + 3 overlays, 2 blend) -> 1.
+     - Keeps NR18's 3 layers display:none (checked on the ATMOS tick until
+       that later script creates them; it writes opacity/background but
+       never display, so none sticks). Its dead 200 ms rAF cannot be
+       stopped from here — flagged in NOTES for integrator deletion.
+     - Wraps nr85Grade outermost (desktop post only — nr85Render is its
+       only caller and already gates mobile/tier/cool): inputs are the
+       ATMOS snapshot's night/wet/fog, and half the removed canvas
+       filter's saturation/contrast lift is folded in (capped), so the
+       desktop look keeps most of what the filter was adding on top of
+       NR85. Mobile has no NR85, so mobile loses the filter lift — the
+       one flagged look shift (NOTES §4), owner phone verdict gates it.
+     - Weather transitions / wet roads / fog are P5's and are NOT touched:
+       same WXS targets, same easing, wet persists after rain, grip dry
+       is exactly 1.0. ATMOS only reports the eased values.
+
+   SPLICE ANCHOR (exact; integrator): inside the main IIFE, immediately
+   BEFORE the unique whole line at L50615 of the Wave 1 file:
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   That is after P5, sky, NRGrade, perf governor and Wave 0 honest clock,
+   so every seam above exists; NR18 (later script) is handled by the tick.
+   Must NOT be a separate <script>: P5 / renderer / nr85Grade / S are
+   main-IIFE closure bindings. Order vs other Wave 2 lanes: ATMOS wraps
+   nr85Grade outermost and __NRGrade methods — splice it AFTER any lane
+   that wraps those, or re-check wrap order in CONTRACTS §8.
+
+   KILL SWITCH: localStorage 'dale.wave2AtmosEnabled.v1' === '0' before
+   boot = total no-op (Wave 1 exactly; only an inert __NRAtmos.state()
+   reporting the kill). Runtime __NRAtmos.off() restores in-session:
+   overlay removed, nr85Grade + __NRGrade methods restored, NRGrade
+   tick restarted via its own on(), last routed filter request replayed.
+   HQ: register the key in CONTRACTS §2.1 + golden allowlist.
+
+   IDENTIFIER CENSUS: host bindings read — P5 (var L13584), S, renderer,
+   nr85Grade (fn L3169, wrapped/restored), window.__daleP5.info (L13895),
+   window.__NRGrade (L41252, methods routed), window.__DALE_RACE.lighting,
+   window.__NRHonestClock (Wave 0, read-only), document.body class
+   nr98-inside, DOM ids game/root + nrgrade/nr18 layers (hidden only).
+   New identifiers all nrAt-prefixed (baseline grep: 0 hits nrAt/__NRAtmos/
+   wave2Atmos); one name per concept: inputs object is `inp`, snapshot is
+   `snap` everywhere. No figure variable in this file.
+   ============================================================================ */
+(function () {
+  'use strict';
+
+  var nrAtKillKey = 'dale.wave2AtmosEnabled.v1';
+
+  /* ---------- pure core (node self-tests exercise this + fake host) ---------- */
+
+  /* WXS copied verbatim from P5 L13630 — the single weather-target table.
+     Sky COVMAP (L22531) equals WXS cloud for every state; self-test pins it. */
+  var nrAtWxs = {
+    clear:    { rain: 0,   fog: 0,   cloud: .12, label: 'Clear spells' },
+    overcast: { rain: 0,   fog: .05, cloud: .8,  label: 'Overcast' },
+    drizzle:  { rain: .35, fog: .12, cloud: .85, label: 'Drizzle' },
+    rain:     { rain: .72, fog: .18, cloud: .95, label: 'Rain' },
+    downpour: { rain: 1,   fog: .3,  cloud: 1,   label: 'Downpour' },
+    fog:      { rain: 0,   fog: 1,   cloud: .6,  label: 'Fog' }
+  };
+
+  function nrAtClamp(v, a, b) {
+    v = Number(v);
+    return isFinite(v) ? Math.max(a, Math.min(b, v)) : a;
+  }
+
+  /* Clock: identical mapping + floor-minutes to Wave 0 honest clock
+     (S.clock 300 -> 07:00, 0 -> 24:00). ATMOS reports it; Wave 0 owns
+     every display surface. */
+  function nrAtHour(clock) {
+    var nrAtC = (typeof clock === 'number' && isFinite(clock)) ? clock : 300;
+    nrAtC = Math.max(0, Math.min(300, nrAtC));
+    return 7 + (300 - nrAtC) / 300 * 17;
+  }
+  function nrAtFmt(clock) {
+    var nrAtMins = Math.floor(nrAtHour(clock) * 60);
+    var nrAtH = Math.floor(nrAtMins / 60), nrAtM = nrAtMins % 60;
+    return (nrAtH < 10 ? '0' : '') + nrAtH + ':' + (nrAtM < 10 ? '0' : '') + nrAtM;
+  }
+
+  /* Dusk/dawn: NRGrade tick formulas verbatim (L41202-41203). */
+  function nrAtDusk(hour) {
+    return nrAtClamp(1 - Math.min(Math.abs(hour - 7.0), Math.abs(hour - 18.8)) / 2.8, 0, 1);
+  }
+  function nrAtDawn(hour) {
+    return nrAtClamp(1 - Math.abs(hour - 7.0) / 2.6, 0, 1);
+  }
+
+  /* Grip contract (P5 L13804): dry exactly 1.0, rain ~0.82, downpour 0.75. */
+  function nrAtGrip(wet) {
+    var nrAtW = nrAtClamp(wet, 0, 1);
+    return nrAtW <= 0 ? 1 : 1 - .25 * nrAtW;
+  }
+
+  /* Derived visibility 0..1 for future lanes (06/09/10): NO consumer and
+     NO gameplay effect in Wave 2 — a published number only, so the first
+     consumer does not invent its own. Fog dominates, then night, then rain. */
+  function nrAtVisibility(inp) {
+    return nrAtClamp(1 - (nrAtClamp(inp.fog, 0, 1) * .55 +
+      nrAtClamp(inp.night, 0, 1) * .30 + nrAtClamp(inp.rain, 0, 1) * .20), 0, 1);
+  }
+
+  function nrAtCloudTarget(state) {
+    var nrAtRow = nrAtWxs[state];
+    return nrAtRow ? nrAtRow.cloud : .4; /* sky dome's shipped default */
+  }
+  function nrAtLabel(state) {
+    var nrAtRow = nrAtWxs[state];
+    return nrAtRow ? nrAtRow.label : (state ? String(state) : 'Overcast');
+  }
+
+  /* NRGrade layer maths verbatim (L41211-41240): opacities, gradient stops
+     and the canvas-filter values it would have applied. ATMOS folds the
+     opacities into one overlay and retires the filter; keeping the filter
+     numbers here is what lets the NR85 fold + NOTES quantify the shift. */
+  function nrAtLayers(inp) {
+    var nrAtNight = nrAtClamp(inp.night, 0, 1), nrAtWet = nrAtClamp(inp.wet, 0, 1);
+    var nrAtFog = nrAtClamp(inp.fog, 0, 1), nrAtRain = nrAtClamp(inp.rain, 0, 1);
+    var nrAtDuskV = nrAtDusk(inp.hour), nrAtDawnV = nrAtDawn(inp.hour);
+    var nrAtTop = nrAtNight > 0.55 ? '26,40,62' : (nrAtDuskV > 0.2 ? '124,92,66' : '78,92,108');
+    var nrAtLow = nrAtNight > 0.55 ? '8,12,18' : '20,26,32';
+    return {
+      dusk: nrAtDuskV, dawn: nrAtDawnV,
+      grade: {
+        opacity: 0.12 + 0.10 * nrAtNight + 0.05 * nrAtWet,
+        stops: [
+          { at: '0%',   rgb: nrAtTop,     alpha: 0.20 + 0.16 * nrAtDuskV },
+          { at: '43%',  rgb: '38,48,60', alpha: 0.04 + 0.07 * nrAtNight },
+          { at: '100%', rgb: nrAtLow,     alpha: 0.14 + 0.10 * nrAtNight + 0.08 * nrAtWet }
+        ]
+      },
+      glowTop: {
+        opacity: 0.15 + 0.20 * nrAtDuskV + 0.09 * nrAtWet + 0.06 * nrAtFog,
+        stops: [
+          { at: '0%',  rgb: '255,166,96',  alpha: 0.16 + 0.24 * nrAtDuskV + 0.08 * nrAtDawnV },
+          { at: '30%', rgb: '255,197,130', alpha: 0.04 + 0.05 * nrAtDuskV },
+          { at: '72%', rgb: '0,0,0',       alpha: 0 }
+        ]
+      },
+      glowBottom: {
+        opacity: 0.15 + 0.20 * nrAtDuskV + 0.09 * nrAtWet + 0.06 * nrAtFog,
+        stops: [
+          { at: '0%',  rgb: '110,155,215', alpha: 0.07 + 0.16 * Math.max(nrAtNight, nrAtFog * 0.8) + 0.05 * nrAtRain },
+          { at: '74%', rgb: '0,0,0',       alpha: 0 }
+        ]
+      },
+      vignette: {
+        opacity: nrAtClamp(0.24 + 0.18 * nrAtNight + 0.06 * nrAtWet + 0.04 * nrAtRain - 0.10 * nrAtFog, 0.10, 0.55),
+        stops: [
+          { at: '40%',  rgb: '0,0,0', alpha: 0 },
+          { at: '68%',  rgb: '0,0,0', alpha: 0.07 },
+          { at: '100%', rgb: '0,0,0', alpha: 0.44 }
+        ]
+      },
+      /* The retired canvas filter, for the NR85 fold + look-shift accounting. */
+      filter: {
+        sat: 1.13 - 0.07 * nrAtNight - 0.04 * nrAtFog + 0.03 * nrAtDuskV,
+        con: 1.05 + 0.02 * nrAtNight - 0.02 * nrAtFog,
+        bri: 1.01 - 0.015 * nrAtNight,
+        sep: nrAtClamp(0.05 + 0.07 * nrAtDuskV - 0.03 * nrAtNight, 0, 0.2)
+      }
+    };
+  }
+
+  function nrAtStop(layer, stop) {
+    var nrAtA = nrAtClamp(layer.opacity * stop.alpha, 0, 1);
+    return 'rgba(' + stop.rgb + ',' + nrAtA.toFixed(3) + ') ' + stop.at;
+  }
+
+  /* One overlay background = shipped stack, top first: vignette (multiply
+     -> normal alpha black; close, flagged), glow screen -> normal alpha
+     warm/cool wash (flagged), grade gradient unchanged in shape. */
+  function nrAtBackground(inp) {
+    var nrAtL = nrAtLayers(inp);
+    function nrAtJoin(layer) {
+      return layer.stops.map(function (nrAtS) { return nrAtStop(layer, nrAtS); }).join(',');
+    }
+    return 'radial-gradient(circle at 50% 46%,' + nrAtJoin(nrAtL.vignette) + '),' +
+      'radial-gradient(120% 74% at 50% 0%,' + nrAtJoin(nrAtL.glowTop) + '),' +
+      'radial-gradient(95% 80% at 50% 100%,' + nrAtJoin(nrAtL.glowBottom) + '),' +
+      'linear-gradient(180deg,' + nrAtJoin(nrAtL.grade) + ')';
+  }
+
+  /* NR85 fold: grade object from the wrapped chain (base + NRGrade lift),
+     plus half the retired filter's sat/contrast lift, inside NRGrade's
+     own clamps. Sepia/brightness have no NR85 equivalent — dropped, flagged. */
+  function nrAtFoldNr85(grade, inp) {
+    var nrAtF = nrAtLayers(inp).filter;
+    var nrAtG = {};
+    for (var nrAtK in grade) nrAtG[nrAtK] = grade[nrAtK];
+    nrAtG.sat = nrAtClamp(grade.sat + nrAtClamp((nrAtF.sat - 1) * 0.5, 0, 0.06), 0.8, 1.25);
+    nrAtG.contrast = nrAtClamp(grade.contrast + nrAtClamp((nrAtF.con - 1) * 0.5, 0, 0.03), 0.9, 1.2);
+    return nrAtG;
+  }
+
+  /* Quantised bucket: NRGrade's exact key (L41207-41208) minus its filter
+     flag, plus inside — style writes + onChange only when this moves. */
+  function nrAtBucket(inp) {
+    return [Math.round(nrAtClamp(inp.night, 0, 1) * 20),
+      Math.round(nrAtDusk(inp.hour) * 20),
+      Math.round(nrAtClamp(inp.wet, 0, 1) * 10),
+      Math.round(nrAtClamp(inp.fog, 0, 1) * 10),
+      Math.round(nrAtClamp(inp.rain, 0, 1) * 10),
+      inp.weather || '', inp.inside ? 1 : 0].join('|');
+  }
+
+  /* Arbitration table (pure): every legacy grade request, decided here.
+     The canvas filter and NR18 never come back while ATMOS is on. */
+  function nrAtArbitrate(request) {
+    switch (request) {
+      case 'filter-on':  return { canvasFilter: false, overlay: null,  nr18: 'hidden', note: 'routed: filter retired by ATMOS consolidation' };
+      case 'filter-off': return { canvasFilter: false, overlay: null,  nr18: 'hidden', note: 'routed: filter already retired' };
+      case 'grade-on':   return { canvasFilter: false, overlay: true,  nr18: 'hidden', note: 'routed: ATMOS overlay on' };
+      case 'grade-off':  return { canvasFilter: false, overlay: false, nr18: 'hidden', note: 'routed: ATMOS overlay off (P5+sky+NR85 remain)' };
+      default:           return { canvasFilter: false, overlay: null,  nr18: 'hidden', note: 'unknown request ignored' };
+    }
+  }
+
+  function nrAtSnapshot(inp) {
+    return {
+      hour: inp.hour,
+      clockText: (typeof inp.clock === 'number') ? nrAtFmt(inp.clock) : null,
+      night: nrAtClamp(inp.night, 0, 1),
+      dusk: nrAtDusk(inp.hour), dawn: nrAtDawn(inp.hour),
+      weather: inp.weather || 'overcast',
+      label: nrAtLabel(inp.weather),
+      rain: nrAtClamp(inp.rain, 0, 1), fog: nrAtClamp(inp.fog, 0, 1),
+      cloud: nrAtCloudTarget(inp.weather),
+      wet: nrAtClamp(inp.wet, 0, 1),
+      grip: nrAtGrip(inp.wet),
+      visibility: nrAtVisibility(inp),
+      inside: !!inp.inside, playing: !!inp.playing,
+      raceHour: (typeof inp.raceHour === 'number') ? inp.raceHour : null
+    };
+  }
+
+  var nrAtCore = {
+    KILL_KEY: nrAtKillKey, WXS: nrAtWxs,
+    clamp: nrAtClamp, hour: nrAtHour, fmt: nrAtFmt,
+    dusk: nrAtDusk, dawn: nrAtDawn, grip: nrAtGrip,
+    visibility: nrAtVisibility, cloudTarget: nrAtCloudTarget, label: nrAtLabel,
+    layers: nrAtLayers, background: nrAtBackground, foldNr85: nrAtFoldNr85,
+    bucket: nrAtBucket, arbitrate: nrAtArbitrate, snapshot: nrAtSnapshot
+  };
+
+  /* ---------- factory (host injected; node tests stub it) ---------- */
+  function nrAtCreate(env) {
+    var nrAtSt = {
+      enabled: false, killed: false, installed: false, overlayOn: true,
+      overlayPresent: false, gradeLayerPresent: false, nr85Wrapped: false,
+      bucket: '', snap: null, errors: 0, lastError: null,
+      routed: { filterOn: 0, filterOff: 0, gradeOn: 0, gradeOff: 0 },
+      lastFilterRequest: true, filterClears: 0, nr18Hidden: 0,
+      ticks: 0, writes: 0
+    };
+    var nrAtTimer = null, nrAtOverlay = null, nrAtStyle = null;
+    var nrAtOrigGrade = null, nrAtOrigNr85 = null, nrAtSubs = [];
+
+    function nrAtErr(e) { nrAtSt.errors++; nrAtSt.lastError = String(e && e.message || e); }
+    function nrAtKilled() {
+      try { return !!(env.localStorage && env.localStorage.getItem(nrAtKillKey) === '0'); }
+      catch (e) { return false; }
+    }
+    function nrAtInputs() {
+      var inp = env.getInputs() || {};
+      if (typeof inp.hour !== 'number' || !isFinite(inp.hour)) inp.hour = 13;
+      return inp;
+    }
+    function nrAtHide(id) {
+      var nrAtEl = env.document && env.document.getElementById(id);
+      if (nrAtEl && nrAtEl.style.display !== 'none') {
+        nrAtEl.style.display = 'none';
+        if (id.indexOf('nr18-') === 0) nrAtSt.nr18Hidden++;
+      }
+      return !!nrAtEl;
+    }
+    function nrAtTick() {
+      try {
+        nrAtSt.ticks++;
+        var inp = nrAtInputs();
+        nrAtSt.snap = nrAtSnapshot(inp);
+        /* NR18 arrives in a later script; NRGrade's own layers stay hidden. */
+        ['nr18-grade', 'nr18-glow', 'nr18-vignette',
+         'nrgrade-grade', 'nrgrade-glow', 'nrgrade-vignette'].forEach(nrAtHide);
+        /* Canvas filter retired: clear if anything re-applied it. */
+        var nrAtCanvas = env.getCanvas ? env.getCanvas() : null;
+        if (nrAtCanvas && nrAtCanvas.style && nrAtCanvas.style.filter) {
+          nrAtCanvas.style.filter = ''; nrAtSt.filterClears++;
+        }
+        var nrAtB = nrAtBucket(inp);
+        if (nrAtB !== nrAtSt.bucket) {
+          nrAtSt.bucket = nrAtB;
+          if (nrAtOverlay && nrAtSt.overlayOn) {
+            nrAtOverlay.style.background = nrAtBackground(inp);
+            nrAtSt.writes++;
+          }
+          var nrAtSnapCopy = nrAtSt.snap;
+          nrAtSubs.slice().forEach(function (nrAtCb) {
+            try { nrAtCb(nrAtSnapCopy); } catch (e) { nrAtErr(e); }
+          });
+        }
+        if (nrAtOverlay) {
+          var nrAtWant = nrAtSt.overlayOn ? '' : 'none';
+          if (nrAtOverlay.style.display !== nrAtWant) nrAtOverlay.style.display = nrAtWant;
+        }
+      } catch (e) { nrAtErr(e); }
+    }
+
+    function nrAtInstall() {
+      if (nrAtSt.installed) return nrAtState();
+      if (nrAtKilled()) { nrAtSt.killed = true; nrAtSt.enabled = false; return nrAtState(); }
+      nrAtSt.killed = false;
+      try {
+        var nrAtGrade = env.window && env.window.__NRGrade;
+        nrAtSt.gradeLayerPresent = !!nrAtGrade;
+        if (nrAtGrade) {
+          nrAtOrigGrade = {
+            setFilter: nrAtGrade.setFilter, on: nrAtGrade.on, off: nrAtGrade.off
+          };
+          /* Stop NRGrade's tick + hide its layers + clear filter, its way. */
+          try { nrAtOrigGrade.off.call(nrAtGrade); } catch (e) { nrAtErr(e); }
+          nrAtGrade.setFilter = function (on) {
+            nrAtSt.lastFilterRequest = !!on;
+            if (on) nrAtSt.routed.filterOn++; else nrAtSt.routed.filterOff++;
+            return false; /* filter retired; governor ignores the return */
+          };
+          nrAtGrade.on = function () {
+            nrAtSt.routed.gradeOn++; nrAtSt.overlayOn = true; nrAtSt.bucket = '';
+            nrAtTick();
+            return nrAtArbitrate('grade-on').note;
+          };
+          nrAtGrade.off = function () {
+            nrAtSt.routed.gradeOff++; nrAtSt.overlayOn = false;
+            nrAtTick();
+            return nrAtArbitrate('grade-off').note;
+          };
+        }
+        /* NR85 outermost wrap: ATMOS snapshot inputs + filter fold. */
+        if (env.getNr85Grade && env.setNr85Grade &&
+            typeof env.getNr85Grade() === 'function') {
+          nrAtOrigNr85 = env.getNr85Grade();
+          env.setNr85Grade(function (n, wet, fog) {
+            var inp = nrAtInputs();
+            var nrAtG = nrAtOrigNr85(nrAtClamp(inp.night, 0, 1),
+              nrAtClamp(inp.wet, 0, 1), nrAtClamp(inp.fog, 0, 1));
+            return nrAtFoldNr85(nrAtG, inp);
+          });
+          nrAtSt.nr85Wrapped = true;
+        }
+        /* One overlay — only if the grade layer it replaces existed, so a
+           failed NRGrade boot does not gain a grade it never had. */
+        if (nrAtSt.gradeLayerPresent && env.document) {
+          var nrAtHost = env.document.getElementById('game') ||
+            env.document.getElementById('root') || env.document.body;
+          nrAtStyle = env.document.createElement('style');
+          nrAtStyle.id = 'nratmos-css';
+          nrAtStyle.textContent =
+            '#nratmos-grade{position:absolute;inset:0;pointer-events:none;z-index:2;' +
+            'transition:opacity .3s linear,background .3s linear;}' +
+            'body.nr98-inside #nratmos-grade{display:none!important}';
+          env.document.head.appendChild(nrAtStyle);
+          nrAtOverlay = env.document.createElement('div');
+          nrAtOverlay.id = 'nratmos-grade';
+          nrAtHost.appendChild(nrAtOverlay);
+          nrAtSt.overlayPresent = true;
+        }
+        nrAtSt.enabled = true; nrAtSt.installed = true; nrAtSt.bucket = '';
+        nrAtTick();
+        nrAtTimer = env.setInterval(nrAtTick, 250);
+      } catch (e) { nrAtErr(e); }
+      return nrAtState();
+    }
+
+    function nrAtOff() {
+      if (!nrAtSt.installed) return 'atmos already off';
+      try {
+        if (nrAtTimer !== null) { env.clearInterval(nrAtTimer); nrAtTimer = null; }
+        if (nrAtOverlay && nrAtOverlay.parentNode) nrAtOverlay.parentNode.removeChild(nrAtOverlay);
+        if (nrAtStyle && nrAtStyle.parentNode) nrAtStyle.parentNode.removeChild(nrAtStyle);
+        nrAtOverlay = null; nrAtStyle = null; nrAtSt.overlayPresent = false;
+        if (nrAtOrigNr85 && env.setNr85Grade) env.setNr85Grade(nrAtOrigNr85);
+        nrAtOrigNr85 = null; nrAtSt.nr85Wrapped = false;
+        var nrAtGrade = env.window && env.window.__NRGrade;
+        if (nrAtGrade && nrAtOrigGrade) {
+          nrAtGrade.setFilter = nrAtOrigGrade.setFilter;
+          nrAtGrade.on = nrAtOrigGrade.on;
+          nrAtGrade.off = nrAtOrigGrade.off;
+          /* Restart NRGrade exactly as shipped (its tick re-hides NR18 and
+             re-applies the filter), then replay the last routed filter
+             request so a governor shed is not silently undone. */
+          try { nrAtOrigGrade.on.call(nrAtGrade); } catch (e) { nrAtErr(e); }
+          try { nrAtOrigGrade.setFilter.call(nrAtGrade, nrAtSt.lastFilterRequest); }
+          catch (e) { nrAtErr(e); }
+          nrAtOrigGrade = null;
+        }
+        nrAtSt.enabled = false; nrAtSt.installed = false; nrAtSt.bucket = '';
+      } catch (e) { nrAtErr(e); }
+      return 'atmos off: Wave 1 grade stack restored (NRGrade tick + filter back)';
+    }
+
+    function nrAtState() {
+      return {
+        version: 'wave2-atmos-1', enabled: nrAtSt.enabled, killed: nrAtSt.killed,
+        killKey: nrAtKillKey, overlayOn: nrAtSt.overlayOn,
+        overlayPresent: nrAtSt.overlayPresent,
+        gradeLayerPresent: nrAtSt.gradeLayerPresent,
+        nr85Wrapped: nrAtSt.nr85Wrapped,
+        snap: nrAtSt.snap, bucket: nrAtSt.bucket,
+        routed: nrAtSt.routed, lastFilterRequest: nrAtSt.lastFilterRequest,
+        filterClears: nrAtSt.filterClears, nr18Hidden: nrAtSt.nr18Hidden,
+        ticks: nrAtSt.ticks, writes: nrAtSt.writes,
+        errors: nrAtSt.errors, lastError: nrAtSt.lastError,
+        layers: {
+          before: 'P5 + sky dome + NRGrade(3 overlays,2 blend + canvas filter) + NR18(hidden, ticking) + NR85(desktop)',
+          after: 'P5 + sky dome + ATMOS(1 non-blend overlay, no filter) + NR18(hidden) + NR85(desktop, ATMOS inputs)',
+          phoneFullscreenGradePasses: { before: 4, after: 1 },
+          desktopFullscreenGradePasses: { before: 5, after: 2 }
+        }
+      };
+    }
+
+    return {
+      version: 'wave2-atmos-1',
+      install: nrAtInstall, off: nrAtOff, state: nrAtState,
+      snapshot: function () { return nrAtSt.snap || nrAtSnapshot(nrAtInputs()); },
+      tick: nrAtTick,
+      onChange: function (cb) {
+        if (typeof cb === 'function') nrAtSubs.push(cb);
+        return function () {
+          var nrAtI = nrAtSubs.indexOf(cb);
+          if (nrAtI >= 0) nrAtSubs.splice(nrAtI, 1);
+        };
+      }
+    };
+  }
+
+  var nrAtApi = { version: 'wave2-atmos-1', core: nrAtCore, createAtmos: nrAtCreate };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = nrAtApi;
+    return;
+  }
+
+  /* ---------- game wiring (browser, spliced inside main IIFE) ---------- */
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+  var nrAtAtmos = nrAtCreate({
+    window: window, document: document,
+    localStorage: (typeof localStorage !== 'undefined') ? localStorage : null,
+    setInterval: function (fn, ms) { return setInterval(fn, ms); },
+    clearInterval: function (id) { clearInterval(id); },
+    /* Inputs replicate NRGrade's tick exactly (L41189-41201): closure P5
+       hour/night/wet, info() weather/fog/rain, race hour wins. Clock +
+       playing + inside added read-only for the snapshot. */
+    getInputs: function () {
+      var inp = { hour: 13, night: 0, wet: 0, weather: '', fog: 0, rain: 0,
+                  clock: null, playing: false, inside: false, raceHour: null };
+      try {
+        if (typeof P5 !== 'undefined' && P5) {
+          if (isFinite(P5.hour)) inp.hour = P5.hour;
+          if (isFinite(P5.night)) inp.night = nrAtClamp(P5.night, 0, 1);
+          if (isFinite(P5.wet)) inp.wet = nrAtClamp(P5.wet, 0, 1);
+        }
+        var nrAtInfo = (window.__daleP5 && window.__daleP5.info)
+          ? window.__daleP5.info() : null;
+        if (nrAtInfo) {
+          inp.weather = nrAtInfo.weather || '';
+          inp.fog = nrAtClamp(nrAtInfo.fog, 0, 1);
+          inp.rain = nrAtClamp(nrAtInfo.rain, 0, 1);
+          var nrAtRace = (window.__DALE_RACE && window.__DALE_RACE.lighting)
+            ? window.__DALE_RACE.lighting() : null;
+          if (nrAtRace !== null && isFinite(nrAtInfo.hour)) {
+            inp.hour = nrAtInfo.hour; inp.raceHour = nrAtRace;
+          }
+        }
+        if (typeof S !== 'undefined' && S) {
+          inp.playing = !!S.playing;
+          if (typeof S.clock === 'number') inp.clock = S.clock;
+        }
+        inp.inside = !!(document.body && document.body.classList &&
+          document.body.classList.contains('nr98-inside'));
+      } catch (e) { /* snapshot must never break the game loop */ }
+      return inp;
+    },
+    getCanvas: function () {
+      return (typeof renderer !== 'undefined' && renderer) ? renderer.domElement : null;
+    },
+    getNr85Grade: function () {
+      return (typeof nr85Grade === 'function') ? nr85Grade : null;
+    },
+    setNr85Grade: function (fn) {
+      if (typeof nr85Grade === 'function') nr85Grade = fn;
+    }
+  });
+
+  window.__NRAtmos = nrAtAtmos;
+  try { nrAtAtmos.install(); } catch (e) { /* fail-safe: Wave 1 stack stays */ }
+})();
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
