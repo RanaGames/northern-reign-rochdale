@@ -93390,6 +93390,3588 @@ try { install(); } catch (e) { err(e); }
   };
 })();
 
+/* Northern Reign TEST-BUILD Wave 14 Lane WEATHER — weather /
+   time depth (__NRWave14Weather 'wave14-weather-1'). Spec 16,
+   audit/16-weather.md, Wave 0 honest clock, Wave 2 ATMOS.
+   Splice raw inside the main closure immediately before the
+   last gameReady line, AFTER Wave 13 business, so the three
+   wraps here are outermost: __daleP5.info, __daleP5.forceWeather
+   and toast. No other seam is touched.
+   Honest forecast: P5 exposes NO schedule seam (rollWeather /
+   shiftWeather / WX are private to the P5 IIFE; only info() /
+   forceWeather() / setClock() / gradeAt() are exported), so
+   this lane derives the day deterministically from S.day and
+   DRIVES it through the shipped forceWeather seam. The
+   derivation replicates the shipped state machine exactly:
+   day-roll odds clear .28 / overcast .24 / drizzle .15 / rain
+   .16 / downpour .07 / fog .10, shift every 25-55 s, fog exit
+   70% to overcast, fog entry 14%, otherwise 60% step one rung
+   along clear>overcast>drizzle>rain>downpour. No owner number
+   changes: same odds, same interval, same WXS targets, same
+   easing rates, same WET_GRIP formula (read-only here; this
+   file never assigns WET_GRIP). What changes is only that the
+   random stream is seeded by day count, so the forecast is
+   the actual scheduled state machine and cannot lie, and a
+   mid-day reload re-derives the same day instead of re-rolling.
+   External forceWeather (debug) and the #p5wx preview suspend
+   driving for that day and the forecast says so; it never
+   claims a schedule it is not driving.
+   Season is derived from S.day (28-day year, 7 days a season,
+   day 1 = spring) with NO save change and NO odds/grade/grip
+   effect: seasonal weighting, snow/frost and temperature are
+   owner decisions flagged in OWNER_DECISIONS, shipped default
+   kept. Time-of-day character is likewise descriptive truth
+   about the actual state + period, not a hidden weighting.
+   Kill switch: localStorage 'dale.wave14WeatherEnabled.v1'
+   === '0' (default ON) = exact-off inert stub: no wraps, no
+   driving, no text writes, no storage writes; state() /
+   snapshot() / forecast() / selfTest() read-only only, and
+   forecast() then reports the schedule as NOT driven. That
+   kill key is the only dale.* literal in this file. No new
+   save keys/sections/ui fields, no timers, no geometry /
+   textures / DOM nodes, no per-frame work: driving rides the
+   existing __daleP5.info() callers (ATMOS 250 ms tick, honest
+   clock 500 ms poll, NR13 400 ms poll). Bounded caps below. */
+(function () {
+  'use strict';
+  var VERSION = 'wave14-weather-1';
+  var KILL_KEY = 'dale.wave14WeatherEnabled.v1';
+  var CAPS = { segments: 16, merged: 16, transitions: 24,
+    text: 160, checks: 64 };
+  var DAY_SECONDS = 300;
+  /* Shipped WXS targets, verbatim (index L14396). */
+  var WXS = {
+    clear:    { rain: 0,   fog: 0,   cloud: .12, label: 'Clear spells' },
+    overcast: { rain: 0,   fog: .05, cloud: .8,  label: 'Overcast' },
+    drizzle:  { rain: .35, fog: .12, cloud: .85, label: 'Drizzle' },
+    rain:     { rain: .72, fog: .18, cloud: .95, label: 'Rain' },
+    downpour: { rain: 1,   fog: .3,  cloud: 1,   label: 'Downpour' },
+    fog:      { rain: 0,   fog: 1,   cloud: .6,  label: 'Fog' }
+  };
+  var ORDER = ['clear', 'overcast', 'drizzle', 'rain', 'downpour'];
+  /* Shipped easing rates (index L14564-L14569): exponential
+     approach per second; cloud is linear per second. */
+  var EASE = { rain: .11, fog: .075, cloudLinear: .06,
+    wetRise: .07, wetDry: .035 };
+  var SEASONS = [
+    { id: 'spring', label: 'Spring',
+      character: 'changeable spring character' },
+    { id: 'summer', label: 'Summer',
+      character: 'long-light summer character' },
+    { id: 'autumn', label: 'Autumn',
+      character: 'damp autumn character' },
+    { id: 'winter', label: 'Winter',
+      character: 'cold winter character' }
+  ];
+  /* Owner decisions: shipped default kept in every row. */
+  var OWNER_DECISIONS = [
+    { id: 'season-length', shipped: '28-day year, 7 days per ' +
+      'season, day 1 = spring, derived from S.day only',
+      question: 'season length / starting season?' },
+    { id: 'season-weighting', shipped: 'season changes no ' +
+      'odds, grade, fog or grip; character label only',
+      question: 'seasonal day-roll / dawn-fog weighting?' },
+    { id: 'snow-frost', shipped: 'no snow or frost state; ' +
+      'six shipped states only',
+      question: 'rare winter snow / frost mornings + look?' },
+    { id: 'time-weighting', shipped: 'time of day changes no ' +
+      'odds; character phrase only (fog is as likely at noon ' +
+      'as at dawn, as shipped)',
+      question: 'dawn-fog / evening-rain weighting?' },
+    { id: 'drift-persistence', shipped: 'shift every 25-55 s ' +
+      'with shipped transition odds, seeded by day',
+      question: 'longer persistence (audit Stage 1: 45-90 s, ' +
+      'British re-weighting)?' },
+    { id: 'wet-grip', shipped: 'WET_GRIP formula 1 - 0.25*wet, dry ' +
+      'exactly 1.0, read-only in this lane',
+      question: 'any grip / snow-grip value change?' },
+    { id: 'same-day-same-weather', shipped: 'every save on ' +
+      'the same day count gets the same scheduled weather ' +
+      '(the price of a forecast that cannot lie with no ' +
+      'save change)',
+      question: 'per-save seed via a new save field instead?' },
+    { id: 'day-length', shipped: '300 s day, 07:00-24:00',
+      question: 'day-length option (progression-adjacent)?' }
+  ];
+  var RESIDUAL = [
+    'runtime off() cannot un-pin P5 shiftT (forceWeather pins ' +
+      'it at 99999 and no seam sets it back); the current state ' +
+      'then holds until the next day-roll/clock-jump re-roll. ' +
+      'Kill-switch reload is exact-off.',
+    'eased cloud value is private to P5; only the shipped ' +
+      'cloud TARGET for the state is exposed, labelled as such',
+    'fog density depends on eased cloud, so it is not derived ' +
+      'here; far plane (6500 - 3200*fog) is exact from fog',
+    'phone miniText stays Wave 0 honest-now text; the full ' +
+      'forecast rides the day-roll toast, lastText when it is ' +
+      'weather-owned, and forecast() for the UI lane',
+    'race lighting hour still wins for grade; weather driving ' +
+      'is by S.clock and forecast() reports actual vs scheduled'
+  ];
+
+  function clamp(v, a, b) {
+    v = Number(v);
+    return isFinite(v) ? Math.max(a, Math.min(b, v)) : a;
+  }
+  function str(v, n) {
+    return (typeof v === 'string' ? v : '').slice(0, n || 80);
+  }
+  function round3(v) { return Math.round(v * 1000) / 1000; }
+
+  /* ---- time of day: the single S.clock formula ----
+     S.clock counts 300 -> 0 across the day, mapped linearly
+     07:00 -> 24:00 (P5 L14560; Wave 0 / ATMOS identical). */
+  function hourOf(clock) {
+    var c = (typeof clock === 'number' && isFinite(clock))
+      ? clock : DAY_SECONDS;
+    c = Math.max(0, Math.min(DAY_SECONDS, c));
+    return 7 + (DAY_SECONDS - c) / DAY_SECONDS * 17;
+  }
+  function fmtHour(hour) {
+    var mins = Math.floor(clamp(hour, 0, 24) * 60);
+    if (mins >= 1440) return '24:00';
+    var h = Math.floor(mins / 60), m = mins % 60;
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+  function fmtClock(clock) { return fmtHour(hourOf(clock)); }
+  function elapsedOf(clock) {
+    var c = (typeof clock === 'number' && isFinite(clock))
+      ? clock : DAY_SECONDS;
+    return DAY_SECONDS - Math.max(0, Math.min(DAY_SECONDS, c));
+  }
+  function clockAtElapsed(elapsed) {
+    return DAY_SECONDS - clamp(elapsed, 0, DAY_SECONDS);
+  }
+  function periodOf(hour) {
+    var h = clamp(hour, 0, 24);
+    if (h < 10) return { id: 'early', label: 'early morning' };
+    if (h < 12) return { id: 'late-morning', label: 'late morning' };
+    if (h < 17) return { id: 'afternoon', label: 'afternoon' };
+    if (h < 20.5) return { id: 'evening', label: 'evening' };
+    return { id: 'night', label: 'night' };
+  }
+
+  /* ---- season from day count; no save change ---- */
+  function seasonOf(day) {
+    var d = Math.max(1, Math.floor(Number(day) || 1));
+    var idx = Math.floor((d - 1) / 7) % 4;
+    var s = SEASONS[idx];
+    return { id: s.id, label: s.label, character: s.character,
+      dayOfSeason: ((d - 1) % 7) + 1, seasonLengthDays: 7,
+      yearLengthDays: 28, year: Math.floor((d - 1) / 28) + 1,
+      affectsOdds: false, affectsGrade: false, affectsGrip: false };
+  }
+
+  function labelOf(state) {
+    return WXS[state] ? WXS[state].label
+      : (state ? String(state) : 'Overcast');
+  }
+  /* Descriptive truth: actual state + actual period. */
+  function characterOf(state, hour) {
+    var p = periodOf(hour);
+    var phrase;
+    if (state === 'fog' && p.id === 'early') phrase = 'dawn fog';
+    else if (state === 'fog' && p.id === 'night') phrase = 'night fog';
+    else if (state === 'fog') phrase = 'fog in the ' + p.label;
+    else if (state === 'downpour') phrase = 'downpour, ' + p.label;
+    else if (state === 'rain' && p.id === 'evening') phrase = 'wet evening';
+    else if (state === 'rain' && p.id === 'night') phrase = 'rain in the night';
+    else if (state === 'rain') phrase = 'steady rain, ' + p.label;
+    else if (state === 'drizzle') phrase = 'drizzle, ' + p.label;
+    else if (state === 'clear' && p.id === 'night') phrase = 'clear night';
+    else if (state === 'clear' && p.id === 'early') phrase = 'clear early morning';
+    else if (state === 'clear') phrase = 'clear spells, ' + p.label;
+    else phrase = 'overcast ' + p.label;
+    return { period: p.id, periodLabel: p.label, phrase: phrase };
+  }
+
+  /* ---- deterministic day schedule ----
+     mulberry32 seeded from the day count only. The draw order
+     mirrors rollWeather/shiftWeather so the shipped odds and
+     interval distribution are preserved exactly. */
+  function rngForDay(day) {
+    var seed = (Math.max(1, Math.floor(Number(day) || 1)) *
+      2654435761) >>> 0;
+    seed = (seed ^ 0x9e3779b9) >>> 0;
+    return function () {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      var t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function rollState(r) {
+    return r < .28 ? 'clear' : (r < .52 ? 'overcast' :
+      (r < .67 ? 'drizzle' : (r < .83 ? 'rain' :
+        (r < .9 ? 'downpour' : 'fog'))));
+  }
+  function shiftState(state, rnd) {
+    if (state === 'fog') return rnd() < .7 ? 'overcast' : 'fog';
+    if (rnd() < .14) return 'fog';
+    if (rnd() < .6) {
+      var i = ORDER.indexOf(state) + (rnd() < .5 ? -1 : 1);
+      return ORDER[Math.max(0, Math.min(ORDER.length - 1, i))];
+    }
+    return state;
+  }
+  function scheduleForDay(day) {
+    var d = Math.max(1, Math.floor(Number(day) || 1));
+    var rnd = rngForDay(d);
+    var state = rollState(rnd());
+    var from = 0;
+    var segments = [];
+    while (from < DAY_SECONDS && segments.length < CAPS.segments) {
+      var shiftT = 25 + rnd() * 30;
+      var to = Math.min(DAY_SECONDS, from + shiftT);
+      segments.push({ from: round3(from), to: round3(to),
+        state: state, label: labelOf(state),
+        fromTime: fmtClock(clockAtElapsed(from)),
+        toTime: fmtClock(clockAtElapsed(to)) });
+      if (to >= DAY_SECONDS) break;
+      state = shiftState(state, rnd);
+      from = to;
+    }
+    return { day: d, segments: segments, merged: mergeSegments(segments) };
+  }
+  function mergeSegments(segments) {
+    var out = [];
+    (segments || []).slice(0, CAPS.segments).forEach(function (s) {
+      var last = out[out.length - 1];
+      if (last && last.state === s.state) {
+        last.to = s.to; last.toTime = s.toTime;
+      } else {
+        out.push({ from: s.from, to: s.to, state: s.state,
+          label: s.label, fromTime: s.fromTime, toTime: s.toTime });
+      }
+    });
+    return out.slice(0, CAPS.merged);
+  }
+  function segmentAt(schedule, elapsed) {
+    var segs = schedule && schedule.segments || [];
+    var e = clamp(elapsed, 0, DAY_SECONDS);
+    for (var i = 0; i < segs.length; i++) {
+      if (e >= segs[i].from && e < segs[i].to) {
+        return { index: i, segment: segs[i] };
+      }
+    }
+    var last = segs[segs.length - 1] || null;
+    return { index: segs.length - 1, segment: last };
+  }
+  function nextChange(schedule, elapsed) {
+    var merged = schedule && schedule.merged || [];
+    var e = clamp(elapsed, 0, DAY_SECONDS);
+    for (var i = 0; i < merged.length; i++) {
+      if (merged[i].to > e && i + 1 < merged.length) {
+        return { at: merged[i].to, atTime: merged[i].toTime,
+          from: merged[i].state, to: merged[i + 1].state,
+          toLabel: merged[i + 1].label };
+      }
+    }
+    return null;
+  }
+
+  /* ---- transitions truth: shipped easing, no snap ---- */
+  function easeStep(cur, target, dt, rate) {
+    return cur + (target - cur) * (1 - Math.exp(-dt * rate));
+  }
+  function wetTarget(rain) {
+    return rain <= .05 ? 0 : clamp(rain * 1.05, 0, 1);
+  }
+  function gripForWet(wet) {
+    var w = clamp(wet, 0, 1);
+    return w <= 0 ? 1 : 1 - .25 * w;
+  }
+  /* Simulate the shipped per-frame easing from one state's
+     steady values toward another's. Pure; used by selfTest
+     and exposed so QA can assert no-snap bounds. */
+  function simulateTransition(fromState, toState, seconds, dt) {
+    var a = WXS[fromState] || WXS.overcast;
+    var b = WXS[toState] || WXS.overcast;
+    var step = (typeof dt === 'number' && dt > 0) ? dt : 1 / 60;
+    var total = clamp(seconds, 0, 600);
+    var cur = { rain: a.rain, fog: a.fog, cloud: a.cloud,
+      wet: wetTarget(a.rain) };
+    var maxDelta = { rain: 0, fog: 0, cloud: 0, wet: 0 };
+    var steps = Math.round(total / step);
+    for (var i = 0; i < steps; i++) {
+      var prev = { rain: cur.rain, fog: cur.fog,
+        cloud: cur.cloud, wet: cur.wet };
+      cur.rain = clamp(easeStep(cur.rain, b.rain, step, EASE.rain), 0, 1);
+      cur.fog = clamp(easeStep(cur.fog, b.fog, step, EASE.fog), 0, 1);
+      cur.cloud += clamp(b.cloud - cur.cloud,
+        -step * EASE.cloudLinear, step * EASE.cloudLinear);
+      cur.cloud = clamp(cur.cloud, 0, 1);
+      var wt = wetTarget(cur.rain);
+      cur.wet = clamp(easeStep(cur.wet, wt, step,
+        wt > cur.wet ? EASE.wetRise : EASE.wetDry), 0, 1);
+      if (cur.wet < .015 && wt === 0) cur.wet = 0;
+      ['rain', 'fog', 'cloud', 'wet'].forEach(function (k) {
+        var d = Math.abs(cur[k] - prev[k]);
+        if (d > maxDelta[k]) maxDelta[k] = d;
+      });
+    }
+    cur.grip = gripForWet(cur.wet);
+    return { from: fromState, to: toState, seconds: total,
+      end: cur, maxStepDelta: maxDelta };
+  }
+  function visibilityOf(fog, night, rain) {
+    return clamp(1 - (clamp(fog, 0, 1) * .55 +
+      clamp(night, 0, 1) * .30 + clamp(rain, 0, 1) * .20), 0, 1);
+  }
+
+  function forecastText(actualState, scheduledState, next, status) {
+    var text;
+    if (status === 'override' || status === 'preview') {
+      text = 'Weather now: ' + labelOf(actualState) +
+        ' (forecast suspended)';
+    } else if (status === 'off' || status === 'not-playing') {
+      text = 'Weather now: ' + labelOf(actualState) +
+        ' — can change later';
+    } else if (actualState !== scheduledState) {
+      text = labelOf(actualState) + ' now, settling to ' +
+        labelOf(scheduledState).toLowerCase() +
+        (next ? ', then ' + next.toLabel.toLowerCase() +
+          ' from ' + next.atTime : ' for the rest of the day');
+    } else if (next) {
+      text = labelOf(actualState) + ' now, turning ' +
+        next.toLabel.toLowerCase() + ' from ' + next.atTime;
+    } else {
+      text = labelOf(actualState) + ' for the rest of the day';
+    }
+    return text.slice(0, CAPS.text);
+  }
+
+  function create(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var wraps = {};
+    var counts = { drives: 0, forced: 0, mismatches: 0,
+      overrides: 0, observations: 0, textWrites: 0, errors: 0 };
+    var lastError = null;
+    var cachedDay = null, cachedSchedule = null;
+    var pinnedKey = '';
+    var override = host.preview ? { state: null, day: null,
+      kind: 'preview' } : null;
+    var transitions = [];
+    var lastObserved = null;
+    var lastTextWritten = '';
+
+    function err(e) {
+      counts.errors++;
+      lastError = str(e && e.message || e, 120);
+    }
+    function now() {
+      try {
+        var n = host.now ? host.now() : null;
+        if (n && typeof n === 'object') return n;
+      } catch (e) { err(e); }
+      return { day: 1, clock: DAY_SECONDS, playing: false,
+        paused: false, raceHour: null };
+    }
+    function info() {
+      try {
+        var v = host.info ? host.info() : null;
+        return (v && typeof v === 'object') ? v : null;
+      } catch (e) { err(e); return null; }
+    }
+    function schedule(day) {
+      var d = Math.max(1, Math.floor(Number(day) || 1));
+      if (cachedDay !== d || !cachedSchedule) {
+        cachedDay = d;
+        cachedSchedule = scheduleForDay(d);
+        pinnedKey = '';
+        if (override && override.day !== null &&
+            override.day !== d && override.kind !== 'preview') {
+          override = null;
+        }
+      }
+      return cachedSchedule;
+    }
+    function observe(inf, n) {
+      if (!inf || !WXS[inf.weather]) return;
+      counts.observations++;
+      if (lastObserved && lastObserved.state !== inf.weather) {
+        transitions.push({ day: n.day,
+          atTime: fmtClock(n.clock),
+          from: lastObserved.state, to: inf.weather,
+          rainAtChange: round3(clamp(inf.rain, 0, 1)),
+          fogAtChange: round3(clamp(inf.fog, 0, 1)),
+          wetAtChange: round3(clamp(inf.wet, 0, 1)) });
+        if (transitions.length > CAPS.transitions) {
+          transitions.splice(0, transitions.length - CAPS.transitions);
+        }
+      }
+      lastObserved = { state: inf.weather,
+        rain: clamp(inf.rain, 0, 1), fog: clamp(inf.fog, 0, 1),
+        wet: clamp(inf.wet, 0, 1) };
+    }
+    /* Drive the scheduled state through the shipped seam.
+       Called from the info() wrap, i.e. on existing callers'
+       cadence; no timer of our own. Forcing also pins P5
+       shiftT, so the private random drift cannot move the
+       state between drives; a day-roll re-roll is corrected
+       on the next drive because mismatch always re-forces. */
+    function drive(reason) {
+      if (!enabled) return { driven: false, status: 'off' };
+      var n = now();
+      var sched = schedule(n.day);
+      var elapsed = elapsedOf(n.clock);
+      var at = segmentAt(sched, elapsed);
+      var seg = at.segment;
+      if (!seg) return { driven: false, status: 'no-schedule' };
+      if (override && (override.kind === 'preview' ||
+          override.day === n.day)) {
+        observe(info(), n);
+        return { driven: false, status: override.kind,
+          scheduled: seg.state };
+      }
+      if (!n.playing) {
+        return { driven: false, status: 'not-playing',
+          scheduled: seg.state };
+      }
+      counts.drives++;
+      var before = info();
+      observe(before, n);
+      var key = n.day + ':' + at.index + ':' + seg.state;
+      var mismatch = !before || before.weather !== seg.state;
+      if (mismatch && before) counts.mismatches++;
+      if (mismatch || pinnedKey !== key) {
+        try {
+          if (host.force) host.force(seg.state);
+          counts.forced++;
+          pinnedKey = key;
+        } catch (e) { err(e); }
+      }
+      var after = info();
+      observe(after, n);
+      maybeWriteText(n, sched, after);
+      return { driven: !!after && after.weather === seg.state,
+        status: after && after.weather === seg.state
+          ? 'driven' : 'pending',
+        scheduled: seg.state,
+        actual: after ? after.weather : null,
+        reason: reason || 'info' };
+    }
+    function statusOf(n, sched, inf) {
+      if (!enabled) return 'off';
+      if (override && (override.kind === 'preview' ||
+          override.day === n.day)) return override.kind;
+      if (!n.playing) return 'not-playing';
+      var seg = segmentAt(sched, elapsedOf(n.clock)).segment;
+      if (!inf || !seg || inf.weather !== seg.state) return 'pending';
+      return 'driven';
+    }
+    function forecast() {
+      var n = now();
+      var sched = schedule(n.day);
+      var elapsed = elapsedOf(n.clock);
+      var seg = segmentAt(sched, elapsed).segment;
+      var inf = info();
+      var actual = inf && WXS[inf.weather] ? inf.weather
+        : (seg ? seg.state : 'overcast');
+      var status = statusOf(n, sched, inf);
+      var next = (status === 'driven' || status === 'pending' ||
+        status === 'not-playing')
+        ? nextChange(sched, elapsed) : null;
+      return {
+        status: status,
+        driven: status === 'driven',
+        day: n.day, time: fmtClock(n.clock),
+        actual: actual, actualLabel: labelOf(actual),
+        scheduled: seg ? seg.state : null,
+        scheduledLabel: seg ? seg.label : null,
+        next: next,
+        text: forecastText(actual, seg ? seg.state : actual,
+          next, status),
+        segments: sched.merged.map(function (s) {
+          return { fromTime: s.fromTime, toTime: s.toTime,
+            state: s.state, label: s.label };
+        }),
+        season: seasonOf(n.day)
+      };
+    }
+    function maybeWriteText(n, sched, inf) {
+      if (!host.writeWeatherText || !inf) return;
+      var f = forecast();
+      if (f.status !== 'driven' && f.status !== 'pending') return;
+      var text = 'Met Office: ' + f.text;
+      if (text === lastTextWritten) return;
+      try {
+        if (host.writeWeatherText(text)) {
+          lastTextWritten = text;
+          counts.textWrites++;
+        }
+      } catch (e) { err(e); }
+    }
+    function noteOverride(state) {
+      if (!enabled || !WXS[state]) return false;
+      var n = now();
+      override = { state: state, day: n.day, kind: 'override' };
+      counts.overrides++;
+      return true;
+    }
+    function snapshot() {
+      var n = now();
+      var inf = info() || {};
+      var state = WXS[inf.weather] ? inf.weather : 'overcast';
+      var row = WXS[state];
+      var wet = clamp(inf.wet, 0, 1);
+      var rain = clamp(inf.rain, 0, 1);
+      var fog = clamp(inf.fog, 0, 1);
+      var night = clamp(inf.night, 0, 1);
+      var hour = hourOf(n.clock);
+      var actualGrip = null;
+      try {
+        actualGrip = host.grip ? Number(host.grip()) : null;
+        if (!isFinite(actualGrip)) actualGrip = null;
+      } catch (e) { err(e); }
+      var expectedGrip = gripForWet(wet);
+      var targetWet = wetTarget(row.rain);
+      return {
+        version: VERSION, enabled: enabled,
+        day: n.day, clock: n.clock, time: fmtClock(n.clock),
+        hour: round3(hour), playing: !!n.playing,
+        paused: !!n.paused, raceHour: n.raceHour,
+        season: seasonOf(n.day),
+        weather: state, label: row.label,
+        character: characterOf(state, hour),
+        rain: round3(rain), fog: round3(fog), wet: round3(wet),
+        night: round3(night),
+        cloudTarget: row.cloud,
+        targets: { rain: row.rain, fog: row.fog, cloud: row.cloud },
+        fogFarPlaneDerived: n.playing
+          ? Math.round(6500 - fog * 3200) : 6500,
+        visibility: round3(visibilityOf(fog, night, rain)),
+        grip: {
+          actual: actualGrip,
+          expectedFromWet: round3(expectedGrip),
+          matches: actualGrip === null ? null
+            : Math.abs(actualGrip - expectedGrip) <= .001,
+          dryExactlyOne: wet <= 0
+            ? (actualGrip === null ? null : actualGrip === 1)
+            : null,
+          steadyStateWetIfHeld: round3(targetWet),
+          steadyStateGripIfHeld: round3(gripForWet(targetWet)),
+          readOnly: true
+        },
+        easing: { rainRate: EASE.rain, fogRate: EASE.fog,
+          cloudLinearPerSec: EASE.cloudLinear,
+          wetRiseRate: EASE.wetRise, wetDryRate: EASE.wetDry,
+          snapped: false },
+        lastTransition: transitions.length
+          ? transitions[transitions.length - 1] : null,
+        forecast: forecast()
+      };
+    }
+    function state() {
+      var n = now();
+      return { version: VERSION, enabled: enabled,
+        killKey: KILL_KEY, wraps: Object.assign({}, wraps),
+        counts: Object.assign({}, counts), error: lastError,
+        day: n.day, time: fmtClock(n.clock),
+        season: seasonOf(n.day),
+        override: override ? Object.assign({}, override) : null,
+        transitions: transitions.slice(),
+        caps: Object.assign({}, CAPS),
+        ownerDecisions: OWNER_DECISIONS.map(function (o) {
+          return Object.assign({}, o);
+        }),
+        residual: RESIDUAL.slice() };
+    }
+    function selfTest() {
+      var checks = [];
+      function ok(name, cond) {
+        if (checks.length < CAPS.checks) {
+          checks.push({ name: name, ok: !!cond });
+        }
+      }
+      ok('clock 300 -> 07:00', fmtClock(300) === '07:00');
+      ok('clock 150 -> 15:30', fmtClock(150) === '15:30');
+      ok('clock 0 -> 24:00', fmtClock(0) === '24:00');
+      ok('clock clamps + invalid', fmtClock(999) === '07:00' &&
+        fmtClock(-5) === '24:00' && fmtClock(NaN) === '07:00');
+      var mono = true, prev = '';
+      for (var c = 300; c >= 0; c -= 0.5) {
+        var t = fmtClock(c);
+        if (t < prev) mono = false;
+        prev = t;
+      }
+      ok('clock monotonic', mono);
+      ok('season day1 spring, day8 summer, day29 spring',
+        seasonOf(1).id === 'spring' && seasonOf(8).id === 'summer' &&
+        seasonOf(15).id === 'autumn' && seasonOf(22).id === 'winter' &&
+        seasonOf(29).id === 'spring' &&
+        seasonOf(22).affectsOdds === false);
+      var s1 = scheduleForDay(3), s2 = scheduleForDay(3);
+      ok('schedule deterministic', JSON.stringify(s1) ===
+        JSON.stringify(s2));
+      var cover = s1.segments.length >= 1 &&
+        s1.segments.length <= CAPS.segments &&
+        s1.segments[0].from === 0 &&
+        s1.segments[s1.segments.length - 1].to === DAY_SECONDS;
+      for (var i = 1; i < s1.segments.length; i++) {
+        if (s1.segments[i].from !== s1.segments[i - 1].to) cover = false;
+        var len = s1.segments[i - 1].to - s1.segments[i - 1].from;
+        if (len < 24.999 || len > 55.001) cover = false;
+      }
+      ok('schedule covers day, shipped 25-55s shifts, capped', cover);
+      ok('grip dry exactly 1, wet formula shipped',
+        gripForWet(0) === 1 && Math.abs(gripForWet(1) - .75) < 1e-9 &&
+        Math.abs(gripForWet(.72) - .82) < 1e-9);
+      var soak = simulateTransition('clear', 'downpour', 60);
+      ok('downpour eases in, no snap, wet + grip follow',
+        soak.maxStepDelta.rain < .01 && soak.end.rain > .99 &&
+        soak.end.wet > .9 && soak.end.grip < .78);
+      var dry = simulateTransition('downpour', 'clear', 20);
+      ok('roads stay wet after rain stops', dry.end.rain < .12 &&
+        dry.end.wet > .4 && dry.end.grip < .9);
+      var dryLong = simulateTransition('downpour', 'clear', 240);
+      ok('fully dry returns grip to exactly 1',
+        dryLong.end.wet === 0 && dryLong.end.grip === 1);
+      var fogIn = simulateTransition('clear', 'fog', 30);
+      ok('fog eases in without snapping',
+        fogIn.maxStepDelta.fog < .01 && fogIn.end.fog > .85);
+      ok('character dawn fog / wet evening / clear night',
+        characterOf('fog', 7.5).phrase === 'dawn fog' &&
+        characterOf('rain', 18).phrase === 'wet evening' &&
+        characterOf('clear', 22).phrase === 'clear night');
+      /* driven forecast honesty against an adversarial host:
+         the private machine re-rolls, drive must correct it */
+      var fake = { day: 5, clock: 300, playing: true,
+        weather: 'clear', forced: [] };
+      var stub = create({ enabled: true,
+        now: function () {
+          return { day: fake.day, clock: fake.clock,
+            playing: fake.playing, paused: false, raceHour: null };
+        },
+        info: function () {
+          return { weather: fake.weather, rain: 0, fog: 0,
+            wet: 0, night: 0 };
+        },
+        force: function (s) {
+          fake.weather = s; fake.forced.push(s);
+        },
+        grip: function () { return 1; } });
+      var honest = true;
+      for (var e = 0; e <= 300; e += 7) {
+        fake.clock = 300 - e;
+        if (e % 35 === 0) fake.weather = 'fog'; /* re-roll */
+        stub.drive('selfTest');
+        var f = stub.forecast();
+        if (!f.driven || f.actual !== f.scheduled) honest = false;
+      }
+      ok('forecast driven + actual==scheduled all day', honest);
+      stub.noteOverride('rain');
+      fake.weather = 'rain';
+      var fo = stub.forecast();
+      ok('override suspends forecast honestly',
+        fo.status === 'override' && !fo.driven &&
+        /suspended/.test(fo.text));
+      var offStub = create({ enabled: false,
+        now: function () {
+          return { day: 5, clock: 300, playing: true,
+            paused: false, raceHour: null };
+        },
+        info: function () {
+          return { weather: 'clear', rain: 0, fog: 0, wet: 0,
+            night: 0 };
+        },
+        force: function () { honest = false; },
+        grip: function () { return 1; } });
+      ok('flag-off drives nothing, forecast not driven',
+        offStub.drive('selfTest').status === 'off' &&
+        offStub.forecast().status === 'off' && honest);
+      var failed = checks.filter(function (x) { return !x.ok; });
+      return { ok: failed.length === 0, checks: checks,
+        passed: checks.length - failed.length,
+        failed: failed.length };
+    }
+    return {
+      version: VERSION, killKey: KILL_KEY,
+      drive: drive, forecast: forecast, snapshot: snapshot,
+      state: state, selfTest: selfTest,
+      noteOverride: noteOverride,
+      schedule: function (day) {
+        return schedule(day === undefined ? now().day : day);
+      },
+      timeOfDay: function (clock) {
+        return fmtClock(clock === undefined ? now().clock : clock);
+      },
+      hourOf: hourOf, fmtClock: fmtClock, seasonOf: seasonOf,
+      characterOf: characterOf,
+      markWrap: function (name, on) { wraps[name] = !!on; },
+      setEnabled: function (on) { enabled = !!on; return enabled; },
+      ownerDecisions: OWNER_DECISIONS, residual: RESIDUAL.slice()
+    };
+  }
+
+  var core = { create: create, WXS: WXS, ORDER: ORDER.slice(),
+    EASE: Object.assign({}, EASE), caps: CAPS,
+    version: VERSION, killKey: KILL_KEY,
+    hourOf: hourOf, fmtClock: fmtClock, fmtHour: fmtHour,
+    periodOf: periodOf, seasonOf: seasonOf,
+    characterOf: characterOf, labelOf: labelOf,
+    scheduleForDay: scheduleForDay, segmentAt: segmentAt,
+    nextChange: nextChange, simulateTransition: simulateTransition,
+    gripForWet: gripForWet, wetTarget: wetTarget,
+    visibilityOf: visibilityOf, forecastText: forecastText,
+    ownerDecisions: OWNER_DECISIONS, residual: RESIDUAL };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { core: core };
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave14Weather) return;
+
+  var killed = false;
+  try {
+    killed = typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killed = false; }
+  var preview = false;
+  try {
+    preview = /[#&]p5wx=/.test(window.location.hash || '');
+  } catch (e) { preview = false; }
+
+  var p5 = window.__daleP5 || null;
+  var origInfo = p5 && typeof p5.info === 'function' ? p5.info : null;
+  var origForce = p5 && typeof p5.forceWeather === 'function'
+    ? p5.forceWeather : null;
+
+  function hostNow() {
+    var n = { day: 1, clock: DAY_SECONDS, playing: false,
+      paused: false, raceHour: null };
+    try {
+      if (typeof S !== 'undefined' && S) {
+        n.day = Math.max(1, Math.floor(Number(S.day) || 1));
+        n.clock = (typeof S.clock === 'number') ? S.clock
+          : DAY_SECONDS;
+        n.playing = !!S.playing;
+        n.paused = !!S.paused;
+      }
+      var race = window.__DALE_RACE && window.__DALE_RACE.lighting
+        ? window.__DALE_RACE.lighting() : null;
+      n.raceHour = (typeof race === 'number') ? race : null;
+      if (n.raceHour !== null) n.playing = true;
+    } catch (e) { /* defaults above */ }
+    return n;
+  }
+  var api = create({
+    enabled: !killed, preview: preview, now: hostNow,
+    info: function () { return origInfo ? origInfo.call(p5) : null; },
+    force: function (state) {
+      if (origForce) origForce.call(p5, state);
+    },
+    grip: function () {
+      return (typeof WET_GRIP !== 'undefined') ? WET_GRIP : null;
+    },
+    writeWeatherText: function (text) {
+      /* Only ever replace weather-owned lastText (Wave 0 /
+         rollWeather shapes, or our own previous forecast);
+         job texts are never clobbered. */
+      try {
+        if (typeof lastText === 'undefined') return false;
+        if (/^Forecast:/.test(lastText) ||
+            /^Weather \d\d:\d\d:/.test(lastText) ||
+            /^Met Office:/.test(lastText)) {
+          lastText = text;
+          return true;
+        }
+      } catch (e) { /* leave shipped text */ }
+      return false;
+    }
+  });
+  window.__NRWave14Weather = api;
+  if (killed) return; /* exact-off: stub only, nothing installed */
+
+  var restores = [];
+  function wrapProp(obj, prop, label, make) {
+    try {
+      if (!obj || typeof obj[prop] !== 'function' ||
+          obj[prop].__nrW14Wrapped) {
+        api.markWrap(label, !!(obj && obj[prop]));
+        return;
+      }
+      var orig = obj[prop];
+      var wrapped = make(orig);
+      wrapped.__nrW14Wrapped = true;
+      obj[prop] = wrapped;
+      restores.push({ obj: obj, prop: prop, orig: orig,
+        wrapped: wrapped });
+      api.markWrap(label, true);
+    } catch (e) { api.markWrap(label, false); }
+  }
+  /* info: drive first (on existing callers' cadence), then
+     return the shipped info fresh, so callers see the
+     scheduled state in the same call. */
+  wrapProp(p5, 'info', 'daleP5Info', function (orig) {
+    return function () {
+      try { api.drive('info'); } catch (e) { /* shipped info wins */ }
+      return orig.apply(this, arguments);
+    };
+  });
+  /* forceWeather: external/debug override suspends driving
+     for the day; our own driving calls the original directly
+     and never trips this. */
+  wrapProp(p5, 'forceWeather', 'daleP5ForceWeather', function (orig) {
+    return function (state) {
+      try { api.noteOverride(state); } catch (e) { /* pass through */ }
+      return orig.apply(this, arguments);
+    };
+  });
+  /* toast: the day-roll 'Forecast: X' toast named only the
+     starting state of a drifting machine. Replace it with
+     the scheduled truth (now + next change). All other
+     toasts pass through untouched. */
+  try {
+    if (typeof toast === 'function' && !toast.__nrW14Wrapped) {
+      var origToast = toast;
+      var wrappedToast = function (msg) {
+        if (typeof msg === 'string' && /^Forecast:/.test(msg)) {
+          try {
+            api.drive('toast');
+            msg = 'Met Office: ' + api.forecast().text;
+          } catch (e) { /* shipped toast wins */ }
+        }
+        return origToast.apply(this, arguments.length
+          ? [msg].concat(Array.prototype.slice.call(arguments, 1))
+          : arguments);
+      };
+      wrappedToast.__nrW14Wrapped = true;
+      toast = wrappedToast;
+      restores.push({
+        get: function () { return toast; },
+        set: function (v) { toast = v; },
+        orig: origToast, wrapped: wrappedToast });
+      api.markWrap('toast', true);
+    } else api.markWrap('toast', typeof toast === 'function');
+  } catch (e) { api.markWrap('toast', false); }
+
+  api.off = function () {
+    api.setEnabled(false);
+    restores.slice().reverse().forEach(function (r) {
+      try {
+        if (r.get && r.set) {
+          if (r.get() === r.wrapped) r.set(r.orig);
+        } else if (r.obj && r.obj[r.prop] === r.wrapped) {
+          r.obj[r.prop] = r.orig;
+        }
+      } catch (e) { /* a later wrap owns the seam; leave chain */ }
+    });
+    restores = [];
+    return true;
+  };
+})();
+
+/* Northern Reign TEST-BUILD Wave 14 Lane AUDIO (__NRWave14Audio
+   'wave14-audio-1'). Spec 17, audit/17-audio.md stages A1/A3/A4
+   scoped to one guarded layer over the Wave 13 build fb28c15b.
+   Splice raw inside the main closure immediately before the last
+   gameReady line, AFTER Wave 0 trust, NR-SOUND, Wave 5 place
+   audio and Wave 13, so every wrap here is outermost.
+   What this layer is: one-engine truth + enforcement, limiter
+   bypass census with observe-and-flag where rerouting from a
+   splice layer would be unsafe, one ambience duck table applied
+   at verified loop/gain seams, interior-muffle consistency caps
+   for the paths the Wave 5 NR84-master muffle cannot reach, a
+   global voice-budget guard for low-priority one-shots, and a
+   settings-persistence truth table. It creates no audio context,
+   no nodes, no samples and no new sounds; it never touches menu
+   music or car-radio elements (both live in closures this splice
+   cannot reach — flagged, not faked).
+   Kill switch: localStorage 'dale.wave14AudioEnabled.v1'
+   === '0' (default ON) = exact-off inert stub: no wraps, no
+   listeners, no storage writes; state()/selfTest() read-only
+   only. That kill key is the only dale.* literal in this file.
+   No new save keys/sections/ui fields, no timers of its own
+   (existing scene/motor/loop/effect calls are the ticks), no
+   DOM or geometry created, bounded memory: fixed tables, one
+   16-slot beep ring, counters only. */
+(function () {
+  'use strict';
+  var VERSION = 'wave14-audio-1';
+  var KILL_KEY = 'dale.wave14AudioEnabled.v1';
+  var CAPS = { beeps: 12, beepRing: 16, journal: 16,
+    voiceSoft: 34, nearInside: 0.004, sirenInside: 0.05,
+    ls6Base: 0.9, capEverySec: 0.2 };
+  var ENGINE_KEYS = { engine_idle_loop: 1, engine_cruise_loop: 1,
+    engine_high_rev_loop: 1 };
+  var AMBIENCE_KEYS = { distant_ring_road_loop: 1,
+    rain_on_pavement_loop: 1 };
+  /* Priority classes for one-shots. Alerts and combat are never
+     dropped by the voice guard; only the low class yields. */
+  var PRIORITY = { siren: 'alert', ring: 'alert',
+    objective: 'alert', count: 'alert', go: 'alert',
+    checkpoint: 'alert', heat: 'alert', crash: 'combat',
+    hit: 'combat', bat: 'combat', knife: 'combat', rob: 'combat',
+    brick: 'combat', throw: 'combat', door: 'vehicle',
+    skid: 'vehicle', horn: 'vehicle', guard: 'vehicle',
+    grab: 'vehicle', step: 'low', good: 'low', bad: 'low',
+    ready: 'low' };
+  /* Limiter census, Wave 13 index verified by grep (NOTES.md):
+     10 destination-connect sites in total. One is the limiter
+     itself. Seven route through the Wave 0 trust bus with a
+     direct-destination fallback if that bus is absent. Two are
+     NR-SOUND conditional fallbacks that fire only if the bus or
+     the NR84 master is missing. Media elements (menu music, car
+     radio) never enter the graph at all. Rerouting any of these
+     from this splice would mean rewiring nodes other layers own,
+     so this lane observes and flags instead; the one safe act
+     is ensuring the shipped bus exists once audio is running,
+     which keeps the conditional fallbacks from ever firing. */
+  var LIMITER_CENSUS = [
+    { path: 'nr62 bus gain -> limiter', route: 'limiter',
+      site: 'nr62Bus definition' },
+    { path: 'beep oscillator', route: 'trust-bus-or-direct',
+      site: 'beep definition' },
+    { path: 'synth engine gain', route: 'trust-bus-or-direct',
+      site: 'engine start' },
+    { path: 'synth engine restore', route: 'trust-bus-or-direct',
+      site: 'RS43 restoreStock' },
+    { path: 'skid noise loop', route: 'trust-bus-or-direct',
+      site: 'nr61Audio build' },
+    { path: 'district ambience master',
+      route: 'trust-bus-or-direct', site: 'LS6 audio build' },
+    { path: 'RS43 analyser out', route: 'trust-bus-or-direct',
+      site: 'RS43 node build' },
+    { path: 'synth siren fallback', route: 'trust-bus-or-direct',
+      site: 'siren build' },
+    { path: 'NR-SOUND master', route: 'bus-or-direct-fallback',
+      site: 'NR-SOUND graph build' },
+    { path: 'siren pan insert', route: 'master-or-direct-fallback',
+      site: 'NR-SOUND siren pan tick' },
+    { path: 'NR62 layers / near traffic', route: 'limiter',
+      site: 'nr62Layer / near voice build' },
+    { path: 'NR84 sample master (incl. packed siren, pack ' +
+      'engine, ring-road and rain loops)', route: 'limiter',
+      site: 'pack sync, Wave 5 muffle insert in series' },
+    { path: 'Wave 5 place beds', route: 'limiter',
+      site: 'place-audio master to bus' },
+    { path: 'menu music element', route: 'media-element',
+      site: 'menu layer after the splice point' },
+    { path: 'car radio element', route: 'media-element',
+      site: 'radio layer closure, fixed volume' }
+  ];
+  /* Voice census: shipped per-subsystem caps, no global budget
+     existed. Worst case is the sum; the guard below only ever
+     sheds the low class, so alerts keep their headroom. */
+  var VOICE_CENSUS = [
+    { system: 'NR62 synth layers', cap: 30, kind: 'one-shot' },
+    { system: 'NR84 sample voices', cap: 12, kind: 'one-shot' },
+    { system: 'NR-SOUND variation', cap: 8, kind: 'one-shot' },
+    { system: 'beep', cap: 0, kind: 'one-shot, uncapped shipped' },
+    { system: 'near traffic voices', cap: 3, kind: 'loop' },
+    { system: 'pack engine loops', cap: 3,
+      kind: 'loop, one engine crossfade' },
+    { system: 'RS43 idle+load', cap: 2,
+      kind: 'loop, one engine crossfade' },
+    { system: 'synth engine', cap: 1, kind: 'loop' },
+    { system: 'siren synth + packed', cap: 2,
+      kind: 'loop, one sounds at a time shipped' },
+    { system: 'skid loop', cap: 1, kind: 'loop' },
+    { system: 'district beds + LFO', cap: 5, kind: 'loop' },
+    { system: 'place beds', cap: 2, kind: 'loop, crossfade only' },
+    { system: 'NR-SOUND wind/rain-roof/scrub', cap: 3,
+      kind: 'loop' },
+    { system: 'ring-road + rain loops', cap: 2, kind: 'loop' },
+    { system: 'menu music + radio', cap: 2, kind: 'media' }
+  ];
+  /* Interior truth per path: what the Wave 5 muffle reaches,
+     what this lane caps, and what honestly remains. */
+  var INTERIOR_PLAN = [
+    { path: 'NR84 loops/one-shots incl. packed siren',
+      inside: 'muffled 650Hz/0.45 by Wave 5 insert' },
+    { path: 'ring-road / pavement-rain loops',
+      inside: 'muffled, plus this lane ambience factor 0.6' },
+    { path: 'district ambience master',
+      inside: 'gain-capped 0.35 by this lane, no lowpass' },
+    { path: 'near traffic voices',
+      inside: 'gain-capped 0.004 by this lane, no lowpass' },
+    { path: 'synth rain/wind beats',
+      inside: 'suppressed by this lane (roof rain remains)' },
+    { path: 'synth siren fallback',
+      inside: 'gain-capped 0.05 by this lane, no lowpass' },
+    { path: 'NR-SOUND wind/chatter loops',
+      inside: 'residual: gains unreachable from splice' },
+    { path: 'steps/doors/UI beeps',
+      inside: 'clear on purpose: indoor sounds stay present' },
+    { path: 'place interior bed + hum',
+      inside: 'the room tone itself, Wave 5' }
+  ];
+  var RESIDUAL = [
+    'menu music and car radio cannot be ducked or persisted ' +
+      'from this splice: both elements live in closures after ' +
+      'or outside the splice point and their own ticks reset ' +
+      'volume; ducking them needs an in-place patch (NOTES)',
+    'NR-SOUND loop gains and district-bed filter frequencies ' +
+      'are closure-owned; interior caps here are gain-only, ' +
+      'not a true lowpass, for district/near/synth-siren paths',
+    'positional pan still follows player heading, not camera; ' +
+      'bird-eye left/right can disagree with screen position ' +
+      '(camera-relative pan needs a verified camera seam)',
+    'no occlusion, reverb or district/venue one-shot identity ' +
+      'beyond shipped beds; tram, parked-car and ped-footstep ' +
+      'audio do not exist and none is invented here',
+    'seven trust-bus paths fall back to direct destination if ' +
+      'the Wave 0 trust layer is killed; observed and flagged ' +
+      'in state, never rewired from here',
+    'voice lines stay text-only; no recorded barks and no ' +
+      'synthetic voice is added by this lane'
+  ];
+  var OWNER_DECISIONS = [
+    { id: 'radio-policy', shipped: 'live real stations, fixed ' +
+      'volume 0.72, no ducking under siren or ring',
+      question: 'keep live stations, and duck radio under ' +
+        'alerts via an in-place patch?' },
+    { id: 'music-persist', shipped: 'menu volume/mute are ' +
+      'session-only; SFX mute persists in the save',
+      question: 'persist music prefs (needs a prefs field ' +
+        'and a menu-layer patch), or keep session-only?' },
+    { id: 'licences', shipped: 'RS43 public domain on record; ' +
+      'sample bank and menu track terms not in the file',
+      question: 'confirm rights or replace before release?' },
+    { id: 'v8-every-car', shipped: 'RS43 V8 is the engine ' +
+      'voice for every car when real-car sound is on',
+      question: 'V8 for everything, or per-class engines?' },
+    { id: 'duck-depths', shipped: 'ambience 0.35 chase/phone, ' +
+      '0.55 driving, 0.6 indoors on top of the muffle',
+      question: 'depths judged by ear on the phone?' },
+    { id: 'place-cues', shipped: 'no bells, market or ' +
+      'schoolyard cues added',
+      question: 'include place cues with cultural weight, ' +
+        'or deliberately omit?' },
+    { id: 'voice-barks', shipped: 'text bubbles only, speaker ' +
+      'restrictions preserved exactly',
+      question: 'recorded owner-approved barks ever, or never?' }
+  ];
+
+  function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function str(v, n) {
+    return (typeof v === 'string' ? v : '').slice(0, n || 80);
+  }
+
+  function priorityOf(name) {
+    return PRIORITY[name] || 'vehicle';
+  }
+  /* One ambience duck table for every ambience path this lane
+     can reach. Alerts, engine and combat are never ducked. */
+  function duckFor(ctx) {
+    var c = ctx || {};
+    if (c.custody) return 0;
+    var d = 1;
+    if (c.chase) d = Math.min(d, 0.35);
+    if (c.phone) d = Math.min(d, 0.35);
+    if (c.driving) d = Math.min(d, 0.55);
+    if (c.inside) d = Math.min(d, 0.6);
+    return d;
+  }
+  /* District master factor: indoors is the strong case there
+     because no muffle insert sits on that master. */
+  function districtFactor(ctx) {
+    var c = ctx || {};
+    if (c.custody) return 0;
+    var d = 1;
+    if (c.inside) d = Math.min(d, 0.35);
+    if (c.chase) d = Math.min(d, 0.35);
+    if (c.phone) d = Math.min(d, 0.35);
+    if (c.driving) d = Math.min(d, 0.55);
+    return d;
+  }
+  /* One-engine truth from observed sounding state. Winner order
+     is the shipped design: RS43, then pack, then synth. */
+  function engineTruth(ctx) {
+    var c = ctx || {};
+    var sounding = [];
+    if (c.rsPlaying) sounding.push('rs43');
+    if (num(c.packGain, 0) > 0.004) sounding.push('pack');
+    if (num(c.synthGain, 0) > 0.004) sounding.push('synth');
+    return { sounding: sounding,
+      winner: sounding.length ? sounding[0] : 'none',
+      double: sounding.length > 1 };
+  }
+  function voiceTotal(v) {
+    var o = v || {};
+    return Math.max(0, Math.floor(num(o.nr62, 0))) +
+      Math.max(0, Math.floor(num(o.nr84, 0))) +
+      Math.max(0, Math.floor(num(o.nrSound, 0)));
+  }
+  function voiceWorstCase() {
+    return VOICE_CENSUS.reduce(function (t, r) {
+      return t + (r.cap || 0);
+    }, 0);
+  }
+  /* Settings truth. Nothing here writes storage: the honest
+     answer is which prefs persist today and which cannot be
+     reached from this splice. */
+  function settingsTruth(ctx) {
+    var c = ctx || {};
+    return {
+      sfxMute: { persisted: true, seam: 'save state field',
+        muted: !!c.muted },
+      musicVolumeMute: { persisted: false, sessionOnly: true,
+        reachableFromSplice: false,
+        reason: 'menu layer closure after the splice point' },
+      radioVolume: { persisted: false, fixed: 0.72,
+        ducked: false, reachableFromSplice: false,
+        reason: 'radio closure resets volume on its watchdog' },
+      radioStation: { persisted: true,
+        seam: 'existing ui field in the save' },
+      copyHonesty: 'settings copy was corrected in an earlier ' +
+        'wave to say music lasts for this session only; SFX ' +
+        'mute persisting is the remaining asymmetry to flag'
+    };
+  }
+  function limiterTruth(ctx) {
+    var c = ctx || {};
+    var trust = c.trust || null;
+    return { census: LIMITER_CENSUS.length,
+      trustPresent: !!trust,
+      trustLoopWrap: !!(trust && trust.loopWrap),
+      trustWarmMode: trust ? str(trust.warmMode, 60) : null,
+      bypassRisk: !trust || !!trust.off,
+      conditionalFallbacks: 2,
+      mediaElementsOutsideGraph: 2 };
+  }
+
+  function create(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var errors = 0, lastError = null;
+    var wraps = {};
+    var counts = { sceneTicks: 0, capApplies: 0, busEnsured: 0,
+      packSuppressed: 0, ambienceDucked: 0, synthZeroed: 0,
+      doubleObserved: 0, sirenDupDropped: 0, lowDropped: 0,
+      beepDropped: 0, ambientSuppressed: 0, effectsSeen: 0,
+      loopsSeen: 0 };
+    var peaks = { voices: 0, nr62: 0, nr84: 0, nrSound: 0 };
+    var beepEnds = [];
+    var journal = [];
+    var lastCapAt = -10, lastCtx = null, districtCapped = false;
+    var busEnsuredOnce = false;
+
+    function err(e) {
+      errors++; lastError = str(e && e.message || e, 120);
+    }
+    function ctx() {
+      try {
+        var c = host.context ? host.context() : null;
+        if (c && typeof c === 'object') { lastCtx = c; return c; }
+      } catch (e) { err(e); }
+      return lastCtx || {};
+    }
+    function note(kind) {
+      journal.push(kind);
+      if (journal.length > CAPS.journal) {
+        journal.splice(0, journal.length - CAPS.journal);
+      }
+    }
+    /* Loop gain policy. Returns the gain to pass on, or null
+       for exact pass-through. Engine loops under RS43 are
+       forced to zero here as a second line behind Wave 0, so
+       the one-engine rule holds even if trust is killed.
+       Ambience loops take the duck table. Siren and every
+       other loop pass untouched. */
+    function loopGain(key, gain, c) {
+      counts.loopsSeen++;
+      if (!enabled) return null;
+      var g = num(gain, 0);
+      if (ENGINE_KEYS[key]) {
+        if (c && c.rsPlaying && g >= 0.001) {
+          counts.packSuppressed++;
+          note('pack-suppressed');
+          return 0;
+        }
+        return null;
+      }
+      if (AMBIENCE_KEYS[key] && g > 0) {
+        var d = duckFor(c || {});
+        if (d < 1) {
+          counts.ambienceDucked++;
+          return g * d;
+        }
+      }
+      return null;
+    }
+    /* One-shot guard. Returns true to let the shipped effect
+       run. Drops only a duplicate siren one-shot over the
+       continuous siren, and low-class effects over the soft
+       voice budget. Alerts and combat always pass. */
+    function effectAllowed(name, c) {
+      counts.effectsSeen++;
+      if (!enabled) return true;
+      var o = c || {};
+      var total = voiceTotal(o.voices);
+      if (total > peaks.voices) peaks.voices = total;
+      var v = o.voices || {};
+      if (num(v.nr62, 0) > peaks.nr62) peaks.nr62 = num(v.nr62, 0);
+      if (num(v.nr84, 0) > peaks.nr84) peaks.nr84 = num(v.nr84, 0);
+      if (num(v.nrSound, 0) > peaks.nrSound) {
+        peaks.nrSound = num(v.nrSound, 0);
+      }
+      if (name === 'siren' && num(o.sirenGain, 0) > 0.01) {
+        counts.sirenDupDropped++;
+        note('siren-duplicate-dropped');
+        return false;
+      }
+      if (priorityOf(name) === 'low' && total >= CAPS.voiceSoft) {
+        counts.lowDropped++;
+        note('low-dropped-over-budget');
+        return false;
+      }
+      return true;
+    }
+    /* Bounded beep concurrency: the one uncapped one-shot. */
+    function beepAllowed(nowSec, durSec) {
+      if (!enabled) return true;
+      var now = num(nowSec, 0);
+      beepEnds = beepEnds.filter(function (t) { return t > now; });
+      if (beepEnds.length >= CAPS.beeps) {
+        counts.beepDropped++;
+        note('beep-dropped-over-cap');
+        return false;
+      }
+      beepEnds.push(now + Math.max(0.01, num(durSec, 0.1)));
+      if (beepEnds.length > CAPS.beepRing) {
+        beepEnds.splice(0, beepEnds.length - CAPS.beepRing);
+      }
+      return true;
+    }
+    function ambientAllowed(c) {
+      if (!enabled) return true;
+      var o = c || {};
+      if (o.inside || o.custody) {
+        counts.ambientSuppressed++;
+        note('ambient-suppressed-inside');
+        return false;
+      }
+      if (voiceTotal(o.voices) >= CAPS.voiceSoft) {
+        counts.ambientSuppressed++;
+        return false;
+      }
+      return true;
+    }
+    /* After the shipped motor tick: if a higher engine voice is
+       sounding, the synth gain goes to zero this same frame. */
+    function motorAfter(c) {
+      if (!enabled) return false;
+      var truth = engineTruth(c || {});
+      if (truth.double) {
+        counts.doubleObserved++;
+        note('double-engine-observed');
+      }
+      if ((c && c.rsPlaying) || num(c && c.packGain, 0) > 0.004) {
+        if (num(c && c.synthGain, 0) > 0.0005) {
+          counts.synthZeroed++;
+          try { if (host.zeroSynth) host.zeroSynth(); }
+          catch (e) { err(e); }
+          return true;
+        }
+      }
+      return false;
+    }
+    /* Scene tick rider, throttled by audio-clock seconds the
+       host reports. Applies the interior/duck gain caps at the
+       seams the host owns and ensures the shipped bus exists
+       once, so conditional destination fallbacks never fire. */
+    function sceneTick(c) {
+      counts.sceneTicks++;
+      if (!enabled) return false;
+      var o = c || {};
+      var now = num(o.acTime, 0);
+      if (!busEnsuredOnce && o.acState === 'running') {
+        busEnsuredOnce = true;
+        try {
+          if (host.ensureBus && host.ensureBus()) {
+            counts.busEnsured++;
+          }
+        } catch (e) { err(e); }
+      }
+      if (now - lastCapAt < CAPS.capEverySec) return false;
+      lastCapAt = now;
+      var caps = {
+        district: CAPS.ls6Base * districtFactor(o),
+        districtFactor: districtFactor(o),
+        near: o.inside ? CAPS.nearInside : null,
+        synthSiren: o.inside ? CAPS.sirenInside : null,
+        ambienceDuck: duckFor(o)
+      };
+      var applied = 0;
+      try {
+        applied = host.applyCaps ? num(host.applyCaps(caps, o), 0) : 0;
+      } catch (e) { err(e); }
+      if (caps.districtFactor < 1) districtCapped = true;
+      else if (districtCapped) districtCapped = false;
+      if (applied > 0) counts.capApplies++;
+      var truth = engineTruth(o);
+      if (truth.double) counts.doubleObserved++;
+      return applied > 0;
+    }
+    function state() {
+      var c = ctx();
+      return { version: VERSION, enabled: enabled,
+        errors: errors, error: lastError,
+        wraps: Object.assign({}, wraps),
+        counts: Object.assign({}, counts),
+        peaks: Object.assign({}, peaks),
+        journal: journal.slice(),
+        context: { inside: !!c.inside,
+          venueKind: c.venueKind || null, chase: !!c.chase,
+          phone: !!c.phone, driving: !!c.driving,
+          custody: !!c.custody, muted: !!c.muted,
+          acState: c.acState || null },
+        engine: engineTruth(c),
+        duck: duckFor(c), districtFactor: districtFactor(c),
+        voices: { total: voiceTotal(c.voices),
+          softBudget: CAPS.voiceSoft,
+          worstCase: voiceWorstCase(),
+          census: VOICE_CENSUS },
+        limiter: limiterTruth(c),
+        limiterCensus: LIMITER_CENSUS,
+        interiorPlan: INTERIOR_PLAN,
+        settings: settingsTruth(c),
+        place: c.place || null, radio: c.radio || null,
+        districtCapped: districtCapped,
+        residual: RESIDUAL.slice(),
+        ownerDecisions: OWNER_DECISIONS.map(function (o) {
+          return Object.assign({}, o);
+        }) };
+    }
+    function selfTest() {
+      var checks = [];
+      function ok(name, cond) {
+        checks.push({ name: name, ok: !!cond });
+      }
+      var zeroed = 0, capSeen = null, busCalls = 0;
+      var stub = create({ enabled: true,
+        context: function () { return {}; },
+        zeroSynth: function () { zeroed++; },
+        ensureBus: function () { busCalls++; return true; },
+        applyCaps: function (caps) { capSeen = caps; return 1; } });
+      ok('duck chase and phone floor at 0.35',
+        duckFor({ chase: true }) === 0.35 &&
+        duckFor({ phone: true, driving: true }) === 0.35);
+      ok('duck driving 0.55, inside 0.6, custody 0, clear 1',
+        duckFor({ driving: true }) === 0.55 &&
+        duckFor({ inside: true }) === 0.6 &&
+        duckFor({ custody: true, chase: true }) === 0 &&
+        duckFor({}) === 1);
+      ok('district factor inside 0.35',
+        districtFactor({ inside: true }) === 0.35 &&
+        districtFactor({}) === 1);
+      ok('engine truth winner order and double flag',
+        engineTruth({ rsPlaying: true, packGain: 0.2,
+          synthGain: 0.05 }).double === true &&
+        engineTruth({ packGain: 0.2 }).winner === 'pack' &&
+        engineTruth({ synthGain: 0.05 }).winner === 'synth' &&
+        engineTruth({}).winner === 'none');
+      ok('pack loop forced zero under RS43, passes otherwise',
+        stub.loopGain('engine_cruise_loop', 0.2,
+          { rsPlaying: true }) === 0 &&
+        stub.loopGain('engine_cruise_loop', 0.2,
+          { rsPlaying: false }) === null);
+      ok('ambience loop ducked, siren loop untouched',
+        Math.abs(stub.loopGain('rain_on_pavement_loop', 0.1,
+          { chase: true }) - 0.035) < 1e-9 &&
+        stub.loopGain('two_tone_loop', 0.2,
+          { chase: true, inside: true }) === null);
+      ok('duplicate siren one-shot dropped, alert passes clear',
+        stub.effectAllowed('siren', { sirenGain: 0.1 }) === false &&
+        stub.effectAllowed('siren', { sirenGain: 0 }) === true &&
+        stub.effectAllowed('ring',
+          { voices: { nr62: 30, nr84: 12, nrSound: 8 } }) === true);
+      ok('low class yields over budget, combat never does',
+        stub.effectAllowed('step',
+          { voices: { nr62: 20, nr84: 10, nrSound: 4 } }) ===
+            false &&
+        stub.effectAllowed('crash',
+          { voices: { nr62: 30, nr84: 12, nrSound: 8 } }) === true &&
+        stub.effectAllowed('step',
+          { voices: { nr62: 3, nr84: 2, nrSound: 1 } }) === true);
+      var beepsOk = true;
+      for (var i = 0; i < CAPS.beeps; i++) {
+        beepsOk = stub.beepAllowed(10, 0.5) && beepsOk;
+      }
+      ok('beep cap bounded then recovers after expiry',
+        beepsOk && stub.beepAllowed(10, 0.5) === false &&
+        stub.beepAllowed(11, 0.5) === true);
+      ok('ambient beats suppressed inside, allowed outside',
+        stub.ambientAllowed({ inside: true }) === false &&
+        stub.ambientAllowed({}) === true);
+      ok('synth zeroed under pack, left alone as fallback',
+        stub.motorAfter({ packGain: 0.2, synthGain: 0.05 }) ===
+          true && zeroed === 1 &&
+        stub.motorAfter({ synthGain: 0.05 }) === false &&
+        zeroed === 1);
+      ok('scene tick ensures bus once and caps district inside',
+        stub.sceneTick({ acState: 'running', acTime: 5,
+          inside: true }) === true && busCalls === 1 &&
+        Math.abs(capSeen.district - 0.315) < 1e-9 &&
+        capSeen.near === CAPS.nearInside &&
+        stub.sceneTick({ acState: 'running', acTime: 5.05,
+          inside: true }) === false && busCalls === 1);
+      ok('settings truth: music session-only, sfx persists',
+        settingsTruth({ muted: true }).sfxMute.persisted === true &&
+        settingsTruth({}).musicVolumeMute.persisted === false &&
+        settingsTruth({}).radioVolume.ducked === false);
+      ok('limiter truth flags missing trust as bypass risk',
+        limiterTruth({}).bypassRisk === true &&
+        limiterTruth({ trust: { loopWrap: true,
+          warmMode: 'native' } }).bypassRisk === false);
+      ok('voice census worst case exceeds soft budget honestly',
+        voiceWorstCase() > CAPS.voiceSoft &&
+        VOICE_CENSUS.length >= 12);
+      var offStub = create({ enabled: false,
+        context: function () { return {}; } });
+      ok('flag-off guards are exact pass-through',
+        offStub.loopGain('engine_idle_loop', 0.2,
+          { rsPlaying: true }) === null &&
+        offStub.effectAllowed('siren', { sirenGain: 1 }) === true &&
+        offStub.ambientAllowed({ inside: true }) === true &&
+        offStub.beepAllowed(0, 1) === true &&
+        offStub.sceneTick({ acState: 'running', acTime: 9 }) ===
+          false);
+      ok('journal bounded and census tables present',
+        stub.state().journal.length <= CAPS.journal &&
+        LIMITER_CENSUS.length >= 12 &&
+        INTERIOR_PLAN.length >= 8 && RESIDUAL.length >= 4);
+      var failed = checks.filter(function (c) { return !c.ok; });
+      return { ok: failed.length === 0, checks: checks,
+        passed: checks.length - failed.length,
+        failed: failed.length };
+    }
+    return { version: VERSION, killKey: KILL_KEY,
+      loopGain: loopGain, effectAllowed: effectAllowed,
+      beepAllowed: beepAllowed, ambientAllowed: ambientAllowed,
+      motorAfter: motorAfter, sceneTick: sceneTick,
+      markWrap: function (name, on) { wraps[name] = !!on; },
+      setEnabled: function (on) { enabled = !!on; return enabled; },
+      isDistrictCapped: function () { return districtCapped; },
+      state: state, selfTest: selfTest };
+  }
+
+  var core = { create: create, priorityOf: priorityOf,
+    duckFor: duckFor, districtFactor: districtFactor,
+    engineTruth: engineTruth, voiceTotal: voiceTotal,
+    voiceWorstCase: voiceWorstCase, settingsTruth: settingsTruth,
+    limiterTruth: limiterTruth, version: VERSION,
+    killKey: KILL_KEY, caps: CAPS, limiterCensus: LIMITER_CENSUS,
+    voiceCensus: VOICE_CENSUS, interiorPlan: INTERIOR_PLAN,
+    residual: RESIDUAL, ownerDecisions: OWNER_DECISIONS };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { core: core };
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave14Audio) return;
+
+  var killed = false;
+  try {
+    killed = typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killed = false; }
+
+  var cachedSoundVoices = 0, lastSoundAt = -10;
+  function hostContext(full) {
+    var c = { inside: false, venueKind: null, chase: false,
+      phone: false, driving: false, custody: false,
+      muted: false, acState: null, acTime: 0, rsPlaying: false,
+      packGain: 0, synthGain: 0, sirenGain: 0,
+      voices: { nr62: 0, nr84: 0, nrSound: 0 },
+      trust: null, place: null, radio: null };
+    try {
+      if (typeof AC !== 'undefined' && AC) {
+        c.acState = AC.state;
+        c.acTime = num(AC.currentTime, 0);
+      }
+    } catch (e) {}
+    try {
+      if (typeof S !== 'undefined' && S) c.muted = !!S.muted;
+    } catch (e) {}
+    try {
+      c.inside = !!(typeof NR98 !== 'undefined' && NR98 &&
+        NR98.active);
+      if (c.inside && typeof NR11 !== 'undefined' && NR11 &&
+          NR11.venue) c.venueKind = str(NR11.venue.kind, 32) || null;
+    } catch (e) {}
+    try {
+      c.chase = !!((typeof police !== 'undefined' && police &&
+        police.mode === 'chase') ||
+        (typeof police2 !== 'undefined' && police2 &&
+          police2.mode === 'backup'));
+    } catch (e) {}
+    try {
+      c.phone = !!(typeof phoneOpen !== 'undefined' && phoneOpen);
+    } catch (e) {}
+    try {
+      c.driving = !(typeof footMode !== 'undefined' && footMode);
+    } catch (e) {}
+    try {
+      c.custody = !!((typeof custody !== 'undefined' && custody) ||
+        (typeof arrestSeq !== 'undefined' && arrestSeq));
+    } catch (e) {}
+    try {
+      c.rsPlaying = !!(window.__RS43 && window.__RS43.playing);
+    } catch (e) {}
+    try {
+      if (typeof NR84SFX !== 'undefined' && NR84SFX) {
+        c.voices.nr84 = num(NR84SFX.voices, 0);
+        var loops = NR84SFX.loops || {};
+        Object.keys(ENGINE_KEYS).forEach(function (key) {
+          var q = loops[key];
+          if (q && q.g && q.g.gain) {
+            c.packGain = Math.max(c.packGain, num(q.g.gain.value, 0));
+          }
+        });
+        var sirenLoop = loops.two_tone_loop;
+        if (sirenLoop && sirenLoop.g && sirenLoop.g.gain) {
+          c.sirenGain = Math.max(c.sirenGain,
+            num(sirenLoop.g.gain.value, 0) / 1.6);
+        }
+      }
+    } catch (e) {}
+    try {
+      if (typeof NR62 !== 'undefined' && NR62) {
+        c.voices.nr62 = num(NR62.voices, 0);
+      }
+    } catch (e) {}
+    try {
+      if (typeof engGain !== 'undefined' && engGain &&
+          engGain.gain) c.synthGain = num(engGain.gain.value, 0);
+    } catch (e) {}
+    try {
+      if (typeof P49S !== 'undefined' && P49S) {
+        c.sirenGain = Math.max(c.sirenGain, num(P49S.gain, 0));
+      }
+    } catch (e) {}
+    c.voices.nrSound = cachedSoundVoices;
+    if (!full) return c;
+    try {
+      if (window.__NRSound && window.__NRSound.state) {
+        c.voices.nrSound = num(window.__NRSound.state().voices, 0);
+        cachedSoundVoices = c.voices.nrSound;
+      }
+    } catch (e) {}
+    try {
+      if (window.__NRTrust && window.__NRTrust.state) {
+        c.trust = window.__NRTrust.state();
+      }
+    } catch (e) {}
+    try {
+      if (window.__NRPlaceAudio && window.__NRPlaceAudio.state) {
+        var p = window.__NRPlaceAudio.state();
+        c.place = { bed: p.bed || null, muffled: !!p.muffled,
+          muffleMode: p.muffleMode || null,
+          duck: num(p.duck, 1) };
+      }
+    } catch (e) {}
+    try {
+      if (window.__RD69 && window.__RD69.state) {
+        var r = window.__RD69.state();
+        c.radio = { on: !!r.on, playing: r.cur >= 0 && !r.paused,
+          volume: num(r.volume, 0), ducked: false };
+      }
+    } catch (e) {}
+    return c;
+  }
+  function ramp(param, target, tau) {
+    try {
+      if (typeof AC !== 'undefined' && AC && param &&
+          param.setTargetAtTime) {
+        param.setTargetAtTime(target, AC.currentTime, tau);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function hostApplyCaps(caps, c) {
+    var applied = 0;
+    try {
+      if (typeof A6 !== 'undefined' && A6 && A6.audio &&
+          A6.audio.nodes && A6.audio.nodes.master &&
+          A6.audio.nodes.master.gain) {
+        var param = A6.audio.nodes.master.gain;
+        if (Math.abs(num(param.value, 0) - caps.district) > 0.02) {
+          if (ramp(param, caps.district, 0.25)) applied++;
+        }
+      }
+    } catch (e) {}
+    if (caps.near !== null) {
+      try {
+        if (typeof NR62 !== 'undefined' && NR62 &&
+            Array.isArray(NR62.near)) {
+          NR62.near.forEach(function (voice) {
+            if (voice && voice.g && voice.g.gain &&
+                num(voice.g.gain.value, 0) > caps.near) {
+              if (ramp(voice.g.gain, caps.near, 0.13)) applied++;
+            }
+          });
+        }
+      } catch (e) {}
+    }
+    if (caps.synthSiren !== null) {
+      try {
+        if (typeof P49S !== 'undefined' && P49S &&
+            P49S.gainNode && P49S.gainNode.gain &&
+            num(P49S.gainNode.gain.value, 0) > caps.synthSiren) {
+          if (ramp(P49S.gainNode.gain, caps.synthSiren, 0.18)) {
+            applied++;
+          }
+        }
+      } catch (e) {}
+    }
+    void c;
+    return applied;
+  }
+
+  var api = create({ enabled: !killed, context: function () { return hostContext(true); },
+    zeroSynth: function () {
+      try {
+        if (typeof engGain !== 'undefined' && engGain &&
+            engGain.gain) engGain.gain.value = 0;
+      } catch (e) {}
+    },
+    ensureBus: function () {
+      try {
+        if (typeof AC !== 'undefined' && AC &&
+            AC.state === 'running' &&
+            typeof nr62Bus === 'function') {
+          return !!nr62Bus();
+        }
+      } catch (e) {}
+      return false;
+    },
+    applyCaps: hostApplyCaps });
+  window.__NRWave14Audio = api;
+  if (killed) return; /* exact-off: stub only, nothing installed */
+
+  var restores = [], lastMotorAt = -10, lastSceneAt = -10;
+  function wrapBinding(name, get, set, make) {
+    try {
+      var orig = get();
+      if (typeof orig !== 'function' || orig.__nrW14Wrapped) {
+        api.markWrap(name, typeof orig === 'function');
+        return;
+      }
+      var wrapped = make(orig);
+      wrapped.__nrW14Wrapped = true;
+      set(wrapped);
+      restores.push({ get: get, set: set, orig: orig,
+        wrapped: wrapped });
+      api.markWrap(name, true);
+    } catch (e) { api.markWrap(name, false); }
+  }
+
+  wrapBinding('nrPackLoop',
+    function () { return nrPackLoop; },
+    function (v) { nrPackLoop = v; },
+    function (orig) {
+      return function (key, gain, rate) {
+        var scaled = api.loopGain(key, gain, hostContext(false));
+        return orig.call(this, key,
+          scaled === null ? gain : scaled, rate);
+      };
+    });
+  wrapBinding('nr62Motor',
+    function () { return nr62Motor; },
+    function (v) { nr62Motor = v; },
+    function (orig) {
+      return function () {
+        var ret = orig.apply(this, arguments);
+        try {
+          if (typeof AC !== 'undefined' && AC &&
+              AC.currentTime - lastMotorAt > 0.1) {
+            lastMotorAt = AC.currentTime;
+            api.motorAfter(hostContext(false));
+          }
+        } catch (e) {}
+        return ret;
+      };
+    });
+  wrapBinding('nr62Effect',
+    function () { return nr62Effect; },
+    function (v) { nr62Effect = v; },
+    function (orig) {
+      return function (name) {
+        if (!api.effectAllowed(name, hostContext(false))) return;
+        return orig.apply(this, arguments);
+      };
+    });
+  wrapBinding('beep',
+    function () { return beep; },
+    function (v) { beep = v; },
+    function (orig) {
+      return function (f, t0, d) {
+        var now = 0;
+        try {
+          if (typeof AC !== 'undefined' && AC) {
+            now = num(AC.currentTime, 0) + num(t0, 0);
+          }
+        } catch (e) {}
+        if (!api.beepAllowed(now, d)) return;
+        return orig.apply(this, arguments);
+      };
+    });
+  wrapBinding('nr11Ambient',
+    function () { return nr11Ambient; },
+    function (v) { nr11Ambient = v; },
+    function (orig) {
+      return function () {
+        if (!api.ambientAllowed(hostContext(false))) return;
+        return orig.apply(this, arguments);
+      };
+    });
+  wrapBinding('nr62Scene',
+    function () { return nr62Scene; },
+    function (v) { nr62Scene = v; },
+    function (orig) {
+      return function () {
+        var ret = orig.apply(this, arguments);
+        try {
+          if (typeof AC !== 'undefined' && AC &&
+              AC.currentTime - lastSoundAt > 0.5 &&
+              window.__NRSound && window.__NRSound.state) {
+            lastSoundAt = AC.currentTime;
+            cachedSoundVoices =
+              num(window.__NRSound.state().voices, 0);
+          }
+        } catch (e) {}
+        try {
+          if (typeof AC !== 'undefined' && AC &&
+              AC.currentTime - lastSceneAt > 0.1) {
+            lastSceneAt = AC.currentTime;
+            api.sceneTick(hostContext(false));
+          }
+        } catch (e) {}
+        return ret;
+      };
+    });
+
+  api.off = function () {
+    api.setEnabled(false);
+    restores.slice().reverse().forEach(function (r) {
+      try {
+        if (r.get() === r.wrapped) r.set(r.orig);
+      } catch (e) { /* a later wrap owns the seam; leave chain */ }
+    });
+    restores = [];
+    try {
+      if (api.isDistrictCapped() && typeof A6 !== 'undefined' &&
+          A6 && A6.audio && A6.audio.nodes &&
+          A6.audio.nodes.master) {
+        ramp(A6.audio.nodes.master.gain, CAPS.ls6Base, 0.25);
+      }
+    } catch (e) {}
+    return true;
+  };
+})();
+
+/* Northern Reign TEST-BUILD Wave 14 Lane UI/ACCESSIBILITY
+   (__NRWave14UI 'wave14-ui-1'). Spec 19, audit/19-ui.md,
+   Wave 5 UI shell + Wave 5 hotfix (Tasks top-centre solver,
+   Edit HUD in Settings), race/DESIGN.md Wave 14 HUD item.
+   Splice raw inside the main closure immediately before the
+   last gameReady line, after the Wave 5 shell/hotfix and the
+   Wave 12/13 race layers, so every wrap here is outermost.
+   Scope is presentation truth only: no gameplay, money, Heat,
+   pace, payout or timer value is created or changed. The
+   objective suffix only re-states timer/payout fields that
+   already exist on the live job object; a field that is not
+   present is never invented.
+   Kill switch: localStorage 'dale.wave14UIEnabled.v1' === '0'
+   (default ON) = exact-off inert stub: no wraps, listeners,
+   observers, style, unit registration, reparenting or storage
+   writes. That kill key is the only storage-key literal in
+   this file. No new save keys or sections: the race HUD spot
+   rides the existing S.ui.pos map (verified in source, the
+   movable-layout position map) under one new subkey 'race',
+   preserved across the shipped pos sanitiser by the
+   ensureGoods wrap below and validated/clamped here exactly
+   like the shipped keys; older builds delete the unknown
+   subkey and lose only the race spot. Accessibility choices
+   are read from the existing Wave 5 shell body classes
+   (text scale / contrast / reduce motion) and the existing
+   left-handed body class; this layer stores none of them.
+   No timers, no geometry/textures, no new visible DOM (one
+   scoped stylesheet; existing race/phone/feed elements are
+   reused, race chips are reparented into the game root so
+   they rotate, dodge and drag in local HUD space). Parley is
+   untouched: no interact-bar reads or writes in JS or CSS,
+   no gate wrap; the panel still never auto-pops. */
+(function () {
+  'use strict';
+  var VERSION = 'wave14-ui-1';
+  var KILL_KEY = 'dale.wave14UIEnabled.v1';
+  var RACE_IDS = ['cr64Hud', 'w12RaceHud', 'cr64Chip'];
+  var PREVIEW_TEXT = '🏁 Race HUD — drag me';
+
+  /* Settings copy truth pass: exact shipped strings (verified
+     in the Wave 13 file) mapped to scope-honest copy. The
+     shipped panel contradicted itself (kept with your run vs
+     session only) and still pointed at Pause-only layout
+     editing after Edit HUD landed in Settings. Originals are
+     restored on off(). */
+  var COPY_FIXES = [
+    { from: 'The side feed can\'t be hidden — it carries ANPR ' +
+        'and custody alerts. UI choices apply straight away ' +
+        'and are kept with your run.',
+      to: 'The side feed can\'t be hidden — it carries ANPR ' +
+        'and custody alerts. HUD size, layout and ' +
+        'accessibility choices apply straight away and are ' +
+        'kept on this device / with your run.' },
+    { from: 'Moving the HUD pieces themselves is done ' +
+        'in-game: Pause → Edit Layout, then drag them where ' +
+        'you want them.',
+      to: 'Moving the HUD pieces: Edit HUD at the top of ' +
+        'Settings, or Pause → Edit Layout in-game. The race ' +
+        'HUD piece is in there too.' },
+    { from: 'Music and game sound are separate controls — ' +
+        'the slider and mute here only affect Privacy, the ' +
+        'menu theme, never the Nokia, calls or effects. ' +
+        'Like the game\'s other options, settings last for ' +
+        'this session.',
+      to: 'Music and game sound are separate controls — ' +
+        'the slider and mute here only affect Privacy, the ' +
+        'menu theme, never the Nokia, calls or effects. ' +
+        'Music volume lasts for this session; HUD and ' +
+        'accessibility choices are kept (above).' }
+  ];
+
+  /* Every-control-works census outcome for this lane
+     (verified in source; see NOTES.md for the full table).
+     Dead surfaces stay hidden by shipped CSS and are never
+     resurrected here; the one handler-less button inside a
+     hidden card is flagged, not wired to invented behaviour. */
+  var CONTROL_CENSUS = [
+    'mbMulti/mbAch: dead doors, hidden by Wave 5 shell',
+    'callCard/callBanner/jobCard: hidden by shipped CSS, ' +
+      'Nokia is the live call surface, never resurrected',
+    'jobDecline: no handler anywhere, inside hidden ' +
+      'jobCard; owner flag, not wired to invented behaviour',
+    'objToggle: inside hidden objWrap; visible objective ' +
+      'collapses with Tasks head, toggle left inert',
+    'nkPad digits: only 2/5/8 acted at home, dirs in ' +
+      'Snake; every other key now beeps (diegetic dial tone)',
+    'nkGreen: only answered calls; now mirrors the left ' +
+      'soft key in every phone view',
+    'feed41Btn/h24HistBtn: shrunk to 28px by a later ' +
+      'layer; restored to the 44px floor',
+    'cr64 pick/go/quit + Street Circuit pause/recover/' +
+      'quit/item/drift: below 44px; raised to the floor',
+    'race chips: fixed top-centre over the Tasks solver ' +
+      'spot; now root-local, dodging Tasks, Edit HUD unit'
+  ];
+
+  var OWNER_FLAGS = [
+    { id: 'dead-doors',
+      shipped: 'Multiplayer/Achievements hidden by shell',
+      question: 'remove for good, or keep as promise?' },
+    { id: 'hidden-cards',
+      shipped: 'call/job cards hidden, Nokia canonical; ' +
+        'jobDecline handler-less inside hidden card',
+      question: 'delete the dead cards, or revive one?' },
+    { id: 'race-pos-subkey',
+      shipped: 'S.ui.pos.race preserved by this layer; ' +
+        'menu-preview spot does not survive a reload ' +
+        'before a run (mirror whitelist drops it)',
+      question: 'HQ: add race to the two shipped pos ' +
+        'whitelists at integration?' },
+    { id: 'objective-payout',
+      shipped: 'suffix shows payout only when the live ' +
+        'job object carries one; legacy courier/fraud/' +
+        'debt/chop show timer only, never an invented £',
+      question: 'want offer payout carried onto the job?' },
+    { id: 'keypad-digits',
+      shipped: 'dead digits beep only',
+      question: 'dial-a-contact jump, or keep diegetic?' },
+    { id: 'accessibility-first-run',
+      shipped: 'text/contrast/motion in Settings only',
+      question: 'offer at first run?' }
+  ];
+
+  function isObj(v) {
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  function num(v, d) {
+    v = Number(v);
+    return isFinite(v) ? v : d;
+  }
+  function clamp(v, lo, hi) {
+    return hi < lo ? lo : Math.max(lo, Math.min(hi, v));
+  }
+
+  /* ---- pure core (exported for the self-test) ---- */
+
+  /* Timer/payout truth suffix. Only fields already present
+     on the job object are stated; text that already carries
+     the timer or the £ figure is not duplicated. */
+  function objectiveSuffix(text, jobLike) {
+    if (!isObj(jobLike)) return '';
+    var out = '';
+    var t = num(jobLike.timeLeft, NaN);
+    if (isFinite(t) && t > 0) {
+      var ts = Math.ceil(t) + 's';
+      if (String(text || '').indexOf(ts) < 0) out += ' · ' + ts;
+    }
+    var p = num(jobLike.payout, NaN);
+    if (isFinite(p) && p > 0) {
+      var ps = '£' + Math.round(p);
+      if (String(text || '').indexOf(ps) < 0) out += ' · ' + ps;
+    }
+    return out;
+  }
+
+  /* Race spot validation, mirroring the shipped pos
+     sanitiser (finite numbers, clamped 0-100). Corrupt
+     entries are dropped, never preserved. */
+  function sanitizeRacePos(p) {
+    if (!isObj(p) || typeof p.x !== 'number' ||
+        typeof p.y !== 'number' || !isFinite(p.x) ||
+        !isFinite(p.y)) return null;
+    return { x: clamp(p.x, 0, 100), y: clamp(p.y, 0, 100) };
+  }
+
+  /* Default race-chip placement in LOCAL HUD space: centred
+     under the Tasks panel (the hotfix solver keeps Tasks
+     top-centre clear of every primary control; the race chip
+     dodges Tasks instead of fighting the solver), clamped
+     inside root-minus-safe-area. A user-saved spot always
+     wins and never reaches this function. */
+  function racePlacement(inp) {
+    inp = inp || {};
+    var root = inp.root || { w: 844, h: 390 };
+    var size = inp.size || { w: 260, h: 44 };
+    var tasks = inp.tasks || null;
+    var safe = inp.safe || {};
+    var il = Math.max(4, num(safe.left, 0));
+    var ir = Math.max(4, num(safe.right, 0));
+    var it = Math.max(4, num(safe.top, 0));
+    var ib = Math.max(4, num(safe.bottom, 0));
+    var cx = tasks ? tasks.x + tasks.w / 2 : root.w / 2;
+    var x = cx - size.w / 2;
+    var y = tasks ? tasks.y + tasks.h + 8 : it + 54;
+    x = clamp(x, il, Math.max(il, root.w - ir - size.w));
+    y = clamp(y, it, Math.max(it, root.h - ib - size.h));
+    if (tasks && y < tasks.y + tasks.h &&
+        x < tasks.x + tasks.w && x + size.w > tasks.x) {
+      y = clamp(tasks.y + tasks.h + 8, it,
+        Math.max(it, root.h - ib - size.h));
+    }
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+
+  /* Phone keypad truth: which keys already act in each
+     view (shipped handler), so the beep only fills the
+     genuinely dead keys and never doubles a live one. */
+  function keypadActs(view, key, snake) {
+    if (snake) return key === '2' || key === '4' ||
+      key === '6' || key === '8';
+    if (view === 'home') return key === '2' || key === '5' ||
+      key === '8';
+    return false;
+  }
+  function stripSuffix(text) {
+    return String(text || '')
+      .replace(/ · \d+s( · £\d+)?$/, '')
+      .replace(/ · £\d+$/, '');
+  }
+  var DIAL_HZ = { '1': 697, '2': 770, '3': 852, '4': 697,
+    '5': 770, '6': 852, '7': 697, '8': 770, '9': 852,
+    '*': 941, '0': 941, '#': 941 };
+
+  var CSS = [
+    'body.nr-w14-ui #root #cr64Hud,body.nr-w14-ui #root ' +
+      '#w12RaceHud,body.nr-w14-ui #root #cr64Chip' +
+      '{position:absolute;z-index:92;max-width:94%;' +
+      'box-sizing:border-box;font-size:calc(14px * ' +
+      'var(--nrUiText,1))}',
+    'body.nr-w14-ui #root #cr64Chip{min-height:44px;' +
+      'align-items:center;cursor:pointer}',
+    'body.nr-w14-ui #cr64Hud button,body.nr-w14-ui ' +
+      '#w12RaceHud button{min-height:44px;min-width:44px;' +
+      'font-size:calc(13px * var(--nrUiText,1))}',
+    'body.nr-w14-ui #cr64Panel{max-height:calc(100% - ' +
+      '16px);font-size:calc(14px * var(--nrUiText,1))}',
+    'body.nr-w14-ui #cr64Panel button.pick,body.nr-w14-ui ' +
+      '#cr64Panel button.go,body.nr-w14-ui #cr64Panel ' +
+      'button.x{min-height:44px;font-size:calc(14px * ' +
+      'var(--nrUiText,1))}',
+    'body.nr-w14-ui #feed41Btn,body.nr-w14-ui #h24HistBtn' +
+      '{height:auto!important;min-height:44px!important;' +
+      'min-width:44px;font-size:calc(12.5px * ' +
+      'var(--nrUiText,1))!important;padding:6px 12px!important}',
+    'body.nr-w14-ui #h24HistPanel{left:calc(8px + ' +
+      'var(--sal,0px));max-height:min(320px,calc(100% - ' +
+      '190px))}',
+    'body.nr-w14-ui #h24HistPanel .hh-item{font-size:' +
+      'calc(12.5px * var(--nrUiText,1))}',
+    'body.nr-w14-ui #statusDrawer .dItem,body.nr-w14-ui ' +
+      '#stockPanel,body.nr-w14-ui #combatPanel{font-size:' +
+      'calc(13px * var(--nrUiText,1))}',
+    'body.nr-w14-ui #dscStats>div{font-size:calc(14px * ' +
+      'var(--nrUiText,1))}',
+    'body.nr-w14-ui #dscRank{font-size:calc(24px * ' +
+      'var(--nrUiText,1))!important}',
+    'body.nr-w14-ui #dscCP,body.nr-w14-ui #nr81RaceFeed,' +
+      'body.nr-w14-ui #nr81RaceTiming{font-size:calc(12px * ' +
+      'var(--nrUiText,1))}',
+    'body.nr-w14-ui #dscSpeed{font-size:calc(20px * ' +
+      'var(--nrUiText,1))}',
+    'body.nr-w14-ui #dscPause,body.nr-w14-ui #dscReset,' +
+      'body.nr-w14-ui #dscQuit,body.nr-w14-ui #dscCam' +
+      '{min-height:44px;min-width:44px;font-size:calc(12px * ' +
+      'var(--nrUiText,1))}',
+    'body.nr-w14-ui #dscItem,body.nr-w14-ui #dscDrift' +
+      '{min-height:44px}',
+    'body.nr-w14-ui #dscPanel select,body.nr-w14-ui ' +
+      '#dscPanel button{min-height:44px}',
+    'body.nr-w14-ui .nk-soft{font-size:calc(13px * ' +
+      'var(--nrUiText,1))}',
+    'body.nr-w14-ui.nr-ui-contrast #root #cr64Hud,' +
+      'body.nr-w14-ui.nr-ui-contrast #root #w12RaceHud,' +
+      'body.nr-w14-ui.nr-ui-contrast #root #cr64Chip,' +
+      'body.nr-w14-ui.nr-ui-contrast #cr64Panel,' +
+      'body.nr-w14-ui.nr-ui-contrast #dscStats>div,' +
+      'body.nr-w14-ui.nr-ui-contrast #h24HistPanel' +
+      '{background:rgba(4,7,10,.96)!important;' +
+      'border-color:rgba(255,255,255,.45)!important;' +
+      'color:#fff!important}',
+    'body.nr-w14-ui.nr-ui-reduce-motion #root #cr64Hud *,' +
+      'body.nr-w14-ui.nr-ui-reduce-motion #root #w12RaceHud *,' +
+      'body.nr-w14-ui.nr-ui-reduce-motion #cr64Panel *,' +
+      'body.nr-w14-ui.nr-ui-reduce-motion #dscOverlay *,' +
+      'body.nr-w14-ui.nr-ui-reduce-motion #phoneScreen *,' +
+      'body.nr-w14-ui.nr-ui-reduce-motion #sideFeed *,' +
+      'body.nr-w14-ui.nr-ui-reduce-motion #tasksPanel *' +
+      '{animation:none!important;transition:none!important}',
+    'body.nr-w14-ui.h24-lefty #dscJoy{left:auto;' +
+      'right:calc(18px + var(--sar,0px))}',
+    'body.nr-w14-ui.h24-lefty #dscPedals{right:auto;' +
+      'left:calc(16px + var(--sal,0px))}',
+    'body.nr-w14-ui.h24-lefty #dscItem{right:auto;' +
+      'left:calc(16px + var(--sal,0px))}',
+    'body.nr-w14-ui.h24-lefty #dscDrift{right:auto!important;' +
+      'left:calc(16px + var(--sal,0px))!important}',
+    'body.nr-w14-ui :is(#cr64Chip,[role="button"])' +
+      ':focus-visible{outline:3px solid #efd084;' +
+      'outline-offset:2px}'
+  ].join('\n');
+
+  function create(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var counts = { objectiveSuffix: 0, tasksSuffix: 0,
+      raceDodges: 0, racePreserved: 0, keyBeeps: 0,
+      greenParity: 0, copyFixes: 0, errors: 0 };
+    var wraps = {};
+    function err() { counts.errors++; }
+    var api = {
+      version: VERSION,
+      enabled: function () { return enabled; },
+      setEnabled: function (v) { enabled = !!v; },
+      counts: counts,
+      wraps: wraps,
+      markWrap: function (k, v) { wraps[k] = !!v; },
+      err: err,
+      objectiveSuffix: objectiveSuffix,
+      stripSuffix: stripSuffix,
+      sanitizeRacePos: sanitizeRacePos,
+      racePlacement: racePlacement,
+      keypadActs: keypadActs,
+      state: function () {
+        return { version: VERSION, killKey: KILL_KEY,
+          enabled: enabled, wraps: wraps, counts: counts,
+          raceIds: RACE_IDS.slice(),
+          controlCensus: CONTROL_CENSUS.slice(),
+          ownerFlags: OWNER_FLAGS,
+          parley: 'untouched: no gate wrap, no ' +
+            'interact-bar reads or writes',
+          tasksSolver: 'preserved: Tasks never moved ' +
+            'by this layer, race chip dodges it' };
+      },
+      selfTest: function () {
+        var checks = [];
+        function ck(name, cond) {
+          checks.push({ name: name, ok: !!cond });
+        }
+        ck('kill-key', KILL_KEY ===
+          'dale.wave14UIEnabled.v1');
+        ck('suffix-timer-payout',
+          objectiveSuffix('JOB · Drop it',
+            { timeLeft: 86.2, payout: 150 }) ===
+            ' · 87s · £150');
+        ck('suffix-no-invented-payout',
+          objectiveSuffix('JOB · Pick up',
+            { timeLeft: 119.1 }) === ' · 120s');
+        ck('suffix-no-duplicate',
+          objectiveSuffix('JOB · 87s · £150',
+            { timeLeft: 86.2, payout: 150 }) === '');
+        ck('suffix-none', objectiveSuffix('x', null) === '' &&
+          objectiveSuffix('x', {}) === '');
+        ck('race-pos-sanitise',
+          sanitizeRacePos({ x: 120, y: -3 }).x === 100 &&
+          sanitizeRacePos({ x: 'a', y: 2 }) === null &&
+          sanitizeRacePos(null) === null);
+        var p1 = racePlacement({ root: { w: 844, h: 390 },
+          size: { w: 300, h: 44 },
+          tasks: { x: 296, y: 54, w: 252, h: 117 } });
+        ck('race-dodges-tasks', p1.y === 179 &&
+          p1.x === 272);
+        var p2 = racePlacement({ root: { w: 844, h: 390 },
+          size: { w: 300, h: 44 }, tasks: null });
+        ck('race-default-centre', p2.x === 272 && p2.y === 58);
+        var p3 = racePlacement({ root: { w: 360, h: 640 },
+          size: { w: 300, h: 44 },
+          tasks: { x: 54, y: 54, w: 252, h: 168 },
+          safe: { left: 20, right: 20 } });
+        ck('race-safe-clamp', p3.x >= 20 &&
+          p3.x + 300 <= 340 && p3.y === 230);
+        ck('keypad-truth', keypadActs('home', '2', false) &&
+          !keypadActs('home', '1', false) &&
+          keypadActs('snake', '4', true) &&
+          !keypadActs('jobs', '5', false));
+        ck('css-no-parley', CSS.indexOf('#interactBar') < 0);
+        ck('css-44-feed',
+          CSS.indexOf('#feed41Btn') >= 0 &&
+          CSS.indexOf('min-height:44px!important') >= 0);
+        ck('css-lefty-race',
+          CSS.indexOf('h24-lefty #dscJoy') >= 0 &&
+          CSS.indexOf('h24-lefty #dscPedals') >= 0);
+        ck('css-text-contrast-motion',
+          CSS.indexOf('--nrUiText') >= 0 &&
+          CSS.indexOf('nr-ui-contrast') >= 0 &&
+          CSS.indexOf('nr-ui-reduce-motion') >= 0);
+        ck('copy-fixes', COPY_FIXES.length === 3);
+        return { ok: checks.every(function (c) {
+          return c.ok;
+        }), checks: checks };
+      }
+    };
+    return api;
+  }
+
+  var core = { create: create,
+    objectiveSuffix: objectiveSuffix,
+    stripSuffix: stripSuffix,
+    sanitizeRacePos: sanitizeRacePos,
+    racePlacement: racePlacement,
+    keypadActs: keypadActs, CSS: CSS,
+    COPY_FIXES: COPY_FIXES };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { core: core };
+  }
+
+  /* ---- host adapter (browser / spliced closure only) ---- */
+  var root = typeof window !== 'undefined' ? window : null;
+  if (!root || typeof document === 'undefined') return;
+  if (root.__NRWave14UI) return;
+  var killed = false;
+  try {
+    killed = root.localStorage &&
+      root.localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killed = false; }
+  var api = create({ enabled: !killed });
+  root.__NRWave14UI = api;
+  if (killed) {
+    api.off = function () { return true; };
+    api.installed = false;
+    return;
+  }
+  api.installed = true;
+
+  function $(id) {
+    try { return document.getElementById(id); }
+    catch (e) { return null; }
+  }
+  function gS() {
+    try {
+      if (typeof S !== 'undefined' && S) return S;
+    } catch (e) {}
+    return null;
+  }
+  function gSideJob() {
+    try {
+      if (typeof sideJob !== 'undefined') return sideJob;
+    } catch (e) {}
+    return null;
+  }
+  function posMap() {
+    var s = gS();
+    if (!s || !isObj(s.ui) || !isObj(s.ui.pos)) return null;
+    return s.ui.pos;
+  }
+  function savedRacePos() {
+    var m = posMap();
+    return m ? sanitizeRacePos(m.race) : null;
+  }
+
+  var restores = [];
+  var listeners = [];
+  var observer = null;
+  var styleEl = null;
+  var copyOriginals = [];
+  var ariaOriginals = [];
+  var reparented = [];
+  var preview = null;
+  var unit = null;
+
+  function listen(target, type, fn, capture) {
+    if (!target || !target.addEventListener) return;
+    target.addEventListener(type, fn, !!capture);
+    listeners.push({ target: target, type: type, fn: fn,
+      capture: !!capture });
+  }
+  function setAria(el, name, value) {
+    if (!el || !el.setAttribute) return;
+    ariaOriginals.push({ el: el, name: name,
+      value: el.getAttribute ? el.getAttribute(name) : null });
+    el.setAttribute(name, value);
+  }
+  function wrapBinding(name, get, set, make) {
+    try {
+      var orig = get();
+      if (typeof orig !== 'function' || orig.__nrW14Wrapped) {
+        api.markWrap(name, typeof orig === 'function');
+        return;
+      }
+      var wrapped = make(orig);
+      wrapped.__nrW14Wrapped = true;
+      set(wrapped);
+      restores.push({ get: get, set: set, orig: orig,
+        wrapped: wrapped });
+      api.markWrap(name, true);
+    } catch (e) { api.err(); api.markWrap(name, false); }
+  }
+
+  /* ---- race HUD element: one Edit HUD unit, three live
+     chips (character race, mate race, challenge prompt)
+     plus the Street Circuit stats block share the spot. */
+  function isShown(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 &&
+      el.style.display !== 'none';
+  }
+  function raceEl() {
+    var hud = $('cr64Hud');
+    if (isShown(hud)) return hud;
+    var w12 = $('w12RaceHud');
+    if (isShown(w12)) return w12;
+    var stats = $('dscStats');
+    var overlay = $('dscOverlay');
+    if (stats && overlay && isShown(overlay)) return stats;
+    return hud || w12 || stats;
+  }
+  function reparentRace() {
+    var gameRoot = $('root');
+    if (!gameRoot) return;
+    RACE_IDS.forEach(function (id) {
+      var el = $(id);
+      if (el && el.parentNode !== gameRoot) {
+        reparented.push({ el: el, parent: el.parentNode });
+        gameRoot.appendChild(el);
+        if (id === 'w12RaceHud') {
+          setAria(el, 'role', 'status');
+        }
+      }
+    });
+  }
+  function localRect(el) {
+    var gameRoot = $('root');
+    if (!el || !gameRoot) return null;
+    var r = el.getBoundingClientRect();
+    var rr = gameRoot.getBoundingClientRect();
+    if (!r.width || !rr.width) return null;
+    var rot = document.documentElement.classList &&
+      document.documentElement.classList.contains('dale-rot');
+    if (rot) {
+      return { x: r.top - rr.top,
+        y: rr.width - (r.left - rr.left) - r.width,
+        w: r.height, h: r.width,
+        root: { w: rr.height, h: rr.width } };
+    }
+    return { x: r.left - rr.left, y: r.top - rr.top,
+      w: r.width, h: r.height,
+      root: { w: rr.width, h: rr.height } };
+  }
+  function safeInsets() {
+    var out = { left: 4, right: 4, top: 4, bottom: 4 };
+    try {
+      var cs = root.getComputedStyle(document.documentElement);
+      ['sal', 'sar', 'sat', 'sab'].forEach(function (k) {
+        var n = parseFloat(cs.getPropertyValue('--' + k));
+        if (isFinite(n) && n > 0) {
+          if (k === 'sal') out.left = n;
+          if (k === 'sar') out.right = n;
+          if (k === 'sat') out.top = n;
+          if (k === 'sab') out.bottom = n;
+        }
+      });
+    } catch (e) {}
+    return out;
+  }
+  function editing() {
+    try {
+      return !!(root.__daleLayout &&
+        root.__daleLayout.editing &&
+        root.__daleLayout.editing());
+    } catch (e) { return false; }
+  }
+  function placeRaceChips() {
+    if (!api.enabled() || editing() || savedRacePos()) return;
+    RACE_IDS.forEach(function (id) {
+      var el = $(id);
+      if (!isShown(el)) return;
+      var lr = localRect(el);
+      var tasksEl = $('tasksPanel');
+      var tr = tasksEl && isShown(tasksEl)
+        ? localRect(tasksEl) : null;
+      if (!lr) return;
+      var spot = racePlacement({ root: lr.root,
+        size: { w: lr.w, h: lr.h },
+        tasks: tr ? { x: tr.x, y: tr.y, w: tr.w, h: tr.h }
+          : null,
+        safe: safeInsets() });
+      var left = spot.x + 'px';
+      var top = spot.y + 'px';
+      if (el.style.getPropertyValue('left') !== left ||
+          el.style.getPropertyValue('top') !== top) {
+        el.style.setProperty('left', left, 'important');
+        el.style.setProperty('top', top, 'important');
+        el.style.setProperty('right', 'auto', 'important');
+        el.style.setProperty('bottom', 'auto', 'important');
+        el.style.setProperty('transform', 'none', 'important');
+        api.counts.raceDodges++;
+      }
+    });
+  }
+  function clearRaceInline(el) {
+    if (!el || !el.style) return;
+    ['left', 'top', 'right', 'bottom', 'transform']
+      .forEach(function (p) { el.style.removeProperty(p); });
+    if (el.classList) el.classList.remove('lay-moved');
+  }
+  function showPreview() {
+    var hud = $('cr64Hud');
+    if (!hud || preview) return;
+    if (isShown(hud) || isShown($('w12RaceHud'))) {
+      preview = { forced: false };
+      return;
+    }
+    preview = { forced: true, display: hud.style.display,
+      html: hud.innerHTML };
+    hud.innerHTML = '<span>' + PREVIEW_TEXT + '</span>';
+    hud.style.display = 'flex';
+    if (hud.classList) hud.classList.add('lay-unit');
+    try {
+      if (root.__daleLayout && root.__daleLayout.apply) {
+        root.__daleLayout.apply();
+      }
+    } catch (e) {}
+    if (!savedRacePos()) placeRaceChipsForce(hud);
+  }
+  function placeRaceChipsForce(el) {
+    var lr = localRect(el);
+    if (!lr) return;
+    var tasksEl = $('tasksPanel');
+    var tr = tasksEl && isShown(tasksEl)
+      ? localRect(tasksEl) : null;
+    var spot = racePlacement({ root: lr.root,
+      size: { w: lr.w, h: lr.h },
+      tasks: tr ? { x: tr.x, y: tr.y, w: tr.w, h: tr.h }
+        : null,
+      safe: safeInsets() });
+    el.style.setProperty('left', spot.x + 'px', 'important');
+    el.style.setProperty('top', spot.y + 'px', 'important');
+    el.style.setProperty('right', 'auto', 'important');
+    el.style.setProperty('bottom', 'auto', 'important');
+    el.style.setProperty('transform', 'none', 'important');
+  }
+  function hidePreview() {
+    if (!preview) return;
+    var p = preview;
+    preview = null;
+    if (!p.forced) return;
+    var hud = $('cr64Hud');
+    if (!hud) return;
+    hud.innerHTML = p.html;
+    hud.style.display = p.display || 'none';
+    if (hud.classList) hud.classList.remove('lay-unit');
+    if (!savedRacePos()) clearRaceInline(hud);
+  }
+
+  /* ---- install: style, aria, copy, unit, reparent ---- */
+  try {
+    if (document.body && document.body.classList) {
+      document.body.classList.add('nr-w14-ui');
+    }
+    styleEl = document.createElement('style');
+    styleEl.id = 'nrWave14UiStyle';
+    styleEl.textContent = CSS;
+    (document.head || document.body).appendChild(styleEl);
+  } catch (e) { api.err(); }
+
+  reparentRace();
+  try {
+    var chip = $('cr64Chip');
+    if (chip) {
+      setAria(chip, 'role', 'button');
+      setAria(chip, 'tabindex', '0');
+      setAria(chip, 'aria-label',
+        'Challenge this driver to a race');
+      listen(chip, 'keydown', function (e) {
+        if (e && (e.key === 'Enter' || e.key === ' ')) {
+          if (e.preventDefault) e.preventDefault();
+          if (chip.click) chip.click();
+        }
+      });
+    }
+    var hud0 = $('cr64Hud');
+    if (hud0) setAria(hud0, 'role', 'status');
+    var stats0 = $('dscStats');
+    if (stats0) {
+      setAria(stats0, 'aria-label',
+        'Race position, lap and time');
+    }
+    ['minimap', 'fullMap'].forEach(function (id) {
+      var cv = $(id);
+      if (cv) {
+        setAria(cv, 'role', 'img');
+        setAria(cv, 'aria-label', id === 'minimap'
+          ? 'Minimap of Rochdale streets around you'
+          : 'Full map of Rochdale');
+      }
+    });
+    var pad = $('nkPad');
+    if (pad && pad.querySelectorAll) {
+      var keys = pad.querySelectorAll('button');
+      for (var i = 0; i < keys.length; i++) {
+        setAria(keys[i], 'aria-label',
+          'Phone key ' + keys[i].getAttribute('data-k'));
+      }
+    }
+  } catch (e) { api.err(); }
+
+  try {
+    var panel = $('settingsPanel');
+    var notes = panel && panel.querySelectorAll
+      ? panel.querySelectorAll('p.small') : [];
+    for (var n = 0; n < notes.length; n++) {
+      for (var c = 0; c < COPY_FIXES.length; c++) {
+        if (notes[n].textContent === COPY_FIXES[c].from) {
+          copyOriginals.push({ el: notes[n],
+            text: notes[n].textContent });
+          notes[n].textContent = COPY_FIXES[c].to;
+          api.counts.copyFixes++;
+        }
+      }
+    }
+  } catch (e) { api.err(); }
+
+  try {
+    var layout = root.__daleLayout;
+    if (layout && Array.isArray(layout.units) &&
+        !layout.units.some(function (u) {
+          return u && u.key === 'race';
+        })) {
+      unit = { key: 'race', el: raceEl, imp: true };
+      layout.units.push(unit);
+      api.markWrap('raceUnit', true);
+    } else {
+      api.markWrap('raceUnit',
+        !!(layout && Array.isArray(layout.units)));
+    }
+  } catch (e) { api.err(); api.markWrap('raceUnit', false); }
+
+  /* ---- wraps (outermost; census in NOTES.md) ---- */
+  wrapBinding('ensureGoods',
+    function () { return ensureGoods; },
+    function (v) { ensureGoods = v; },
+    function (orig) {
+      return function () {
+        var m = posMap();
+        var keep = m ? sanitizeRacePos(m.race) : null;
+        var r = orig.apply(this, arguments);
+        try {
+          var m2 = posMap();
+          if (keep && m2 && !sanitizeRacePos(m2.race)) {
+            m2.race = keep;
+            api.counts.racePreserved++;
+          }
+        } catch (e) {}
+        return r;
+      };
+    });
+
+  function paintObjectiveTruth(shellText) {
+    var sj = gSideJob();
+    if (!sj) return;
+    var ol = $('objLine');
+    if (ol) {
+      var base = shellText
+        ? stripSuffix(shellText)
+        : stripSuffix(ol.textContent);
+      var suffix = objectiveSuffix(base, sj);
+      var want = base + suffix;
+      if (ol.textContent !== want) {
+        ol.textContent = want;
+        if (suffix) api.counts.objectiveSuffix++;
+      }
+    }
+    var visible = $('h24ObjLine');
+    if (visible && ol) {
+      var want = (ol.textContent || '')
+        .replace(/^[^\w]+/, '');
+      if (visible.textContent !== want) {
+        visible.textContent = want;
+      }
+    }
+  }
+  wrapBinding('updateObjective',
+    function () { return updateObjective; },
+    function (v) { updateObjective = v; },
+    function (orig) {
+      return function () {
+        var ol0 = $('objLine');
+        var shellText = ol0 &&
+          (ol0.textContent || '').indexOf('JOB ·') === 0
+          ? ol0.textContent : null;
+        var r = orig.apply(this, arguments);
+        try { paintObjectiveTruth(shellText); } catch (e) {}
+        return r;
+      };
+    });
+
+  wrapBinding('updateFixAHud',
+    function () { return updateFixAHud; },
+    function (v) { updateFixAHud = v; },
+    function (orig) {
+      return function () {
+        var r = orig.apply(this, arguments);
+        try {
+          var sj = gSideJob();
+          var list = $('taskList');
+          if (sj && list && list.querySelectorAll) {
+            var items = list.querySelectorAll('li');
+            for (var i = 0; i < items.length; i++) {
+              var txt = items[i].textContent || '';
+              if (txt.indexOf('Side job:') >= 0) {
+                var span = items[i].querySelectorAll
+                  ? items[i].querySelectorAll('span')[1]
+                  : null;
+                if (span) {
+                  var base = stripSuffix(span.textContent);
+                  var suffix = objectiveSuffix(base, sj);
+                  var want = base + suffix;
+                  if (span.textContent !== want) {
+                    span.textContent = want;
+                    if (suffix) api.counts.tasksSuffix++;
+                  }
+                }
+              }
+            }
+          }
+        } catch (e) {}
+        return r;
+      };
+    });
+
+  wrapBinding('renderPhone',
+    function () { return renderPhone; },
+    function (v) { renderPhone = v; },
+    function (orig) {
+      return function () {
+        var r = orig.apply(this, arguments);
+        try {
+          var view = null;
+          try {
+            if (typeof phoneView !== 'undefined') {
+              view = phoneView;
+            }
+          } catch (e) {}
+          var main = $('bigMain');
+          if (view === 'stock' && main &&
+              (main.textContent || '')
+                .indexOf('Weapon:') < 0) {
+            var s = gS();
+            var wname = null;
+            try {
+              if (typeof WEAPONS !== 'undefined' && s &&
+                  WEAPONS[s.weapon]) {
+                wname = WEAPONS[s.weapon].name;
+              }
+            } catch (e) {}
+            if (wname) {
+              main.textContent += '\nWeapon: ' + wname;
+            }
+          }
+          var softL = $('softL');
+          var green = $('nkGreen');
+          var red = $('nkRed');
+          if (green && softL) {
+            green.setAttribute('aria-label',
+              softL.textContent || 'Select');
+          }
+          if (red) {
+            var softR = $('softR');
+            red.setAttribute('aria-label',
+              (softR && softR.textContent) || 'Back');
+          }
+        } catch (e) {}
+        return r;
+      };
+    });
+
+  /* Layout API property wraps: apply re-places the race
+     chip after the shipped apply (saved spot wins inside
+     the shipped path; dodge only when unsaved), exit hides
+     the editor preview, reset clears every race chip. */
+  try {
+    var lay = root.__daleLayout;
+    if (lay) {
+      ['apply', 'exit', 'reset'].forEach(function (prop) {
+        var orig = lay[prop];
+        if (typeof orig !== 'function' ||
+            orig.__nrW14Wrapped) {
+          api.markWrap('layout.' + prop,
+            typeof orig === 'function');
+          return;
+        }
+        var wrapped = function () {
+          var r = orig.apply(this, arguments);
+          try {
+            if (prop === 'exit') hidePreview();
+            if (prop === 'reset') {
+              RACE_IDS.forEach(function (id) {
+                clearRaceInline($(id));
+              });
+              clearRaceInline($('dscStats'));
+            }
+            reparentRace();
+            placeRaceChips();
+          } catch (e) {}
+          return r;
+        };
+        wrapped.__nrW14Wrapped = true;
+        lay[prop] = wrapped;
+        restores.push({ obj: lay, prop: prop, orig: orig,
+          wrapped: wrapped });
+        api.markWrap('layout.' + prop, true);
+      });
+    }
+  } catch (e) { api.err(); }
+
+  /* ---- listeners: keypad beep, green parity, reset ---- */
+  try {
+    var padEl = $('nkPad');
+    listen(padEl, 'pointerdown', function (e) {
+      try {
+        var t = e && e.target;
+        var key = t && t.getAttribute
+          ? t.getAttribute('data-k') : null;
+        if (!key) return;
+        var view = null, snake = false;
+        try {
+          if (typeof phoneView !== 'undefined') {
+            view = phoneView;
+          }
+          if (typeof snakeOn !== 'undefined') {
+            snake = !!snakeOn;
+          }
+        } catch (err) {}
+        if (keypadActs(view, key, snake)) return;
+        if (typeof beep === 'function') {
+          beep(DIAL_HZ[key] || 770, 0, 0.09, 'sine', 0.06);
+          api.counts.keyBeeps++;
+        }
+      } catch (err) {}
+    });
+    var greenBtn = $('nkGreen');
+    listen(greenBtn, 'click', function () {
+      try {
+        var view = null;
+        try {
+          if (typeof phoneView !== 'undefined') {
+            view = phoneView;
+          }
+        } catch (e) {}
+        /* shipped green already answers a call; parity for
+           the views where it was a dead button */
+        if (view === 'jobs' &&
+            typeof acceptJob === 'function') {
+          acceptJob();
+          api.counts.greenParity++;
+        } else if (view === 'home' || view === 'games' ||
+                   view === 'settings') {
+          var ok = $('nkOk');
+          if (ok && ok.click) {
+            ok.click();
+            api.counts.greenParity++;
+          }
+        }
+      } catch (e) {}
+    });
+    var resetBtn = $('layoutResetBtn');
+    listen(resetBtn, 'click', function () {
+      try {
+        RACE_IDS.forEach(function (id) {
+          clearRaceInline($(id));
+        });
+        clearRaceInline($('dscStats'));
+        var m = posMap();
+        if (m) delete m.race;
+        if (editing() && preview && preview.forced) {
+          placeRaceChipsForce($('cr64Hud'));
+        } else placeRaceChips();
+      } catch (e) {}
+    });
+    var doneBtn = $('layoutDoneBtn');
+    listen(doneBtn, 'click', function () {
+      try { hidePreview(); placeRaceChips(); } catch (e) {}
+    });
+  } catch (e) { api.err(); }
+
+  /* ---- one observer: editor preview, race chip arrival
+     and show/hide, Tasks solver moves, weapon chip label.
+     Event-driven only; no timers in this layer. ---- */
+  try {
+    if (typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(function () {
+        try {
+          if (!api.enabled()) return;
+          reparentRace();
+          var body = document.body;
+          var inEdit = body && body.classList &&
+            body.classList.contains('lay-edit');
+          if (inEdit && !preview) showPreview();
+          if (!inEdit && preview) hidePreview();
+          placeRaceChips();
+          var weapon = $('nrGtaWeapon');
+          if (weapon) {
+            var label = 'Weapon: ' +
+              (weapon.textContent || '').trim() +
+              ' — tap to switch';
+            if (weapon.getAttribute('aria-label') !== label) {
+              weapon.setAttribute('aria-label', label);
+            }
+          }
+        } catch (e) {}
+      });
+      if (document.body) {
+        observer.observe(document.body,
+          { childList: true, attributes: true,
+            attributeFilter: ['class'] });
+      }
+      ['cr64Hud', 'cr64Chip', 'tasksPanel', 'nrGtaWeapon']
+        .forEach(function (id) {
+          var el = $(id);
+          if (el) {
+            observer.observe(el, { attributes: true,
+              attributeFilter: ['style', 'class'],
+              childList: true, characterData: true,
+              subtree: true });
+          }
+        });
+      api.markWrap('observer', true);
+    }
+  } catch (e) { api.err(); api.markWrap('observer', false); }
+
+  try { placeRaceChips(); } catch (e) {}
+
+  api.off = function () {
+    api.setEnabled(false);
+    try { hidePreview(); } catch (e) {}
+    if (observer) {
+      try { observer.disconnect(); } catch (e) {}
+      observer = null;
+    }
+    listeners.slice().reverse().forEach(function (h) {
+      try {
+        h.target.removeEventListener(h.type, h.fn, h.capture);
+      } catch (e) {}
+    });
+    listeners = [];
+    restores.slice().reverse().forEach(function (r) {
+      try {
+        if (r.get && r.set) {
+          if (r.get() === r.wrapped) r.set(r.orig);
+        } else if (r.obj && r.obj[r.prop] === r.wrapped) {
+          r.obj[r.prop] = r.orig;
+        }
+      } catch (e) {}
+    });
+    restores = [];
+    try {
+      var layout2 = root.__daleLayout;
+      if (layout2 && Array.isArray(layout2.units) && unit) {
+        var idx = layout2.units.indexOf(unit);
+        if (idx >= 0) layout2.units.splice(idx, 1);
+      }
+      unit = null;
+    } catch (e) {}
+    RACE_IDS.forEach(function (id) {
+      clearRaceInline($(id));
+    });
+    clearRaceInline($('dscStats'));
+    reparented.slice().reverse().forEach(function (r) {
+      try {
+        if (r.parent && r.el.parentNode !== r.parent) {
+          r.parent.appendChild(r.el);
+        }
+      } catch (e) {}
+    });
+    reparented = [];
+    copyOriginals.forEach(function (c) {
+      try { c.el.textContent = c.text; } catch (e) {}
+    });
+    copyOriginals = [];
+    ariaOriginals.slice().reverse().forEach(function (a) {
+      try {
+        if (a.value === null || a.value === undefined) {
+          a.el.removeAttribute(a.name);
+        } else a.el.setAttribute(a.name, a.value);
+      } catch (e) {}
+    });
+    ariaOriginals = [];
+    try {
+      if (styleEl && styleEl.remove) styleEl.remove();
+    } catch (e) {}
+    styleEl = null;
+    try {
+      if (document.body && document.body.classList) {
+        document.body.classList.remove('nr-w14-ui');
+      }
+    } catch (e) {}
+    api.installed = false;
+    return true;
+  };
+})();
+
+/* Northern Reign TEST-BUILD Wave 14 Lane PERF/DRAW-CAP
+   (__NRWave14Perf 'wave14-perf-1').
+   Problem: Wave 13 gameplay spawn draw 862-865, over the 860 hard
+   cap, vs same-session Wave 12 pair 848; heap 228 both; Wave 13
+   lanes add no submitted content (static census flat, zero scene
+   writes in all three modules). The sample itself shows the
+   mechanism: 862 / 1,503,971 tris flips mid-sample to 865 /
+   1,469,903 (+3 draws, -34,068 tris) inside ~5 rendered frames.
+   That signature is one crashfix-residency partition split landing
+   between frames: one always-submitted instanced set is replaced
+   by its in-frustum cells (draws up) and its far instances are
+   culled (tris down). Splits drip one per residency tick, the
+   queue order is deterministic, and neither probe recorded
+   partitionedSets at sample time, so the Wave 12/13 pair was
+   sampled at different partition progress. Draw at spawn is
+   therefore partition-progress dependent until the queue drains;
+   it is not a Wave 13 content regression. Full evidence in
+   NOTES.md.
+   Fix, two counted tiers on residency partition cells only
+   (direct scene children flagged by residency):
+   1. Opacity-zero cells hidden on the occlusion seam. Provably
+      invisible (same 0.004 threshold as the Wave 10 weather
+      hide), zero look risk. Wave 10 already hides these sets by
+      material, but its rescan lags new partition cells by up to
+      ~10 s, so freshly split weather cells submit at opacity 0
+      in exactly the sample window. This pass closes that lag.
+   2. Far cells hidden when the whole cell is beyond 2300u
+      (nearest edge, centre minus radius), restored inside
+      2100u. Radii mirror the shipped R1 chunk hide/restore, so
+      partition dressing stops submitting where R1 buildings
+      already stop. Look risk flagged in NOTES.md; tier counts
+      are reported separately so HQ can attribute the draw delta
+      and drop this tier alone if the phone verdict says so.
+   Ownership discipline: only cells this layer hid are ever
+   re-shown by this layer; cells hidden by weather/owner systems
+   are left exactly as found. If residency heal re-shows a cell
+   we hid, the next pass re-decides and counts a reassert.
+   Observer: a bounded ring (32) of governor + partition state,
+   sampled on the occlusion seam (no timers of our own), so a
+   split landing mid-sample is visible as partitionedSets +1
+   beside the draw/tris step instead of looking like a
+   regression. census() gives the draw census by bucket
+   (partition cells, weather material, kit/street/district,
+   cast, instanced, mesh) with ancestor-visible and
+   frustum-intersecting counts, on demand only.
+   Splice raw inside the main closure immediately before the
+   unique whole-line gameReady anchor, AFTER Wave 13 business,
+   so scene/camera/weather-material closure refs resolve and
+   this updateOcclusion wrap is outermost (inner chain first,
+   exactly once, arguments untouched). Register the kill key in
+   CONTRACTS + golden in the same change (C0.6).
+   Kill switch: localStorage 'dale.wave14PerfEnabled.v1'
+   === '0' (default ON) = exact-off inert stub: no wrap, no
+   hides, no storage writes; state()/selfTest()/census()
+   read-only only. That kill key is the only dale.* literal in
+   this file. No new save keys/sections/ui fields, no timers,
+   no content creation, no DOM nodes, no per-frame allocation
+   beyond the throttled cell pass over scene children.
+   Identifier census: the scene-object variable is `obj`
+   everywhere in this file. */
+(function () {
+  'use strict';
+  var VERSION = 'wave14-perf-1';
+  var KILL_KEY = 'dale.wave14PerfEnabled.v1';
+  var CAPS = { ring: 32, buckets: 24, cellPassEvery: 15,
+    observeEvery: 30, errors: 12 };
+  var OPACITY_EPS = 0.004;   /* Wave 10 weather-hide threshold */
+  var FAR_HIDE = 2300;       /* R1 chunk hide radius */
+  var FAR_SHOW = 2100;       /* R1 chunk restore radius */
+  var DRAW_CAP = 860;
+  var TRIS_CAP = 1532545;
+
+  function num(v, d) {
+    if (v === null || v === undefined) return d;
+    v = Number(v); return isFinite(v) ? v : d;
+  }
+
+  /* ---- pure helpers (node-testable) ---- */
+  function opacityInvisible(opacity) {
+    return typeof opacity === 'number' && isFinite(opacity) &&
+      opacity < OPACITY_EPS;
+  }
+  /* Cell decision. Input: {visible, hidByUs, hidKind, opacity,
+     nearest} where nearest is whole-cell nearest-edge distance
+     to camera (null = unknown sphere, never far-hidden).
+     Returns hide-opacity | hide-far | show | leave |
+     leave-other. leave-other = hidden by someone else; this
+     layer never re-shows what it did not hide. */
+  function decideCell(inp) {
+    var visible = !!inp.visible, hidByUs = !!inp.hidByUs;
+    var nearest = (typeof inp.nearest === 'number' &&
+      isFinite(inp.nearest)) ? inp.nearest : null;
+    if (opacityInvisible(inp.opacity)) {
+      if (visible) return 'hide-opacity';
+      return hidByUs ? 'leave' : 'leave-other';
+    }
+    if (nearest !== null && nearest > FAR_HIDE) {
+      if (visible) return 'hide-far';
+      return hidByUs ? 'leave' : 'leave-other';
+    }
+    if (!visible && hidByUs) {
+      if (nearest !== null && nearest < FAR_SHOW) return 'show';
+      /* Opacity restored while in the hysteresis band or with
+         unknown distance: show; a later pass far-hides again
+         only past FAR_HIDE. Far hides hold through the band. */
+      if (inp.hidKind === 'opacity') return 'show';
+      return 'leave';
+    }
+    if (!visible && !hidByUs) return 'leave-other';
+    return 'leave';
+  }
+  function isPartitionCell(obj) {
+    if (!obj) return false;
+    if (obj.userData && obj.userData.__nrResidencyCell) return true;
+    return typeof obj.name === 'string' &&
+      obj.name.indexOf('NRRES_CELL_') === 0;
+  }
+  function bucketOf(obj, weatherMats) {
+    if (isPartitionCell(obj)) return 'partition-cell';
+    var mats = obj.material ?
+      (Array.isArray(obj.material) ? obj.material : [obj.material]) : [];
+    if (weatherMats && weatherMats.length) {
+      for (var i = 0; i < mats.length; i++) {
+        if (weatherMats.indexOf(mats[i]) >= 0) return 'weather';
+      }
+    }
+    var name = obj.name || '';
+    if (name.indexOf('WAVE7KIT') === 0) return 'kit7';
+    if (name.indexOf('WAVE7_DISTRICT') === 0) return 'district7';
+    if (name.indexOf('NR_WAVE7') === 0) return 'street7';
+    if (name.indexOf('WAVE2KIT') === 0) return 'kit2';
+    if (obj.isSkinnedMesh) return 'cast-skinned';
+    if (obj.isSprite) return 'sprite';
+    if (obj.isInstancedMesh) return 'instanced';
+    var m = /^([A-Z][A-Z0-9]*)/.exec(name);
+    return m ? 'mesh:' + m[1] : 'mesh:(unnamed)';
+  }
+  function triCount(obj) {
+    var geo = obj && obj.geometry;
+    if (!geo) return 0;
+    var n = 0;
+    if (geo.index && geo.index.count) n = geo.index.count / 3;
+    else if (geo.attributes && geo.attributes.position) {
+      n = geo.attributes.position.count / 3;
+    }
+    if (obj.isInstancedMesh) n *= (obj.count || 0);
+    return Math.round(n);
+  }
+  /* Column-major 4x4 multiply: out = a * b (elements arrays). */
+  function multiplyMat4(a, b) {
+    var out = new Array(16);
+    for (var c = 0; c < 4; c++) {
+      for (var r = 0; r < 4; r++) {
+        var s = 0;
+        for (var k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+        out[c * 4 + r] = s;
+      }
+    }
+    return out;
+  }
+  function applyMat4(m, x, y, z) {
+    var w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    var iw = w ? 1 / w : 1;
+    return {
+      x: (m[0] * x + m[4] * y + m[8] * z + m[12]) * iw,
+      y: (m[1] * x + m[5] * y + m[9] * z + m[13]) * iw,
+      z: (m[2] * x + m[6] * y + m[10] * z + m[14]) * iw
+    };
+  }
+  function mat4Scale(m) {
+    var sx = Math.hypot(m[0], m[1], m[2]);
+    var sy = Math.hypot(m[4], m[5], m[6]);
+    var sz = Math.hypot(m[8], m[9], m[10]);
+    return Math.max(sx, sy, sz) || 1;
+  }
+  /* Six frustum planes [a,b,c,d] from a view-projection matrix
+     (column-major elements). Inside: a*x+b*y+c*z+d >= -radius. */
+  function frustumPlanes(m) {
+    var rows = [
+      [m[0], m[4], m[8], m[12]],
+      [m[1], m[5], m[9], m[13]],
+      [m[2], m[6], m[10], m[14]],
+      [m[3], m[7], m[11], m[15]]
+    ];
+    var combos = [[3, 0, 1], [3, 0, -1], [3, 1, 1],
+      [3, 1, -1], [3, 2, 1], [3, 2, -1]];
+    return combos.map(function (cb) {
+      var a = rows[cb[0]][0] + cb[2] * rows[cb[1]][0];
+      var b = rows[cb[0]][1] + cb[2] * rows[cb[1]][1];
+      var c = rows[cb[0]][2] + cb[2] * rows[cb[1]][2];
+      var d = rows[cb[0]][3] + cb[2] * rows[cb[1]][3];
+      var len = Math.hypot(a, b, c) || 1;
+      return [a / len, b / len, c / len, d / len];
+    });
+  }
+  function sphereInFrustum(planes, centre, radius) {
+    if (!planes || !centre) return null;
+    for (var i = 0; i < planes.length; i++) {
+      var p = planes[i];
+      if (p[0] * centre.x + p[1] * centre.y + p[2] * centre.z +
+          p[3] < -radius) return false;
+    }
+    return true;
+  }
+  function nearestEdge(centre, radius, cam) {
+    if (!centre || !cam) return null;
+    var d = Math.hypot(centre.x - cam.x, centre.z - cam.z);
+    return Math.max(0, d - (radius || 0));
+  }
+  /* Sample comparability: two governor samples only prove a
+     draw regression when both are fresh, same governor step,
+     and taken at the same partition progress. A partitionedSets
+     delta means the draw delta is split progress until proven
+     otherwise. */
+  function sampleVerdict(a, b) {
+    var reasons = [];
+    if (!a || !b) return { comparable: false,
+      reasons: ['missing-sample'] };
+    if (a.sampleStale !== false || b.sampleStale !== false) {
+      reasons.push('stale-sample');
+    }
+    if (a.step !== b.step) reasons.push('governor-step-differs');
+    if (typeof a.partitionedSets === 'number' &&
+        typeof b.partitionedSets === 'number' &&
+        a.partitionedSets !== b.partitionedSets) {
+      reasons.push('partition-progress-differs');
+    }
+    if (typeof a.partitionedSets !== 'number' ||
+        typeof b.partitionedSets !== 'number') {
+      reasons.push('partition-progress-unrecorded');
+    }
+    return { comparable: reasons.length === 0, reasons: reasons };
+  }
+  function capCheck(draw, tris) {
+    return { draw: draw, tris: tris,
+      drawCap: DRAW_CAP, trisCap: TRIS_CAP,
+      drawCapOk: typeof draw === 'number' && draw <= DRAW_CAP,
+      trisCapOk: typeof tris === 'number' && tris <= TRIS_CAP };
+  }
+
+  /* ---- core (host-injected, node-testable) ---- */
+  function create(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var st = {
+      passes: 0, occlusionCalls: 0, cellsSeen: 0,
+      hiddenOpacityNow: 0, hiddenFarNow: 0, cellsVisibleNow: 0,
+      hidesOpacity: 0, hidesFar: 0, shows: 0, reasserts: 0,
+      leaveOther: 0, unknownSphere: 0, weatherCellsVisible: 0,
+      wraps: { updateOcclusion: false }, errors: []
+    };
+    var ring = [];
+    var lastCensus = null;
+    function err(where, e) {
+      if (st.errors.length < CAPS.errors) {
+        st.errors.push(where + ': ' + ((e && e.message) || e));
+      }
+    }
+    function call(fn) {
+      try { return typeof fn === 'function' ? fn() : null; }
+      catch (e) { return null; }
+    }
+    function sceneRef() { return call(host.scene); }
+    function cameraRef() { return call(host.camera); }
+    function camPos() {
+      var cam = cameraRef();
+      if (cam && cam.position && isFinite(cam.position.x + cam.position.z)) {
+        return { x: cam.position.x, z: cam.position.z };
+      }
+      return null;
+    }
+    function govState() {
+      var gov = call(host.gov);
+      try {
+        return (gov && typeof gov.state === 'function') ?
+          gov.state() : null;
+      } catch (e) { return null; }
+    }
+    function residencyState() {
+      var res = call(host.residency);
+      try {
+        return (res && typeof res.state === 'function') ?
+          res.state() : null;
+      } catch (e) { return null; }
+    }
+    /* World sphere for an object without creating or computing
+       anything: instanced boundingSphere first, then geometry
+       boundingSphere if a previous render already computed it. */
+    function worldSphere(obj) {
+      var bs = obj.boundingSphere ||
+        (obj.geometry && obj.geometry.boundingSphere) || null;
+      if (!bs || !bs.center || !isFinite(bs.radius)) return null;
+      var centre = { x: bs.center.x, y: bs.center.y, z: bs.center.z };
+      var radius = bs.radius;
+      var mw = obj.matrixWorld && obj.matrixWorld.elements;
+      if (mw) {
+        centre = applyMat4(mw, centre.x, centre.y, centre.z);
+        radius = radius * mat4Scale(mw);
+      }
+      if (!isFinite(centre.x + centre.y + centre.z + radius)) {
+        return null;
+      }
+      return { centre: centre, radius: radius };
+    }
+    function materialOpacity(obj) {
+      var mats = obj.material ?
+        (Array.isArray(obj.material) ? obj.material : [obj.material]) : [];
+      if (!mats.length) return null;
+      var max = null;
+      mats.forEach(function (mat) {
+        if (mat && typeof mat.opacity === 'number' &&
+            isFinite(mat.opacity)) {
+          max = (max === null) ? mat.opacity :
+            Math.max(max, mat.opacity);
+        }
+      });
+      return max;
+    }
+
+    function cellPass() {
+      if (!enabled) return null;
+      var sc = sceneRef();
+      if (!sc || !Array.isArray(sc.children)) return null;
+      var cam = camPos();
+      var seen = 0, visNow = 0, hidO = 0, hidF = 0, unknown = 0;
+      var weatherVis = 0;
+      st.passes++;
+      sc.children.forEach(function (obj) {
+        if (!isPartitionCell(obj)) return;
+        seen++;
+        try {
+          var ud = obj.userData || (obj.userData = {});
+          var hidByUs = !!ud.__nrW14Hid;
+          if (hidByUs && obj.visible) st.reasserts++;
+          var opacity = materialOpacity(obj);
+          if (obj.visible && opacityInvisible(opacity)) weatherVis++;
+          var sphere = worldSphere(obj);
+          if (!sphere) unknown++;
+          var nearest = sphere ?
+            nearestEdge(sphere.centre, sphere.radius, cam) : null;
+          var action = decideCell({ visible: obj.visible,
+            hidByUs: hidByUs, hidKind: ud.__nrW14HidKind || null,
+            opacity: opacity, nearest: nearest });
+          if (action === 'hide-opacity' || action === 'hide-far') {
+            obj.visible = false;
+            ud.__nrW14Hid = true;
+            ud.__nrW14HidKind =
+              action === 'hide-opacity' ? 'opacity' : 'far';
+            if (action === 'hide-opacity') st.hidesOpacity++;
+            else st.hidesFar++;
+          } else if (action === 'show') {
+            obj.visible = true;
+            ud.__nrW14Hid = false;
+            ud.__nrW14HidKind = null;
+            st.shows++;
+          } else if (action === 'leave-other') {
+            st.leaveOther++;
+          }
+          if (obj.visible) visNow++;
+          else if (ud.__nrW14Hid &&
+              ud.__nrW14HidKind === 'opacity') hidO++;
+          else if (ud.__nrW14Hid) hidF++;
+        } catch (e) { err('cellPass', e); }
+      });
+      st.cellsSeen = seen;
+      st.cellsVisibleNow = visNow;
+      st.hiddenOpacityNow = hidO;
+      st.hiddenFarNow = hidF;
+      st.unknownSphere = unknown;
+      st.weatherCellsVisible = weatherVis;
+      return { cells: seen, visible: visNow,
+        hiddenOpacity: hidO, hiddenFar: hidF };
+    }
+
+    function sampleTruth() {
+      var gov = govState(), res = residencyState();
+      return {
+        draw: gov ? num(gov.drawCalls, null) : null,
+        tris: gov ? num(gov.triangles, null) : null,
+        frames: gov ? num(gov.frames, null) : null,
+        step: gov ? num(gov.step, null) : null,
+        sampleStale: gov ? gov.sampleStale : null,
+        sampleAgeMs: gov ? num(gov.sampleAgeMs, null) : null,
+        partitionedSets: res ? num(res.partitionedSets, null) : null,
+        partitionCells: res ? num(res.partitionCells, null) : null,
+        partitionRestores: res ?
+          num(res.partitionRestores, null) : null,
+        partitionReasserts: res ?
+          num(res.partitionReasserts, null) : null,
+        cellsSeen: st.cellsSeen,
+        cellsVisible: st.cellsVisibleNow,
+        hiddenOpacity: st.hiddenOpacityNow,
+        hiddenFar: st.hiddenFarNow
+      };
+    }
+    function observe() {
+      if (!enabled) return null;
+      var snap = sampleTruth();
+      snap.at = call(host.now);
+      var last = ring[ring.length - 1];
+      if (last && last.frames === snap.frames &&
+          last.partitionedSets === snap.partitionedSets &&
+          last.draw === snap.draw) return snap;
+      ring.push(snap);
+      if (ring.length > CAPS.ring) ring.shift();
+      return snap;
+    }
+
+    function census() {
+      var sc = sceneRef();
+      var cam = cameraRef();
+      var weatherMats = call(host.weatherMats) || [];
+      var planes = null;
+      try {
+        if (cam && cam.projectionMatrix && cam.matrixWorldInverse) {
+          planes = frustumPlanes(multiplyMat4(
+            cam.projectionMatrix.elements,
+            cam.matrixWorldInverse.elements));
+        }
+      } catch (e) { planes = null; }
+      var camXZ = camPos();
+      var byBucket = {}, bucketCount = 0;
+      var totals = { meshes: 0, visible: 0, frustum: 0,
+        frustumUnknown: 0, visibleTrisEst: 0, frustumTrisEst: 0,
+        culledOff: 0, partitionCells: 0,
+        partitionCellsVisible: 0, partitionCellsFrustum: 0,
+        weatherCellsVisible: 0 };
+      function bucketRec(key) {
+        if (!byBucket[key]) {
+          if (bucketCount >= CAPS.buckets) key = 'mesh:(other)';
+          if (!byBucket[key]) {
+            byBucket[key] = { meshes: 0, visible: 0, frustum: 0,
+              frustumUnknown: 0, visibleTrisEst: 0,
+              frustumTrisEst: 0, culledOff: 0 };
+            bucketCount++;
+          }
+        }
+        return byBucket[key];
+      }
+      if (sc && typeof sc.traverse === 'function') {
+        sc.traverse(function (obj) {
+          if (!obj || (!obj.isMesh && !obj.isInstancedMesh &&
+              !obj.isSkinnedMesh && !obj.isSprite)) return;
+          var key = bucketOf(obj, weatherMats);
+          var rec = bucketRec(key);
+          rec.meshes++; totals.meshes++;
+          if (obj.frustumCulled === false) {
+            rec.culledOff++; totals.culledOff++;
+          }
+          var vis = true, p = obj;
+          while (p) {
+            if (p.visible === false) { vis = false; break; }
+            p = p.parent;
+          }
+          var cell = key === 'partition-cell';
+          if (cell) totals.partitionCells++;
+          if (!vis) return;
+          rec.visible++; totals.visible++;
+          if (cell) {
+            totals.partitionCellsVisible++;
+            if (opacityInvisible(materialOpacity(obj))) {
+              totals.weatherCellsVisible++;
+            }
+          }
+          var tris = triCount(obj);
+          rec.visibleTrisEst += tris;
+          totals.visibleTrisEst += tris;
+          var inFrustum;
+          if (obj.frustumCulled === false) inFrustum = true;
+          else {
+            var sphere = worldSphere(obj);
+            inFrustum = sphere ?
+              sphereInFrustum(planes, sphere.centre, sphere.radius) :
+              null;
+          }
+          if (inFrustum === null) {
+            rec.frustumUnknown++; totals.frustumUnknown++;
+          } else if (inFrustum) {
+            rec.frustum++; totals.frustum++;
+            rec.frustumTrisEst += tris;
+            totals.frustumTrisEst += tris;
+            if (cell) totals.partitionCellsFrustum++;
+          }
+        });
+      }
+      var truth = sampleTruth();
+      lastCensus = {
+        version: VERSION, enabled: enabled,
+        camera: camXZ, frustumKnown: !!planes,
+        totals: totals, byBucket: byBucket,
+        sample: truth,
+        cap: capCheck(truth.draw, truth.tris),
+        censusVsGovernor: (truth.draw === null) ? null : {
+          governorDraw: truth.draw,
+          censusFrustumMeshes: totals.frustum,
+          delta: truth.draw - totals.frustum,
+          note: 'delta = multi-material groups, shadow/post ' +
+            'passes and frustum-unknown meshes; bucket frustum ' +
+            'counts are the attribution, governor draw is truth'
+        }
+      };
+      return lastCensus;
+    }
+
+    function restoreHides() {
+      var sc = sceneRef(), restored = 0;
+      if (sc && Array.isArray(sc.children)) {
+        sc.children.forEach(function (obj) {
+          if (isPartitionCell(obj) && obj.userData &&
+              obj.userData.__nrW14Hid) {
+            obj.visible = true;
+            obj.userData.__nrW14Hid = false;
+            obj.userData.__nrW14HidKind = null;
+            restored++;
+          }
+        });
+      }
+      st.hiddenOpacityNow = 0;
+      st.hiddenFarNow = 0;
+      return restored;
+    }
+
+    var api = {
+      version: VERSION, killKey: KILL_KEY,
+      state: function () {
+        return {
+          version: VERSION, enabled: enabled,
+          wraps: { updateOcclusion: st.wraps.updateOcclusion },
+          passes: st.passes, occlusionCalls: st.occlusionCalls,
+          cellsSeen: st.cellsSeen,
+          cellsVisibleNow: st.cellsVisibleNow,
+          hiddenOpacityNow: st.hiddenOpacityNow,
+          hiddenFarNow: st.hiddenFarNow,
+          hidesOpacity: st.hidesOpacity, hidesFar: st.hidesFar,
+          shows: st.shows, reasserts: st.reasserts,
+          leaveOther: st.leaveOther,
+          unknownSphere: st.unknownSphere,
+          weatherCellsVisible: st.weatherCellsVisible,
+          farHide: FAR_HIDE, farShow: FAR_SHOW,
+          sample: sampleTruth(),
+          ring: ring.slice(),
+          censusSummary: lastCensus ? {
+            totals: lastCensus.totals, cap: lastCensus.cap,
+            censusVsGovernor: lastCensus.censusVsGovernor
+          } : null,
+          errors: st.errors.slice()
+        };
+      },
+      census: census,
+      cellPass: cellPass,
+      observe: observe,
+      sampleVerdict: sampleVerdict,
+      capCheck: capCheck,
+      restoreHides: restoreHides,
+      markWrap: function (name, ok) { st.wraps[name] = !!ok; },
+      setEnabled: function (on) {
+        enabled = !!on;
+        if (!enabled) restoreHides();
+        return enabled;
+      },
+      isEnabled: function () { return enabled; },
+      /* Occlusion-seam tick: inner chain has already run.
+         Throttled by call count, no timers. First call passes
+         immediately so spawn frames are culled from frame one. */
+      occlusionTick: function () {
+        if (!enabled) return;
+        st.occlusionCalls++;
+        try {
+          if (st.occlusionCalls === 1 ||
+              st.occlusionCalls % CAPS.cellPassEvery === 0) {
+            cellPass();
+          }
+          if (st.occlusionCalls === 1 ||
+              st.occlusionCalls % CAPS.observeEvery === 0) {
+            observe();
+          }
+        } catch (e) { err('occlusionTick', e); }
+      },
+      selfTest: function () {
+        var checks = [];
+        function check(name, ok) {
+          checks.push({ name: name, ok: !!ok });
+        }
+        check('kill-key', KILL_KEY === 'dale.wave14PerfEnabled.v1');
+        check('opacity-zero-invisible', opacityInvisible(0));
+        check('opacity-floor-visible', !opacityInvisible(0.08));
+        check('opacity-nan-visible', !opacityInvisible(NaN));
+        check('decide-hide-opacity', decideCell({ visible: true,
+          opacity: 0, nearest: 100 }) === 'hide-opacity');
+        check('decide-hide-far', decideCell({ visible: true,
+          opacity: 1, nearest: 2400 }) === 'hide-far');
+        check('decide-band-holds-far', decideCell({ visible: false,
+          hidByUs: true, hidKind: 'far', opacity: 1,
+          nearest: 2200 }) === 'leave');
+        check('decide-show-inside', decideCell({ visible: false,
+          hidByUs: true, hidKind: 'far', opacity: 1,
+          nearest: 2000 }) === 'show');
+        check('decide-opacity-restored-shows',
+          decideCell({ visible: false, hidByUs: true,
+            hidKind: 'opacity', opacity: 0.5,
+            nearest: 2200 }) === 'show');
+        check('decide-leave-other', decideCell({ visible: false,
+          hidByUs: false, opacity: 1,
+          nearest: 100 }) === 'leave-other');
+        check('decide-unknown-never-far',
+          decideCell({ visible: true, opacity: 1,
+            nearest: null }) === 'leave');
+        check('cell-flag', isPartitionCell({ name: 'NRRES_CELL_1,2' }) &&
+          isPartitionCell({ userData: { __nrResidencyCell: true } }) &&
+          !isPartitionCell({ name: 'WAVE7KIT_CELL' }));
+        check('buckets', bucketOf({ name: 'WAVE7KIT_X' }, []) === 'kit7' &&
+          bucketOf({ name: 'NRRES_CELL_0,0' }, []) === 'partition-cell' &&
+          bucketOf({ isSkinnedMesh: true, name: '' }, []) ===
+            'cast-skinned');
+        var ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        var planes = frustumPlanes(multiplyMat4(ident, ident));
+        check('frustum-inside', sphereInFrustum(planes,
+          { x: 0, y: 0, z: 0 }, 0.5) === true);
+        check('frustum-outside', sphereInFrustum(planes,
+          { x: 5, y: 0, z: 0 }, 0.5) === false);
+        check('nearest-edge', nearestEdge({ x: 3000, z: 0 }, 700,
+          { x: 0, z: 0 }) === 2300);
+        var a = { sampleStale: false, step: 4, partitionedSets: 12 };
+        var b = { sampleStale: false, step: 4, partitionedSets: 12 };
+        var c = { sampleStale: false, step: 4, partitionedSets: 17 };
+        check('verdict-comparable', sampleVerdict(a, b).comparable);
+        check('verdict-partition-progress',
+          !sampleVerdict(a, c).comparable &&
+          sampleVerdict(a, c).reasons.indexOf(
+            'partition-progress-differs') >= 0);
+        check('cap', capCheck(860, TRIS_CAP).drawCapOk &&
+          !capCheck(862, 1).drawCapOk);
+        return { ok: checks.every(function (x) { return x.ok; }),
+          checks: checks };
+      }
+    };
+    return api;
+  }
+
+  var core = { create: create, decideCell: decideCell,
+    opacityInvisible: opacityInvisible, isPartitionCell: isPartitionCell,
+    bucketOf: bucketOf, triCount: triCount,
+    frustumPlanes: frustumPlanes, sphereInFrustum: sphereInFrustum,
+    multiplyMat4: multiplyMat4, nearestEdge: nearestEdge,
+    sampleVerdict: sampleVerdict, capCheck: capCheck,
+    version: VERSION, killKey: KILL_KEY, caps: CAPS,
+    farHide: FAR_HIDE, farShow: FAR_SHOW };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { core: core };
+  }
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+  if (window.__NRWave14Perf) return;
+
+  var killed = false;
+  try { killed = localStorage.getItem(KILL_KEY) === '0'; } catch (e) {}
+
+  function closureScene() {
+    try { return (typeof scene !== 'undefined') ? scene : null; }
+    catch (e) { return null; }
+  }
+  function closureCamera() {
+    try { return (typeof camera !== 'undefined') ? camera : null; }
+    catch (e) { return null; }
+  }
+  function closureWeatherMats() {
+    var out = [];
+    try { if (typeof poolMat !== 'undefined' && poolMat) out.push(poolMat); } catch (e) {}
+    try { if (typeof winLateMat !== 'undefined' && winLateMat) out.push(winLateMat); } catch (e) {}
+    try { if (typeof puddleMat !== 'undefined' && puddleMat) out.push(puddleMat); } catch (e) {}
+    return out;
+  }
+
+  var api = create({
+    enabled: !killed,
+    scene: closureScene,
+    camera: closureCamera,
+    gov: function () { return window.__NRPerfGov || null; },
+    residency: function () {
+      return window.__NRCrashfixResidency || null;
+    },
+    weatherMats: closureWeatherMats,
+    now: function () {
+      return (typeof performance !== 'undefined' && performance.now) ?
+        Math.round(performance.now()) : null;
+    }
+  });
+  window.__NRWave14Perf = api;
+  if (killed) return; /* exact-off: stub only, nothing installed */
+
+  var restores = [];
+  try {
+    var origOcclusion = (typeof updateOcclusion === 'function') ?
+      updateOcclusion : null;
+    if (origOcclusion && !origOcclusion.__nrW14Wrapped) {
+      var wrappedOcclusion = function (dt) {
+        var out = origOcclusion.apply(this, arguments);
+        api.occlusionTick();
+        return out;
+      };
+      wrappedOcclusion.__nrW14Wrapped = true;
+      updateOcclusion = wrappedOcclusion;
+      restores.push({ get: function () { return updateOcclusion; },
+        set: function (v) { updateOcclusion = v; },
+        orig: origOcclusion, wrapped: wrappedOcclusion });
+      api.markWrap('updateOcclusion', true);
+    } else {
+      api.markWrap('updateOcclusion', !!origOcclusion);
+    }
+  } catch (e) { api.markWrap('updateOcclusion', false); }
+
+  api.off = function () {
+    api.setEnabled(false); /* restores every hide we own */
+    restores.slice().reverse().forEach(function (r) {
+      try {
+        if (r.get() === r.wrapped) r.set(r.orig);
+      } catch (e) { /* a later wrap owns the seam; leave chain */ }
+    });
+    restores = [];
+    return true;
+  };
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -95190,7 +98772,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave13-contracts-10';
+  var VERSION = 'wave14-contracts-11';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -95316,7 +98898,11 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave12RaceEnabled.v1': 'flag-on',
     'dale.wave13BusinessEnabled.v1': 'flag-on',
     'dale.wave13MissionsEnabled.v1': 'flag-on',
-    'dale.wave13RaceEnabled.v1': 'flag-on'
+    'dale.wave13RaceEnabled.v1': 'flag-on',
+    'dale.wave14WeatherEnabled.v1': 'flag-on',
+    'dale.wave14AudioEnabled.v1': 'flag-on',
+    'dale.wave14UIEnabled.v1': 'flag-on',
+    'dale.wave14PerfEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -95411,7 +98997,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     updatePolice: ['base L11384', 'p51-timing L23105', 'fix-police L41939', 'wave0-arrest-routing', 'wave3-police-knowledge'],
     completeJob: ['base L8892', 'r74 L31043', 't75 L31684', 'economy-completion L43975', 'wave13-missions', 'wave13-business'],
     makeCall: ['base L8859', 'mi94 L35949', 'v2 L38508', 'economy-completion L43910', 'wave0-jobs-trust', 'wave0-economy'],
-    updateOcclusion: ['base', 'wave1-fade', 'wave2-kit', 'wave7-kit', 'wave11-kitstreet-outermost'],
+    updateOcclusion: ['base', 'wave1-fade', 'wave2-kit', 'wave7-kit', 'wave11-kitstreet-outermost', 'wave14-perf-outermost', 'wave14-perf-restore'],
     updateMarkers: ['base', 'mission', 'labels-gate', 'crashfix-bursts-pin', 'crashfix-hud-wrap', 'crashfix-hud-restore'],
     makeFigure: ['base', 'wave3-descriptor', 'wave3-descriptor-restore', 'wave8-charanim', 'wave8-charanim-restore'],
     startDay: ['base', 'leader-car', 'mi94', 'wave0-jobs-trust', 'wave3-social', 'wave3-social-restore', 'wave3-police-setter', 'wave4-events', 'wave5-gossip', 'wave5-gossip-restore', 'wave9-missions-setter', 'wave13-missions', 'wave13-business'],
@@ -95419,7 +99005,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     nr48TrafficCap: ['base', 'wave4-events', 'wave9-traffic', 'wave9-traffic-restore'],
     nr44Move: ['base', 'wave3-pednav', 'wave3-pednav-restore'],
     showBanner: ['base', 'wave4-factions', 'wave4-factions-restore'],
-    toast: ['wave0-weather', 'wave0-weather-restore', 'base', 'wave3-social', 'wave3-social-restore', 'wave12-combat', 'wave13-business', 'wave13-business-restore'],
+    toast: ['wave0-weather', 'wave0-weather-restore', 'base', 'wave3-social', 'wave3-social-restore', 'wave12-combat', 'wave13-business', 'wave13-business-restore', 'wave14-weather', 'wave14-weather-restore'],
     addHeat: ['base', 'v2ht', 'wave3-police-setter'],
     drawFullMap: ['base', 't75-territory'],
     applyOutfitToFigure: ['base', 'hero-model', 'nr13-outfit'],
@@ -95434,7 +99020,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     jobFail: ['base', 'mi94', 'wave4-missions', 'wave9-missions-setter'],
     jobDoneDebt: ['base', 'mi94', 'economy-completion', 'wave9-missions-setter'],
     arrest: ['base', 'r76', 'mi94', 'wave0-arrest-routing', 'wave3-police-setter', 'wave13-business'],
-    renderPhone: ['base', 'mandem', 'r74', 'mi94', 'v2', 'economy', 'wave0-jobs-trust', 'wave9-econ', 'wave13-business'],
+    renderPhone: ['base', 'mandem', 'r74', 'mi94', 'v2', 'economy', 'wave0-jobs-trust', 'wave9-econ', 'wave13-business', 'wave14-ui'],
     combatBrain: ['base', 'c46-brain', 'wave12-combat'],
     combatAITokens: ['base', 'wave12-combat'],
     updateCombatF1: ['base', 'c29-update', 'tl-update', 'wave12-combat'],
@@ -95475,7 +99061,21 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     '__NREconomy.buy': ['economy', 'wave13-business'],
     '__NRSocial.attemptParley': ['social', 'wave13-business'],
     '__CR64.quitRace': ['cr64', 'wave13-business'],
-    'cr64-internal': ['base', 'wave13-race']
+    'cr64-internal': ['base', 'wave13-race'],
+    '__daleP5.info': ['p5', 'wave14-weather'],
+    '__daleP5.forceWeather': ['p5', 'wave14-weather'],
+    nrPackLoop: ['base', 'wave14-audio'],
+    nr62Motor: ['base', 'wave14-audio'],
+    nr62Effect: ['base', 'wave14-audio'],
+    beep: ['base', 'wave14-audio'],
+    nr11Ambient: ['base', 'wave14-audio'],
+    nr62Scene: ['base', 'wave14-audio'],
+    ensureGoods: ['base', 'wave14-ui'],
+    updateObjective: ['base', 'wave14-ui'],
+    updateFixAHud: ['base', 'wave14-ui'],
+    '__daleLayout.apply': ['layout', 'wave14-ui'],
+    '__daleLayout.exit': ['layout', 'wave14-ui'],
+    '__daleLayout.reset': ['layout', 'wave14-ui']
   });
 
   /* ---- C7: prefs (dale.hudPrefs.v1 fields, CONTRACTS.md §7) ---- */
@@ -95657,7 +99257,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 101,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 105,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
@@ -95674,7 +99274,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     check('police-transitions-valid', POLICE_STATES.every(function (s) {
       return (POLICE_TRANSITIONS[s] || []).every(function (t) { return has(POLICE_STATES, t); });
     }), 'all targets are real states');
-    check('wrap-order-seams-pinned', Object.keys(WRAP_ORDER).length === 72,
+    check('wrap-order-seams-pinned', Object.keys(WRAP_ORDER).length === 86,
       Object.keys(WRAP_ORDER).length + ' wrap seams registered');
     check('sections-pinned', SAVE_SECTIONS.length === 17,
       SAVE_SECTIONS.length + ' sections (16 collected + npcMemory)');
