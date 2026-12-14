@@ -2179,7 +2179,7 @@ window.__R1={anchors:R1_ANCHORS,bounds:R1_BOUNDS,G:0.6,canal:R1_CANAL}; /* R1 au
 
 /* ================= AUDIO ================= */
 var AC=null;
-function beep(f,t0,d,type,g){ if(!nr62On())return; try{ var o=AC.createOscillator(),gn=AC.createGain(); o.type=type||'sine'; o.frequency.value=f; gn.gain.setValueAtTime(g||.12,AC.currentTime+t0); gn.gain.exponentialRampToValueAtTime(.001,AC.currentTime+t0+d); o.connect(gn); gn.connect(AC.destination); o.start(AC.currentTime+t0); o.stop(AC.currentTime+t0+d);}catch(e){} }
+function beep(f,t0,d,type,g){ if(!nr62On())return; try{ var o=AC.createOscillator(),gn=AC.createGain(); o.type=type||'sine'; o.frequency.value=f; gn.gain.setValueAtTime(g||.12,AC.currentTime+t0); gn.gain.exponentialRampToValueAtTime(.001,AC.currentTime+t0+d); o.connect(gn); gn.connect((window.__NRTrustBus&&window.__NRTrustBus())||AC.destination); o.start(AC.currentTime+t0); o.stop(AC.currentTime+t0+d);}catch(e){} }
 function sfx(name){nr62Effect(name);}
 function sfxHit(idx,wk){nr62Effect(wk==='bat'?'bat':wk==='knife'?'knife':'hit',undefined,undefined,idx===2?1.2:1);}
 /* NR62 — procedural sound library and bounded positional mixer. No external assets. */
@@ -6923,7 +6923,7 @@ function dropMark(x,z,h){var m=marks[markIdx];markIdx=(markIdx+1)%marks.length;m
 var engOsc=null,engGain=null,engFilter=null;
 function startEngine(){
  if(engOsc||!AC)return;
- try{engOsc=AC.createOscillator();engGain=AC.createGain();engOsc.setPeriodicWave(nr62Wave());engOsc.frequency.value=55;engGain.gain.value=0;engFilter=AC.createBiquadFilter();engFilter.type="lowpass";engFilter.frequency.value=450;engFilter.Q.value=.6;engOsc.connect(engFilter);engFilter.connect(engGain);engGain.connect(AC.destination);engOsc.start();}catch(e){}
+ try{engOsc=AC.createOscillator();engGain=AC.createGain();engOsc.setPeriodicWave(nr62Wave());engOsc.frequency.value=55;engGain.gain.value=0;engFilter=AC.createBiquadFilter();engFilter.type="lowpass";engFilter.frequency.value=450;engFilter.Q.value=.6;engOsc.connect(engFilter);engFilter.connect(engGain);engGain.connect((window.__NRTrustBus&&window.__NRTrustBus())||AC.destination);engOsc.start();}catch(e){}
 }
 
 /* ================= APPLY OUTFIT / CAR ================= */
@@ -9104,6 +9104,320 @@ function stopRing(){$('nokiaMini').classList.remove('ringing');syncCallBanner();
 $('cbAnswer').onclick=function(){acceptCall();};
 $('cbDecline').onclick=function(){declineCall();};
 function fmtClock(){var s=Math.max(0,Math.ceil(S.clock));return Math.floor(s/60)+':'+('0'+(s%60)).slice(-2);}
+/* ============================================================================
+   NR WAVE0 — WEATHER HONEST CLOCK / FORECAST  (module.js)
+   Baseline: test-build-dev/index.html md5 3459e772cc7d95c210f58fc29af6a603
+   Scope: displayed time/forecast == simulated time/weather state.
+   NO weather rebuild, NO grade/look change, NO snow/seasons, NO save change.
+
+   SPLICE ANCHOR (exact, unique in baseline — verified count=1):
+     Insert this whole file immediately AFTER line 9106:
+       function fmtClock(){var s=Math.max(0,Math.ceil(S.clock));return Math.floor(s/60)+':'+('0'+(s%60)).slice(-2);}
+     i.e. inside the main IIFE, after fmtClock's declaration, before
+     "function openPhone(){". It must NOT be appended as a separate <script>:
+     S / fmtClock / toast / lastText / $ are main-IIFE closure bindings
+     (main script L1677-L47050) and unreachable from outside.
+
+   WHAT IT DOES
+     1. Reassigns fmtClock (function declaration, no other assignment exists
+        in baseline) to return real time-of-day HH:MM derived from S.clock
+        with the game's own mapping (300->07:00, 0->24:00), floor-minutes —
+        byte-identical formula to nr18Paint (L37900), the one already-honest
+        clock. Every existing caller then tells the truth with no call-site
+        edits: HUD pill hClock (L9303, L11086), Nokia mini miniClock (L9319),
+        big phone bigClock (L9122), phone home line (L9148).
+     2. Wraps toast (declared L9278, hoisted, never reassigned in baseline)
+        to rewrite the day-roll "Forecast: <label>" toast (L12941) into a
+        current-conditions line read live from __daleP5.info().weather.
+        All other toasts pass through untouched.
+     3. A 500 ms poll (only while S.playing) keeps the two phone weather
+        surfaces equal to live state: if lastText / #miniText still hold the
+        forecast/weather line, they are rewritten with the CURRENT label +
+        CURRENT HH:MM stamp. If a job/other text has replaced them, they are
+        left alone (never clobbers). Same poll refreshes hClock/miniClock/
+        bigClock text (write-on-change only) so an open phone never shows a
+        stale minute. Poll cost: one info() call + <=5 string compares/500ms.
+     4. Exports window.__NRHonestClock {version, fmt, hour, weatherText,
+        stamp, state, off} for QA/other lanes (e.g. alert-history stamp).
+
+   KILL SWITCH
+     - Before splice/boot: window.NR_HONEST_CLOCK_OFF = true  -> total no-op.
+     - At runtime: __NRHonestClock.off() restores original fmtClock/toast
+       and clears the poll. Weather texts already shown stay (they are
+       timestamped, so they remain honest history).
+
+   IDENTIFIER CENSUS (host bindings read/written; all verified in baseline)
+     S            var L6719 (null until newState L6720; clock:300, day:1)
+     fmtClock     function L9106 — reassigned here; original kept for off()
+     toast        function L9278 — wrapped here; original kept for off()
+     lastText     var L9048 — read/written only when it holds forecast text
+     $            function L2239 — getElementById helper
+     window.__daleP5.info()  L13196 — {hour, weather, rain, fog, wet, ...}
+     DOM ids: hClock L1286, miniClock L1553, bigClock L1568, miniText L1554
+     New identifiers: all nrHC-prefixed (grep baseline: 0 hits for nrHC,
+     HonestClock, NR_HONEST). One name per concept throughout this file.
+   ============================================================================ */
+(function () {
+  'use strict';
+
+  /* ---------- pure core (also exercised under Node self-tests) ---------- */
+  var nrHC_LABELS = { /* copied from WXS labels, baseline L12931 */
+    clear: 'Clear spells', overcast: 'Overcast', drizzle: 'Drizzle',
+    rain: 'Rain', downpour: 'Downpour', fog: 'Fog'
+  };
+
+  /* S.clock 300 -> 07:00, 0 -> 24:00. Same mapping as P5.hour (L13095),
+     lsHour/cvHour/enHour/ls6Hour/nr15WorldHour — all six copies agree. */
+  function nrHCHour(clock) {
+    var nrHCC = (typeof clock === 'number' && isFinite(clock)) ? clock : 300;
+    nrHCC = Math.max(0, Math.min(300, nrHCC));
+    return 7 + (300 - nrHCC) / 300 * 17;
+  }
+
+  /* Floor-minutes HH:MM — identical rounding to nr18Paint (L37900):
+     mins = floor(hour*60). 07:00 at day start, 24:00 at day end. */
+  function nrHCFmt(clock) {
+    var nrHCMins = Math.floor(nrHCHour(clock) * 60);
+    var nrHCH = Math.floor(nrHCMins / 60), nrHCM = nrHCMins % 60;
+    return (nrHCH < 10 ? '0' : '') + nrHCH + ':' + (nrHCM < 10 ? '0' : '') + nrHCM;
+  }
+
+  function nrHCLabel(state) {
+    return nrHC_LABELS[state] || (state ? String(state) : 'Overcast');
+  }
+
+  /* Honest weather lines: current state + timestamp + explicit "can change".
+     Never claims a whole day — drift shifts every 25-55 s (L12943-12949). */
+  function nrHCWeatherLastText(state, clock) {
+    return 'Weather ' + nrHCFmt(clock) + ': ' +
+      nrHCLabel(state).toLowerCase() + ' now — can change later';
+  }
+  function nrHCWeatherMiniHTML(state, clock) {
+    return 'Weather frm Met Office:<br>' + nrHCLabel(state) +
+      ' now (' + nrHCFmt(clock) + '). Can change later.';
+  }
+  function nrHCWeatherToast(state) {
+    return 'Weather now: ' + nrHCLabel(state) + ' — can change later';
+  }
+
+  /* Is this surface still showing the forecast/weather line (ours to keep
+     live), as opposed to a job/other text we must not clobber? */
+  function nrHCIsWeatherLastText(text) {
+    return typeof text === 'string' &&
+      (/^Forecast:/.test(text) || /^Weather \d\d:\d\d:/.test(text));
+  }
+  function nrHCIsWeatherMiniHTML(html) {
+    return typeof html === 'string' &&
+      (html.indexOf('Forecast frm Met Office') !== -1 ||
+       html.indexOf('Weather frm Met Office') !== -1);
+  }
+
+  var nrHCCore = {
+    hour: nrHCHour, fmt: nrHCFmt, label: nrHCLabel,
+    weatherLastText: nrHCWeatherLastText,
+    weatherMiniHTML: nrHCWeatherMiniHTML,
+    weatherToast: nrHCWeatherToast,
+    isWeatherLastText: nrHCIsWeatherLastText,
+    isWeatherMiniHTML: nrHCIsWeatherMiniHTML,
+    LABELS: nrHC_LABELS
+  };
+
+  /* Node (self-tests): export pure core, do not touch any game binding. */
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = nrHCCore;
+    if (typeof require !== 'undefined' && require.main === module) {
+      nrHCSelfTest(nrHCCore);
+    }
+    return;
+  }
+
+  /* ---------- game wiring (browser, spliced inside main IIFE) ---------- */
+  if (typeof window === 'undefined' || window.NR_HONEST_CLOCK_OFF) return;
+  if (typeof S === 'undefined' || typeof fmtClock !== 'function') return;
+
+  var nrHCOrigFmtClock = fmtClock;
+  var nrHCOrigToast = (typeof toast === 'function') ? toast : null;
+  var nrHCTimer = null, nrHCInstalled = true;
+
+  function nrHCState() {
+    try {
+      var nrHCInfo = window.__daleP5 && window.__daleP5.info
+        ? window.__daleP5.info() : null;
+      return (nrHCInfo && nrHCInfo.weather) || null;
+    } catch (e) { return null; }
+  }
+  function nrHCClockNow() { return (S && typeof S.clock === 'number') ? S.clock : 300; }
+
+  /* 1. Honest clock everywhere fmtClock() is displayed. */
+  fmtClock = function () { return nrHCFmt(nrHCClockNow()); };
+
+  /* 2. Honest toast: rewrite only the day-roll forecast toast. */
+  if (nrHCOrigToast) {
+    toast = function (msg) {
+      if (typeof msg === 'string' && /^Forecast:/.test(msg)) {
+        var nrHCSt = nrHCState();
+        /* Fall back to the label the game captured if info() is unavailable;
+           still reworded as "now", never "today". */
+        msg = nrHCSt ? nrHCWeatherToast(nrHCSt)
+                     : ('Weather now: ' + msg.slice(9).trim() + ' — can change later');
+      }
+      return nrHCOrigToast(msg);
+    };
+  }
+
+  function nrHCSetText(id, text) {
+    var nrHCEl = $(id);
+    if (nrHCEl && nrHCEl.textContent !== text) nrHCEl.textContent = text;
+  }
+
+  /* 3. Keep phone weather line + clock nodes equal to live state. */
+  function nrHCPoll() {
+    try {
+      if (!nrHCInstalled || !S || !S.playing) return;
+      var nrHCClock = nrHCClockNow(), nrHCTime = nrHCFmt(nrHCClock);
+      nrHCSetText('hClock', nrHCTime);
+      nrHCSetText('miniClock', 'DAY ' + S.day + ' ' + nrHCTime);
+      nrHCSetText('bigClock', 'DAY ' + S.day + ' · ' + nrHCTime);
+      var nrHCSt = nrHCState();
+      if (!nrHCSt) return;
+      if (typeof lastText !== 'undefined' && nrHCIsWeatherLastText(lastText)) {
+        lastText = nrHCWeatherLastText(nrHCSt, nrHCClock);
+      }
+      var nrHCMini = $('miniText');
+      if (nrHCMini && nrHCIsWeatherMiniHTML(nrHCMini.innerHTML)) {
+        var nrHCWant = nrHCWeatherMiniHTML(nrHCSt, nrHCClock);
+        if (nrHCMini.innerHTML !== nrHCWant) nrHCMini.innerHTML = nrHCWant;
+      }
+    } catch (e) { /* display honesty must never break the game loop */ }
+  }
+  nrHCTimer = setInterval(nrHCPoll, 500);
+
+  /* Honest placeholders before first play (baseline HTML says 5:00). */
+  nrHCSetText('hClock', '07:00');
+  nrHCSetText('bigClock', 'DAY 1 · 07:00');
+
+  window.__NRHonestClock = {
+    version: 'wave0-weather-1',
+    fmt: function () { return nrHCFmt(nrHCClockNow()); },
+    hour: function () { return nrHCHour(nrHCClockNow()); },
+    weatherText: function () {
+      var nrHCSt = nrHCState();
+      return nrHCSt ? nrHCWeatherLastText(nrHCSt, nrHCClockNow()) : null;
+    },
+    stamp: function () { /* for alert history / other lanes */
+      return 'Day ' + ((S && S.day) || 1) + ' ' + nrHCFmt(nrHCClockNow());
+    },
+    state: function () {
+      return { installed: nrHCInstalled, clock: nrHCClockNow(),
+               time: nrHCFmt(nrHCClockNow()), weather: nrHCState() };
+    },
+    off: function () {
+      nrHCInstalled = false;
+      if (nrHCTimer) { clearInterval(nrHCTimer); nrHCTimer = null; }
+      fmtClock = nrHCOrigFmtClock;
+      if (nrHCOrigToast) toast = nrHCOrigToast;
+      return 'honest-clock off: original countdown/forecast restored';
+    }
+  };
+
+  /* ---------- self-tests (Node only; never runs in game) ---------- */
+  function nrHCSelfTest(core) {
+    var nrHCFails = 0, nrHCChecks = 0;
+    function nrHCAssert(cond, name) {
+      nrHCChecks++;
+      if (!cond) { nrHCFails++; console.log('FAIL: ' + name); }
+    }
+
+    /* Clock: full day cycle vs the already-honest nr18Paint formula. */
+    for (var nrHCClock = 300; nrHCClock >= 0; nrHCClock -= 0.1) {
+      var nrHCHourRef = 7 + 17 * (300 - Math.max(0, Math.min(300, nrHCClock))) / 300;
+      var nrHCMinsRef = Math.floor(nrHCHourRef * 60);
+      var nrHCRef = String(Math.floor(nrHCMinsRef / 60)).padStart(2, '0') +
+        ':' + String(nrHCMinsRef % 60).padStart(2, '0');
+      nrHCAssert(core.fmt(nrHCClock) === nrHCRef,
+        'fmt(' + nrHCClock.toFixed(1) + ')=' + core.fmt(nrHCClock) + ' want ' + nrHCRef);
+      nrHCAssert(Math.abs(core.hour(nrHCClock) - nrHCHourRef) < 1e-9,
+        'hour(' + nrHCClock.toFixed(1) + ')');
+    }
+    nrHCAssert(core.fmt(300) === '07:00', 'day start 07:00');
+    nrHCAssert(core.fmt(0) === '24:00', 'day end 24:00');
+    nrHCAssert(core.fmt(150) === '15:30', 'midday clock 150 -> 15:30');
+    nrHCAssert(core.fmt(999) === '07:00' && core.fmt(-5) === '24:00', 'clamps');
+    nrHCAssert(core.fmt(NaN) === '07:00' && core.fmt(undefined) === '07:00', 'invalid -> 07:00');
+    /* Monotonic non-decreasing across the day. */
+    var nrHCPrev = '';
+    for (var nrHCC2 = 300; nrHCC2 >= 0; nrHCC2 -= 0.5) {
+      var nrHCNow = core.fmt(nrHCC2);
+      nrHCAssert(nrHCNow >= nrHCPrev, 'monotonic at ' + nrHCC2);
+      nrHCPrev = nrHCNow;
+    }
+
+    /* Weather: simulate the shipped drift (shiftWeather L12943-12949,
+       25-55 s shifts) over many full days with a seeded RNG; at every
+       500 ms poll the displayed line must name the CURRENT state, carry
+       the CURRENT time stamp, and never claim "today". Also count how
+       often the OLD "Forecast: X today" line would have been lying. */
+    var nrHCSeed = 123456789;
+    function nrHCRnd() { /* deterministic LCG */
+      nrHCSeed = (nrHCSeed * 48271) % 2147483647;
+      return (nrHCSeed - 1) / 2147483646;
+    }
+    var nrHCOrder = ['clear', 'overcast', 'drizzle', 'rain', 'downpour'];
+    var nrHCOldLies = 0, nrHCPolls = 0, nrHCTransitions = 0;
+    for (var nrHCDay = 0; nrHCDay < 40; nrHCDay++) {
+      var nrHCR = nrHCRnd(); /* rollWeather odds L12937 */
+      var nrHCSt = nrHCR < .28 ? 'clear' : nrHCR < .52 ? 'overcast' :
+        nrHCR < .67 ? 'drizzle' : nrHCR < .83 ? 'rain' :
+        nrHCR < .9 ? 'downpour' : 'fog';
+      var nrHCOldForecast = nrHCSt; /* what old text claimed all day */
+      var nrHCShiftT = 25 + nrHCRnd() * 30;
+      for (var nrHCT = 0; nrHCT < 300; nrHCT += 0.5) {
+        nrHCShiftT -= 0.5;
+        if (nrHCShiftT <= 0) { /* shiftWeather, verbatim logic */
+          nrHCShiftT = 25 + nrHCRnd() * 30;
+          var nrHCBefore = nrHCSt;
+          if (nrHCSt === 'fog') { if (nrHCRnd() < .7) nrHCSt = 'overcast'; }
+          else if (nrHCRnd() < .14) nrHCSt = 'fog';
+          else if (nrHCRnd() < .6) {
+            var nrHCI = nrHCOrder.indexOf(nrHCSt) + (nrHCRnd() < .5 ? -1 : 1);
+            nrHCSt = nrHCOrder[Math.max(0, Math.min(4, nrHCI))];
+          }
+          if (nrHCSt !== nrHCBefore) nrHCTransitions++;
+        }
+        var nrHCClockNow = 300 - nrHCT;
+        var nrHCShown = core.weatherLastText(nrHCSt, nrHCClockNow);
+        var nrHCMiniShown = core.weatherMiniHTML(nrHCSt, nrHCClockNow);
+        nrHCPolls++;
+        nrHCAssert(nrHCShown.indexOf(core.label(nrHCSt).toLowerCase() + ' now') !== -1,
+          'lastText==state day' + nrHCDay + ' t' + nrHCT);
+        nrHCAssert(nrHCMiniShown.indexOf(core.label(nrHCSt) + ' now (' +
+          core.fmt(nrHCClockNow) + ')') !== -1, 'miniText==state+time');
+        nrHCAssert(nrHCShown.indexOf('today') === -1 &&
+          nrHCMiniShown.indexOf('today') === -1, 'no today claim');
+        nrHCAssert(core.isWeatherLastText(nrHCShown) &&
+          core.isWeatherMiniHTML(nrHCMiniShown), 'own text recognised for live update');
+        if (nrHCOldForecast !== nrHCSt) nrHCOldLies++;
+      }
+    }
+    /* Non-weather texts must never be treated as ours to overwrite. */
+    nrHCAssert(!core.isWeatherLastText('KUZZO: ring me'), 'job text untouched (lastText)');
+    nrHCAssert(!core.isWeatherMiniHTML('NEW JOB txt:<br>open fone'), 'job text untouched (mini)');
+    nrHCAssert(core.isWeatherLastText('Forecast: rain today'), 'old forecast recognised');
+    nrHCAssert(core.isWeatherMiniHTML('Forecast frm Met Office:<br>Rain today.'),
+      'old mini forecast recognised');
+    nrHCAssert(core.weatherToast('downpour') ===
+      'Weather now: Downpour — can change later', 'toast text');
+    nrHCAssert(core.label('bogus') === 'bogus', 'unknown state passthrough');
+
+    console.log('honest-clock self-test: ' + nrHCChecks + ' checks, ' +
+      nrHCFails + ' failures; simulated 40 days, ' + nrHCPolls + ' polls, ' +
+      nrHCTransitions + ' weather transitions; OLD forecast would have ' +
+      'been wrong at ' + nrHCOldLies + '/' + nrHCPolls + ' polls (' +
+      Math.round(1000 * nrHCOldLies / nrHCPolls) / 10 + '% of the day)');
+    if (nrHCFails) process.exit(1);
+    console.log('ALL PASS');
+  }
+})();
 function openPhone(){
  if(!phoneIsOn())return; /* S1: phone off = handset unreachable */
  if(typeof combatClearInputs==='function')combatClearInputs(); /* F1: Nokia open = menu open for combat inputs */
@@ -10451,7 +10765,7 @@ function nr61Visual(a,dt,r){if(!a.mesh||!a.mesh.parent)return;var root=a.mesh,o=
  if(!close){q.marks.forEach(function(m){if(m)m.visible=false;});}if(close){q.scanT-=dt;if(q.scanT<=0){q.scanT=.45;nr61Lights(root,q,damage);for(var i=0;i<4;i++){if(q.marks[i]){q.marks[i].visible=damage>3&&q.zones[i]>3;q.marks[i].material.opacity=clamp(q.zones[i]/38,.25,.9);}if(q.zones[i]>5&&!q.marks[i])nr61Mark(a,q,i);}}nr61Smoke(a,q,damage,dt);}
  var vf=a.vx*a.fx+a.vz*a.fz,vr=a.vx*a.rx+a.vz*a.rz,yaw=nr59Rate(root)+(o&&Number.isFinite(o.yawVel)?o.yawVel:0),h=Math.atan2(a.fx,-a.fz);if(q.lastH!==undefined&&a.kind!=='driver')yaw=nr59Angle(h-q.lastH)/Math.max(.008,dt);q.lastH=h;var key=a.kind==='driver'?(r?o.key:S.car):o&&o.key;var ch=nr69Chassis(key||(a.spec.body==='suv'||a.spec.body==='van'?'suv':'saloon'));var v=nr69Suspension(q,vf,vr,yaw,a.impact||0,dt,ch);root.rotation.order='YXZ';root.rotation.x=v.pitch;root.rotation.z=v.roll;}
 function nr61Slip(vx,vz,h,burn){if(!Number.isFinite(vx)||!Number.isFinite(vz)||!Number.isFinite(h))return 0;var speed=Math.hypot(vx,vz),lateral=Math.abs(vx*Math.cos(h)+vz*Math.sin(h));return clamp(Math.max(burn||0,clamp((speed-16)/55,0,1)*clamp((lateral-7)/37,0,1)),0,1);}
-function nr61Audio(p,enabled){if(!enabled||!AC||!S||S.muted){nr61Quiet();return;}var level=nr61Slip(p.vx,p.vz,p.h,p.mesh.userData.nr60Burn);if(!NR61.audio&&level>.02){try{var buf=AC.createBuffer(1,AC.sampleRate,AC.sampleRate),d=buf.getChannelData(0);for(var i=0;i<d.length;i++)d[i]=Math.random()*2-1;var src=AC.createBufferSource(),filter=AC.createBiquadFilter(),gain=AC.createGain();src.buffer=buf;src.loop=true;filter.type='bandpass';filter.Q.value=1.7;filter.frequency.value=1100;gain.gain.value=0;src.connect(filter);filter.connect(gain);gain.connect(AC.destination);src.start();NR61.audio={gain:gain,filter:filter,src:src};}catch(e){return;}}var a=NR61.audio;if(a){a.gain.gain.setTargetAtTime(level*.055,AC.currentTime,.075);a.filter.frequency.setTargetAtTime(750+level*1650,AC.currentTime,.1);}}
+function nr61Audio(p,enabled){if(!enabled||!AC||!S||S.muted){nr61Quiet();return;}var level=nr61Slip(p.vx,p.vz,p.h,p.mesh.userData.nr60Burn);if(!NR61.audio&&level>.02){try{var buf=AC.createBuffer(1,AC.sampleRate,AC.sampleRate),d=buf.getChannelData(0);for(var i=0;i<d.length;i++)d[i]=Math.random()*2-1;var src=AC.createBufferSource(),filter=AC.createBiquadFilter(),gain=AC.createGain();src.buffer=buf;src.loop=true;filter.type='bandpass';filter.Q.value=1.7;filter.frequency.value=1100;gain.gain.value=0;src.connect(filter);filter.connect(gain);gain.connect((window.__NRTrustBus&&window.__NRTrustBus())||AC.destination);src.start();NR61.audio={gain:gain,filter:filter,src:src};}catch(e){return;}}var a=NR61.audio;if(a){a.gain.gain.setTargetAtTime(level*.055,AC.currentTime,.075);a.filter.frequency.setTargetAtTime(750+level*1650,AC.currentTime,.1);}}
 function nr61Quiet(){var a=NR61.audio;if(a&&AC)a.gain.gain.setTargetAtTime(0,AC.currentTime,.045);}
 
 function nr59Mem(mesh){if(!mesh)return {};var m=NR43.state.get(mesh);if(!m){m={};NR43.state.set(mesh,m);}return m;}
@@ -20243,7 +20557,7 @@ var npcMemoryEnabled=true; /* spec S3 feature flag (default ON) */
   var au=A6.audio;
   try{
    var buf=ls6NoiseBuffer();
-   var master=AC.createGain();master.gain.value=0;master.connect(AC.destination);
+   var master=AC.createGain();master.gain.value=0;master.connect((window.__NRTrustBus&&window.__NRTrustBus())||AC.destination);
    function bed(type,freq,q,rate){
     var src=AC.createBufferSource();src.buffer=buf;src.loop=true;src.playbackRate.value=rate;
     var f=AC.createBiquadFilter();f.type=type;f.frequency.value=freq;f.Q.value=q;
@@ -20924,23 +21238,23 @@ var realCarSoundEnabled=true;
 (function(){
  var RS={ok:false,err:null,playing:false,stopping:false,stockCut:false,frac:0,rateI:1,rateL:0.85,gainI:0,gainL:0,thr:0,level:0,started:0,stopped:0};
  window.__RS43=RS;
- var nodes=null,bufs=null,decoding=false;
+ var nodes=null,bufs=null,decoding=false,bufsCtx=null;
  function b64buf(b64){var bin=atob(b64),u=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return u.buffer;}
  function ensureBufs(){
-  if(bufs||decoding)return;
+  if((bufs&&bufsCtx===AC)||decoding)return;
   decoding=true;
   try{
    var g=(typeof RS43_SND_B64!=='undefined')?RS43_SND_B64:null;
    if(!g||!g.idle||!g.load)throw new Error('payload missing');
    var n=0,out={};
    ['idle','load'].forEach(function(k){
-    AC.decodeAudioData(b64buf(g[k]),function(b){out[k]=b;if(++n===2){bufs=out;decoding=false;}},function(e){decoding=false;RS.err='decode '+k+': '+((e&&e.message)||e);});
+    AC.decodeAudioData(b64buf(g[k]),function(b){out[k]=b;if(++n===2){bufs=out;bufsCtx=AC;decoding=false;RS.warmed=true;}},function(e){decoding=false;RS.err='decode '+k+': '+((e&&e.message)||e);});
    });
   }catch(e){decoding=false;RS.err='ensureBufs: '+((e&&e.message)||e);}
  }
  function buildNodes(){
   var gI=AC.createGain(),gL=AC.createGain(),mx=AC.createGain(),an=AC.createAnalyser();
-  an.fftSize=512;gI.connect(mx);gL.connect(mx);mx.connect(an);an.connect(AC.destination);
+  an.fftSize=512;gI.connect(mx);gL.connect(mx);mx.connect(an);an.connect((window.__NRTrustBus&&window.__NRTrustBus())||AC.destination);
   mx.gain.value=0;
   return {gI:gI,gL:gL,mx:mx,an:an,srcI:null,srcL:null,td:new Uint8Array(an.fftSize)};
  }
@@ -20963,7 +21277,7 @@ var realCarSoundEnabled=true;
  }
  function restoreStock(){
   if(!RS.stockCut)return;
-  try{if(typeof engGain!=='undefined'&&engGain){engGain.connect(AC.destination);}}catch(e){}
+  try{if(typeof engGain!=='undefined'&&engGain){engGain.connect((window.__NRTrustBus&&window.__NRTrustBus())||AC.destination);}}catch(e){}
   RS.stockCut=false;
  }
  function want(){
@@ -21019,7 +21333,7 @@ var realCarSoundEnabled=true;
    RS.playing=false;RS.stopping=false;
   }
  }
- RS.state=function(){return {ok:RS.ok,err:RS.err,enabled:realCarSoundEnabled,playing:RS.playing,stockCut:RS.stockCut,frac:RS.frac,rateI:RS.rateI,rateL:RS.rateL,gainI:RS.gainI,gainL:RS.gainL,thr:RS.thr,level:RS.level,started:RS.started,stopped:RS.stopped};};
+ RS.warm=function(){try{if(RS.err)return false;if(typeof AC!=='undefined'&&AC&&AC.state==='running')ensureBufs();}catch(e){}return !!RS.warmed;};RS.state=function(){return {ok:RS.ok,err:RS.err,enabled:realCarSoundEnabled,playing:RS.playing,stockCut:RS.stockCut,frac:RS.frac,rateI:RS.rateI,rateL:RS.rateL,gainI:RS.gainI,gainL:RS.gainL,thr:RS.thr,level:RS.level,started:RS.started,stopped:RS.stopped};};
  try{
   if(typeof RS43_SND_B64==='undefined')throw new Error('RS43 payload missing');
   RS.ok=true;
@@ -34521,8 +34835,8 @@ idle:{r:15,d:1.667,f:[[0.342,0.013,-0.003,-0.284,0.479,-0.134,0.331,0.175,-0.291
    deleted, and instanced matrices are zeroed but recorded for exact
    restore. Flag OFF restores the shipped look completely. */
 (function () {
-  var ev91Enabled = true;
-  try { ev91Enabled = localStorage.getItem('dale.ev91.v1') !== '0'; } catch (e) {}
+  var ev91Enabled = false; /* Wave 0 owner decision: OFF by default; explicit toggle in either store still wins */
+  try { var ev91Stored = localStorage.getItem('dale.ev91.v1'); if (ev91Stored != null) ev91Enabled = ev91Stored === '1'; } catch (e) {}
   try { if (typeof S !== 'undefined' && S && S.ui && S.ui.evModels != null) ev91Enabled = !!S.ui.evModels; } catch (e) {}
 
   /* Deeplish pilot set, frozen from the v30.90 census: every P5_BUILD
@@ -34862,7 +35176,7 @@ idle:{r:15,d:1.667,f:[[0.342,0.013,-0.003,-0.284,0.479,-0.134,0.331,0.175,-0.291
     var anchor = card.querySelector('[data-close]');
     var row = document.createElement('div');
     row.className = 'setRow'; row.id = 'ev91Row';
-    row.innerHTML = '<div class="setRowMain"><div class="setRowLabel">Deeplish model buildings</div><div class="setRowNote">The v30.91 pilot: proper downloaded models for Deeplish\u2019s houses, shops and pubs, fitted to the same footprints. Off = the original built-in buildings.</div></div><div class="setRowState" id="ev91State"></div><button class="setBtn" id="ev91Btn" type="button"></button>';
+    row.innerHTML = '<div class="setRowMain"><div class="setRowLabel">Deeplish model buildings</div><div class="setRowNote">Off by default. The v30.91 pilot: proper downloaded models for Deeplish\u2019s houses, shops and pubs, fitted to the same footprints. Off = the original built-in buildings.</div></div><div class="setRowState" id="ev91State"></div><button class="setBtn" id="ev91Btn" type="button"></button>';
     if (anchor) card.insertBefore(row, anchor); else card.appendChild(row);
     var st = document.getElementById('ev91State'), btn = document.getElementById('ev91Btn');
     function paint91() { if (st) st.textContent = ev91Enabled ? 'ON' : 'OFF'; if (btn) btn.textContent = ev91Enabled ? 'Turn off' : 'Turn on'; }
@@ -37640,7 +37954,7 @@ function p49SirenBuild(){
   var lg=AC.createGain();lg.gain.value=400;lfo.connect(lg);lg.connect(osc.frequency);
   var flt=AC.createBiquadFilter();flt.type='lowpass';flt.frequency.value=1500;flt.Q.value=.7;
   var gn=AC.createGain();gn.gain.value=0;
-  osc.connect(flt);flt.connect(gn);gn.connect(AC.destination);
+  osc.connect(flt);flt.connect(gn);gn.connect((window.__NRTrustBus&&window.__NRTrustBus())||AC.destination);
   osc.start();lfo.start();
   P49S.osc=osc;P49S.lfo=lfo;P49S.gainNode=gn;P49S.built=true;return true;
  }catch(e){P49.err='sirenBuild:'+String(e&&e.message||e);return false;}
@@ -47045,6 +47359,1545 @@ window.__NRUI={version:VERSION,state:function(){return {version:VERSION,tasksCol
   };
 })();
 
+/* ============================================================================
+   NR AUDIO TRUST — Wave 0 (test-build-dev). Fixes three verified defects
+   (audit/17-audio.md §2/§3, re-verified on baseline md5 3459e772):
+
+   1. RS43 WARM-UP DECODED INTO AN UNREADABLE CACHE. The perf layer's
+      fallback warm() (index L44406-35) decodes idle/load into its own
+      rsCache.bufs; RS43's bufs live in its IIFE closure (L20927) and are
+      unreachable, so first drive still decoded cold — double decode, zero
+      benefit. Fix = the 3-edit in-closure patch in NOTES.md (native
+      RS.warm sharing ensureBufs). This module's part: if that patch is
+      absent and the perf fallback is installed, retire the fallback to a
+      no-op so the wasted double-decode stops, and report it in state().
+      It never installs a cache of its own.
+
+   2. DOUBLE ENGINE. RS43 cuts only the synth engine (cutStock L20960);
+      the NR84 pack engine loops (nrPackMotor L2232) keep sounding under
+      the V8. Fix: wrap nrPackLoop — while __RS43.playing is true, the
+      three engine_*_loop keys are faded out / never created, and the
+      wrap returns true so nr62Motor keeps the synth gain at 0 (L2199).
+      Exactly one engine voice: V8 > pack > synth, by who is actually
+      sounding. Pack one-shots (ignition/gear/pull-away/kerb) are NOT
+      engine loops and pass through untouched. Before the V8 starts
+      (decode / 1.2 s entry gate) pack/synth cover exactly as today;
+      if RS43 decode fails, playing never goes true and nothing changes.
+
+   3. LIMITER BYPASSES. Eight direct-to-destination connect sites; one is the
+      limiter itself (L2189). The other seven — beep L2182, synth engine
+      L6926, nr61 skid L10454, LS6 ambience master L20246 (missed by the
+      audit), RS43 analyser L20943, RS43 restoreStock L20966, synth siren
+      fallback L37643 — bypass the only DynamicsCompressor. Fix = the
+      7 one-line patches in NOTES.md, each rerouted to
+      window.__NRTrustBus() (this module) with AC.destination fallback.
+      Trust bus = gain(1/0.78) -> nr62Bus() (gain 0.78 -> limiter ->
+      destination), so rerouted paths keep their exact pre-limiter level
+      and every volume setting / mute rule is preserved; the limiter now
+      sees the true sum. Menu music + radio are media elements (no
+      MediaElementSource anywhere) and cannot enter this graph without a
+      separate owner-gated change — untouched, documented in NOTES.md.
+
+   SPLICE: inside the main closure, immediately before the unique anchor
+     })();\n\nif(window.__daleBoot)window.__daleBoot.gameReady();\n})();\n<\/script>
+   (baseline L47046-50) — i.e. after hardening/perf/NR-SOUND, so this wrap
+   is outermost, and before any gesture creates AC. NOT a separate
+   <script>: nrPackLoop/NR84SFX/AC are closure-scope names.
+   Apply the NOTES.md patches in the same splice; module alone still
+   fixes (2) and retires the wasteful half of (1).
+
+   KILL-SWITCH: window.NR_AUDIO_TRUST_OFF=true before this module loads
+   (installs nothing; patches fall back to AC.destination = original
+   routing), or __NRTrust.off() at runtime (unwraps nrPackLoop, stops the
+   poll, __NRTrustBus returns null for future connects; nodes already
+   routed stay routed until reload — reload is pristine, family pattern).
+
+   Mobile audio policy: never creates/resumes/suspends AC, never assumes
+   autoplay; every seam typeof-guarded; failure disables only this layer.
+   No new sounds, no licensing change, no save keys, voice lines/dialogue
+   (text-only) and volume settings untouched.
+   ============================================================================ */
+(function(){
+'use strict';
+var VERSION='wave0-audio-trust-1';
+var ST={installed:false,off:false,err:null,trustBuilds:0,suppressed:0,
+        faded:0,pollTicks:0,warmMode:'unknown',loopWrap:false};
+function err(e){ST.err=String((e&&e.message)||e);}
+try{
+  if(typeof window!=='undefined'&&window.NR_AUDIO_TRUST_OFF){
+    ST.off=true;
+    window.__NRTrust={version:VERSION,state:function(){return {version:VERSION,off:true,installed:false};}};
+    return;
+  }
+
+  /* ---------- 3. trust bus: compensated feed into the existing limiter --- */
+  var trustNode=null,trustCtx=null;
+  function trustBus(){
+    try{
+      if(ST.off)return null;
+      if(typeof AC==='undefined'||!AC)return null;
+      if(typeof nr62Bus!=='function')return null;
+      if(trustNode&&trustCtx===AC)return trustNode;
+      var node=AC.createGain();
+      node.gain.value=1/0.78; /* exact inverse of nr62Bus gain (L2189) */
+      node.connect(nr62Bus());
+      trustNode=node;trustCtx=AC;ST.trustBuilds++;
+      return trustNode;
+    }catch(e){err(e);return null;}
+  }
+  window.__NRTrustBus=trustBus;
+
+  /* ---------- 1. retire the unreadable-cache fallback warm --------------- */
+  function retireFallbackWarm(){
+    try{
+      var rs=(typeof window!=='undefined')?window.__RS43:null;
+      if(!rs){ST.warmMode='rs43-absent';return;}
+      if(typeof rs.warm==='function'&&rs.warm.__nrPerf){
+        /* perf fallback: decodes into rsCache.bufs RS43 can never read.
+           Replace with an honest no-op; native patch (NOTES.md) is the fix. */
+        rs.warm=function(){return false;};
+        rs.warm.__nrTrustNoop=true;
+        ST.warmMode='fallback-retired-noop (native warm patch missing)';
+      }else if(typeof rs.warm==='function'&&rs.warm.__nrTrustNoop){
+        ST.warmMode='fallback-retired-noop (native warm patch missing)';
+      }else if(typeof rs.warm==='function'){
+        ST.warmMode='native';
+      }else{
+        ST.warmMode='absent (native warm patch missing)';
+      }
+    }catch(e){err(e);}
+  }
+  retireFallbackWarm();
+
+  /* ---------- 2. exactly one engine: suppress pack loops under the V8 ---- */
+  var ENGINE_KEYS={engine_idle_loop:1,engine_cruise_loop:1,engine_high_rev_loop:1};
+  var origPackLoop=null,packWrap=null;
+  function rsPlaying(){
+    try{return !!(window.__RS43&&window.__RS43.playing);}catch(e){return false;}
+  }
+  function installLoopWrap(){
+    try{
+      if(typeof nrPackLoop!=='function')return false;
+      origPackLoop=nrPackLoop;
+      packWrap=function(key,gain,rate){
+        try{
+          if(ST.off||!ENGINE_KEYS[key]||!rsPlaying()||!(gain>=0.001)){
+            return origPackLoop(key,gain,rate);
+          }
+          /* V8 is sounding: pack engine must not. Return true so
+             nr62Motor keeps synth engGain at 0 — one engine voice. */
+          ST.suppressed++;
+          var loops=(typeof NR84SFX!=='undefined'&&NR84SFX&&NR84SFX.loops)||null;
+          var q=loops?loops[key]:null;
+          if(q&&q.g&&!q.__nrTrustFading){
+            q.__nrTrustFading=true;ST.faded++;
+            try{q.g.gain.setTargetAtTime(0,AC.currentTime,0.04);}catch(e){}
+            setTimeout(function(){
+              try{if(loops&&loops[key]===q)origPackLoop(key,0,1);}catch(e){}
+            },150);
+          }
+          return true;
+        }catch(e){err(e);return origPackLoop(key,gain,rate);}
+      };
+      packWrap.__nrTrust=true;
+      nrPackLoop=packWrap;
+      ST.loopWrap=(nrPackLoop===packWrap);
+      if(!ST.loopWrap)nrPackLoop=origPackLoop;
+      return ST.loopWrap;
+    }catch(e){err(e);return false;}
+  }
+  installLoopWrap();
+
+  /* Slow enforcement poll: covers pack loops left sounding if nrPackMotor
+     stops being called while the V8 plays, and keeps warmMode honest if
+     RS43 registers late. 300 ms, no allocation in the common path. */
+  var pollTimer=setInterval(function(){
+    try{
+      if(ST.off)return;
+      ST.pollTicks++;
+      if(ST.warmMode.indexOf('native')!==0)retireFallbackWarm();
+      if(!rsPlaying()||!packWrap)return;
+      var loops=(typeof NR84SFX!=='undefined'&&NR84SFX&&NR84SFX.loops)||null;
+      if(!loops)return;
+      for(var key in ENGINE_KEYS){
+        var q=loops[key];
+        if(q&&!q.__nrTrustFading)packWrap(key,0.2,1); /* triggers fade path */
+      }
+    }catch(e){err(e);}
+  },300);
+
+  ST.installed=true;
+  window.__NRTrust={
+    version:VERSION,
+    state:function(){
+      var rs=null;
+      try{rs=window.__RS43?{playing:!!window.__RS43.playing,
+        warmed:!!window.__RS43.warmed,err:window.__RS43.err||null}:null;}catch(e){}
+      return {version:VERSION,installed:ST.installed,off:ST.off,err:ST.err,
+        loopWrap:ST.loopWrap,warmMode:ST.warmMode,rs43:rs,
+        trustBuilds:ST.trustBuilds,suppressed:ST.suppressed,faded:ST.faded,
+        pollTicks:ST.pollTicks};
+    },
+    off:function(){
+      ST.off=true;
+      try{clearInterval(pollTimer);}catch(e){}
+      try{if(origPackLoop&&typeof nrPackLoop==='function'&&nrPackLoop===packWrap)nrPackLoop=origPackLoop;}catch(e){}
+      ST.loopWrap=false;
+      return 'audio trust off (loop wrap removed, trust bus closed to new connects; reload for pristine routing)';
+    }
+  };
+}catch(e){
+  err(e);
+  try{window.__NRTrust={version:VERSION,state:function(){return {version:VERSION,installed:false,err:ST.err};}};}catch(e2){}
+}
+})();
+/* ================= WAVE 0 POLICE — INSTANT-ARREST BYPASS ROUTING (__NRW0Police) =================
+   Splice: raw JS inside the main closure, immediately BEFORE the anchor
+   line below, matched as an EXACT WHOLE LINE (the substring also occurs in
+   earlier layer comments; as a whole line it is unique):
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   (baseline index.html L47048; md5 3459e772cc7d95c210f58fc29af6a603).
+   At that point every seam below is already defined and wrapped in shipped
+   order (Stage-1 FSM, __P51, __P62, __R74 arrest observer, __MI94 arrest
+   observer, fix-police actor-preserving policeTryArrest), so this layer
+   wraps the CURRENT bindings and composes with them. It replaces nothing.
+
+   WHAT IT DOES
+   1. BYPASS ROUTING. Every direct (non-sequence) arrest() / busted() call
+      is intercepted and converted into a pending arrest intent carrying the
+      ORIGINAL charge reasons verbatim. The shipped pursuit is engaged
+      (police.mode='chase', adopted by policeAISync exactly as shipped) and
+      the arrest then happens only through the shipped controlled sequence:
+      policeArrestCheck eligibility (fresh sight, range, LOS, target speed,
+      grace, lock) -> policeTryArrest -> policeBeginArrest -> 0.95s
+      arrestSeq -> arrest(reasons, true) -> shipped custody suite.
+      Known bypass call sites routed this way (baseline line evidence in
+      NOTES.md): assaulting / shooting an officer (busted, L7457, reached
+      also from the cheat pistol L38569), police-car collision impact>120
+      (arrest, L9677), ANPR pull-over stock find (arrest, L11427). Any
+      future direct caller is routed too — the funnel is the function, not
+      the call site.
+   2. SEQUENCE-COMMIT REPAIR (required for 1 to work at all). The shipped
+      __R74 (L31230) and __MI94 (L35912) arrest observers declare
+      arrest=function(reasons) and forward only `reasons`, dropping the
+      seqCommit flag policeSeqTick passes as arrest(rs, true) (L11924).
+      The core arrest() therefore sees the sequence lock held with no
+      seqCommit and refuses (L9988): in the baseline the controlled
+      sequence can never commit to custody. This layer recognises a
+      genuine sequence commit (lock held, owner 'policeSeq'), releases the
+      lock for the synchronous commit call only, and restores it if custody
+      did not open. No interleaving is possible (single-threaded, no await);
+      both observers still run and still see the arrest. An arrest(rs,true)
+      that does NOT hold the sequence lock is refused, per core intent
+      L9989 (baseline wrapper bug let it through as a direct arrest).
+
+   WHAT IT DELIBERATELY DOES NOT DO
+   - No custody consequence is touched: charges, seizures, evidence, tiers,
+     impound, release grace all remain the shipped arrest() suite, called
+     exactly once per custody, with the original reasons first.
+   - No Heat is added, removed or re-paced. Call sites keep their shipped
+     Heat writes (collision +25, assault +0, pull-over +0).
+   - No pace, standoff, range, seqT or eligibility number is changed.
+     policeArrestCheck is read, never edited; an attempt is only made when
+     it returns '' (so eligibility-fail counters are not spammed per frame).
+   - Patrol weighting is untouched (the dead 35/35/30 CT59 code stays dead;
+     restoring it is a separate owner-flagged decision).
+   - No timers, listeners, DOM, save keys or per-frame allocation beyond a
+     reasons-array copy when a sequence actually begins. The only tick is
+     the shipped updatePolice, wrapped.
+   - Pending intent is runtime-only and bounded: it clears on custody, on
+     shipped disengage (mode back to 'wander' after a pursuit), on day /
+     session change, or after 120 game-seconds. It never holds the arrest
+     lock and never freezes the player — only the shipped sequence does,
+     with its shipped abort paths and the __P51 sequence watchdog.
+
+   BEHAVIOUR CHANGE (owner phone verdict required — see NOTES.md):
+   the three bypasses are no longer instant custody. The officer must close
+   in and run the sequence; a player who genuinely breaks contact and
+   survives the shipped search/disengage escapes that arrest (shipped
+   lose outcome: Heat -22 + marker). Normal sequence arrests, which the
+   baseline wrapper bug silently stood down, now commit to custody.
+
+   KILL SWITCH: nrW0ArrestRouteEnabled=false below, or at runtime
+   window.__NRW0Police.setEnabled(false) — every wrap becomes an exact
+   pass-through to the shipped bindings (baseline behaviour, including the
+   seqCommit drop) and any pending intent is dropped.
+   Idempotent: a second splice is a no-op. */
+var nrW0ArrestRouteEnabled=true; /* Wave 0 master flag (default ON) */
+(function(){
+ if(typeof window!=='undefined'&&window.__NRW0Police)return;
+
+ var NRW0={
+  version:'nrw0-police-1',
+  pending:null, /* {reasons:[],sources:{},t0,expiresT,day,session,sawPursue,attempts,lastFail} */
+  pendingTtl:120, /* game-seconds; pursuit/disengage normally resolves far sooner */
+  routed:0,routedBySource:{},merged:0,attempts:0,begun:0,
+  commits:0,commitNoCustody:0,invalidCommits:0,
+  clearedCustody:0,clearedDisengage:0,clearedExpired:0,clearedSession:0,
+  raceSuppressed:0,errors:0,lastError:'',missing:[]
+ };
+
+ function nrW0On(){return !!nrW0ArrestRouteEnabled;}
+ function nrW0Err(where,e){NRW0.errors++;NRW0.lastError=where+': '+((e&&e.message)||e);}
+ function nrW0Now(){return (typeof gameT==='number'&&Number.isFinite(gameT))?gameT:0;}
+ function nrW0Playing(){try{return typeof S!=='undefined'&&!!S&&!!S.playing;}catch(e){return false;}}
+ function nrW0InCustody(){try{return typeof custody!=='undefined'&&!!custody;}catch(e){return false;}}
+ function nrW0SeqRunning(){try{return typeof arrestSeq!=='undefined'&&!!arrestSeq;}catch(e){return false;}}
+
+ function nrW0SourceOf(reasons){
+  var r0=(reasons&&reasons.length)?String(reasons[0]):'';
+  if(r0.indexOf('Collision with a police vehicle')===0)return 'collision';
+  if(r0.indexOf('Stopped after ANPR hit')===0)return 'pullover-stock';
+  if(r0.indexOf('Attacked a police officer')===0)return 'assault-officer';
+  return 'direct';
+ }
+
+ function nrW0ClearPending(why){
+  if(!NRW0.pending)return;
+  NRW0.pending=null;
+  if(why==='custody')NRW0.clearedCustody++;
+  else if(why==='disengage')NRW0.clearedDisengage++;
+  else if(why==='expired')NRW0.clearedExpired++;
+  else if(why==='session')NRW0.clearedSession++;
+ }
+
+ /* Session/day guard: a pending intent must never survive a load or a new
+    day into an ambush arrest for yesterday's offence. */
+ function nrW0PendingStale(){
+  var p=NRW0.pending;
+  if(!p)return false;
+  try{
+   if(typeof S==='undefined'||!S||p.session!==S||p.day!==S.day)return true;
+  }catch(e){return true;}
+  return false;
+ }
+
+ function nrW0Route(reasons,source){
+  var now=nrW0Now();
+  var p=NRW0.pending;
+  if(p&&nrW0PendingStale()){nrW0ClearPending('session');p=null;}
+  if(!p){
+   p=NRW0.pending={reasons:[],sources:{},t0:now,expiresT:now+NRW0.pendingTtl,
+    day:(typeof S!=='undefined'&&S)?S.day:null,session:(typeof S!=='undefined')?S:null,
+    sawPursue:false,attempts:0,lastFail:''};
+  }else{
+   /* a fresh offence while an intent is live extends its bound */
+   p.expiresT=now+NRW0.pendingTtl;
+  }
+  for(var i=0;i<reasons.length;i++){
+   var r=String(reasons[i]);
+   if(p.reasons.indexOf(r)<0&&p.reasons.length<8)p.reasons.push(r);
+  }
+  p.sources[source]=true;
+  NRW0.routed++;
+  NRW0.routedBySource[source]=(NRW0.routedBySource[source]||0)+1;
+  /* Engage the shipped pursuit. Assault/collision call sites already set
+     mode='chase'; the pull-over site set mode='wander'/RETURN, so this is
+     the one place that turns a roadside stock find into a pursuit the
+     officer must still close out through eligibility + sequence. */
+  try{
+   if(typeof police!=='undefined'&&police)police.mode='chase';
+   if(typeof pullOver!=='undefined'&&pullOver)pullOver=null;
+  }catch(e){nrW0Err('route-mode',e);}
+  /* Legibility: assault/collision already toasted at their call sites;
+     the pull-over stock find and any generic direct call get one side-feed
+     line (never a modal — parley-gate rule). */
+  if(source==='pullover-stock'||source==='direct'){
+   try{
+    if(typeof feedPush==='function')
+     feedPush(source==='pullover-stock'
+       ?'POLICE: Stock found in the car — stay where you are, you’re under arrest.'
+       :'POLICE: You’re under arrest — stay put.','bad',3400);
+   }catch(e){nrW0Err('route-feed',e);}
+  }
+  nrW0Attempt();
+  return true;
+ }
+
+ /* Attempt the controlled sequence for the pending intent, but only when
+    shipped eligibility already passes — policeArrestCheck is a pure read,
+    so polling it per updatePolice tick costs no counters and no state. */
+ function nrW0Attempt(){
+  var p=NRW0.pending;
+  if(!p||!nrW0On())return false;
+  if(nrW0InCustody()){nrW0ClearPending('custody');return false;}
+  if(nrW0SeqRunning())return false; /* sequence already owns the arrest */
+  if(nrW0PendingStale()){nrW0ClearPending('session');return false;}
+  if(nrW0Now()>p.expiresT){nrW0ClearPending('expired');return false;}
+  try{
+   if(typeof window!=='undefined'&&window.__DALE_RACE&&window.__DALE_RACE.active()){
+    NRW0.raceSuppressed++;return false;
+   }
+  }catch(e){}
+  /* Foot officer owns the arrest geometry while active (shipped catch
+     clock suppresses the car the same way, L11478-11480); his shipped
+     policeTryArrest call picks the pending reasons up via the wrap below. */
+  try{
+   if(typeof footMode!=='undefined'&&footMode&&typeof P62O!=='undefined'&&P62O&&P62O.active)
+    return false;
+  }catch(e){}
+  if(typeof policeArrestCheck!=='function'||typeof policeTryArrest!=='function'){
+   p.lastFail='arrest seam missing';return false;
+  }
+  var why='';
+  try{why=policeArrestCheck();}catch(e){nrW0Err('attempt-check',e);return false;}
+  p.lastFail=why||'';
+  if(why)return false;
+  p.attempts++;NRW0.attempts++;
+  var ok=false;
+  try{ok=!!policeTryArrest(p.reasons.slice());}catch(e){nrW0Err('attempt-try',e);}
+  if(ok)NRW0.begun++;
+  return ok;
+ }
+
+ /* ---- seam presence: install nothing if the shipped surface is absent ---- */
+ var nrW0SeamsOk=
+  typeof arrest==='function'&&typeof busted==='function'&&
+  typeof policeTryArrest==='function'&&typeof updatePolice==='function';
+ if(!nrW0SeamsOk){
+  if(typeof arrest!=='function')NRW0.missing.push('arrest');
+  if(typeof busted!=='function')NRW0.missing.push('busted');
+  if(typeof policeTryArrest!=='function')NRW0.missing.push('policeTryArrest');
+  if(typeof updatePolice!=='function')NRW0.missing.push('updatePolice');
+ }
+
+ if(nrW0SeamsOk){
+  var nrW0ArrestShip=arrest;
+  arrest=function(reasons,seqCommit){
+   if(!nrW0On())return nrW0ArrestShip(reasons,seqCommit);
+   if(seqCommit===true){
+    /* Genuine sequence commit — repair the shipped observers' dropped
+       seqCommit flag (see header). Only the lock holder may commit. */
+    var nrW0LockOk=false;
+    try{
+     nrW0LockOk=typeof arrestLock!=='undefined'&&!!arrestLock&&
+      arrestLock.held===true&&arrestLock.owner==='policeSeq';
+    }catch(e){nrW0Err('commit-lock-read',e);}
+    if(!nrW0LockOk){NRW0.invalidCommits++;return undefined;}
+    NRW0.commits++;
+    arrestLock.held=false;arrestLock.owner=null;
+    try{
+     return nrW0ArrestShip(reasons,true);
+    }finally{
+     if(nrW0InCustody()){
+      nrW0ClearPending('custody');
+     }else{
+      NRW0.commitNoCustody++;
+      /* Custody did not open (e.g. core early-return): hand the lock back
+         to the sequence so policeSeqTick's own finally releases it and no
+         second arrest path can slip in between. */
+      try{
+       if(typeof arrestLock!=='undefined'&&arrestLock&&!arrestLock.held){
+        arrestLock.held=true;arrestLock.owner='policeSeq';
+       }
+      }catch(e){nrW0Err('commit-lock-restore',e);}
+     }
+    }
+   }
+   /* Direct arrest: the bypass. Mirror core no-ops exactly (not playing /
+      already in custody / malformed reasons) by passing through; route
+      everything else through the controlled sequence. */
+   if(!Array.isArray(reasons)||!nrW0Playing()||nrW0InCustody())
+    return nrW0ArrestShip(reasons,seqCommit);
+   try{
+    nrW0Route(reasons,nrW0SourceOf(reasons));
+   }catch(e){
+    nrW0Err('route',e);
+    return nrW0ArrestShip(reasons,seqCommit); /* fail to shipped behaviour */
+   }
+   return undefined;
+  };
+
+  var nrW0BustedShip=busted;
+  busted=function(why){
+   if(!nrW0On()||!nrW0Playing()||nrW0InCustody())return nrW0BustedShip(why);
+   try{
+    nrW0Route([why],'assault-officer');
+   }catch(e){
+    nrW0Err('route-busted',e);
+    return nrW0BustedShip(why);
+   }
+   return undefined;
+  };
+
+  /* Reason preservation: whichever shipped path reaches eligibility first
+     (our pending attempt, the car catch clock L11481, the foot officer
+     L26420), the sequence carries the original bypass charges first, then
+     any generic caught reason not already present. Pending is NOT cleared
+     on begin — if the sequence aborts, the intent survives to re-attempt;
+     custody / disengage / expiry clear it. */
+  var nrW0TryShip=policeTryArrest;
+  policeTryArrest=function(reasons,actor){
+   if(nrW0On()&&NRW0.pending&&Array.isArray(reasons)){
+    var nrW0Merged=NRW0.pending.reasons.slice();
+    for(var i=0;i<reasons.length;i++){
+     if(nrW0Merged.indexOf(reasons[i])<0)nrW0Merged.push(reasons[i]);
+    }
+    if(nrW0Merged.length!==reasons.length)NRW0.merged++;
+    return nrW0TryShip(nrW0Merged,actor);
+   }
+   return nrW0TryShip(reasons,actor);
+  };
+
+  /* Lifecycle on the shipped police tick: attempt before the tick (sight
+     from the last sense check is still fresh), resolve after it. Module
+     errors never break the shipped tick, which always runs exactly once. */
+  var nrW0UpdateShip=updatePolice;
+  updatePolice=function(dt){
+   if(!nrW0On())return nrW0UpdateShip(dt);
+   try{nrW0Attempt();}catch(e){nrW0Err('tick-attempt',e);}
+   var nrW0Result=nrW0UpdateShip(dt);
+   try{
+    var p=NRW0.pending;
+    if(p){
+     if(nrW0InCustody())nrW0ClearPending('custody');
+     else if(nrW0PendingStale())nrW0ClearPending('session');
+     else{
+      var nrW0State=(typeof police!=='undefined'&&police&&police.ai)?police.ai.state:null;
+      if(nrW0State==='PURSUE'||nrW0State==='SEARCH'||nrW0State==='ARREST')p.sawPursue=true;
+      if(p.sawPursue&&typeof police!=='undefined'&&police&&police.mode==='wander'&&!nrW0SeqRunning())
+       nrW0ClearPending('disengage');
+      else if(nrW0Now()>p.expiresT&&!nrW0SeqRunning())
+       nrW0ClearPending('expired');
+     }
+    }
+   }catch(e){nrW0Err('tick-lifecycle',e);}
+   return nrW0Result;
+  };
+ }
+
+ if(typeof window!=='undefined'){
+  window.__NRW0Police={
+   version:NRW0.version,
+   enabled:function(){return nrW0On();},
+   setEnabled:function(on){
+    nrW0ArrestRouteEnabled=!!on;
+    if(!on)NRW0.pending=null;
+    return nrW0On();
+   },
+   clearPending:function(){NRW0.pending=null;},
+   state:function(){
+    var p=NRW0.pending;
+    return {
+     version:NRW0.version,enabled:nrW0On(),missing:NRW0.missing.slice(),
+     pending:p?{reasons:p.reasons.slice(),sources:Object.keys(p.sources),
+      ageS:Math.round((nrW0Now()-p.t0)*10)/10,sawPursue:p.sawPursue,
+      attempts:p.attempts,lastFail:p.lastFail}:null,
+     routed:NRW0.routed,routedBySource:Object.assign({},NRW0.routedBySource),
+     merged:NRW0.merged,attempts:NRW0.attempts,begun:NRW0.begun,
+     commits:NRW0.commits,commitNoCustody:NRW0.commitNoCustody,
+     invalidCommits:NRW0.invalidCommits,
+     clearedCustody:NRW0.clearedCustody,clearedDisengage:NRW0.clearedDisengage,
+     clearedExpired:NRW0.clearedExpired,clearedSession:NRW0.clearedSession,
+     raceSuppressed:NRW0.raceSuppressed,
+     errors:NRW0.errors,lastError:NRW0.lastError
+    };
+   }
+  };
+ }
+})();
+/* ================= /WAVE 0 POLICE (__NRW0Police) ================= */
+/* ================= WAVE 0 — JOBS TRUST FIXES (__NRJobsTrust) =================
+   Lane 14-15 (jobs/missions), trust slice only. NO mission-engine rebuild,
+   NO balance retune beyond honesty. Three verbs, nothing else:
+
+   1. ABANDON — player can abandon an active Line drop or side job cleanly
+      from the phone JOBS tab (tap-only, two-tap confirm, cost stated before
+      the second tap). Also: pass on a side-job OFFER, and declining a
+      ringing call no longer counts as a "missed" call on the day sheet.
+   2. ANTI-REPETITION — the next Line call is not the same spot (or same
+      product+caller) as the one just offered; the next side-job offer is
+      not the same type as the one just offered; a courier run never has
+      pickup == drop (or next-door to it).
+   3. HONEST PAYOUT MATHS — one quote table (JT_QUOTES) is the single
+      source for both the displayed formula and the gross figure handed to
+      settlement, so displayed == paid by construction:
+        courier  £110 + £1 per second left on the clock (was: "£110")
+        fraud    £230 clean / £150 if any shop burned (was: £230 shown,
+                 £150 if the LAST shop burned, £230 if an earlier one did)
+        debt     £90 (was: £95 shown, £90 paid)
+        chop     £280 − £4 per % damage, floor £60 (was: "£280")
+        swipe    £0 cash, loot only; boot-full grabs no longer counted
+        Line     extra-vapes £15 comes off the payout if the vapes are not
+                 in the boot at accept (was: paid for vapes not delivered);
+                 crew cut previewed gross/cut/net before accept; clean-run
+                 +£10 tip labelled conditional; S.nextCallBoost (+15%/+25%
+                 referral promise) is actually consumed by the next call
+                 and cleared (was: promised, never paid).
+        Mission M2 (Hot Metal) damage formula stated in JOBS; other Firm
+                 missions already display == pay (verified, untouched).
+
+   TRANSACTION SPLIT (coordination with lane 13 economy): this layer
+   DECIDES the gross figure and the words shown. It never moves cash,
+   never applies crew cuts, never writes S.earned. Settlement stays with
+   the shipped completeJob/jobDone/jobDoneDebt + the economy layer's
+   payoutWithCut wraps (applyCut), which run INSIDE this layer's wraps.
+   Clearing S.nextCallBoost here is the lock against double-boosting: if
+   lane 13 also consumes it, whichever layer runs first clears it and the
+   other sees nothing. Do not add a second boost consumer that does not
+   clear the flag.
+
+   SPLICE: raw JS inside the main closure, immediately BEFORE the
+   gameReady anchor:
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   (baseline L47048; the `})();` after it closes the main closure).
+   Splicing last makes these wraps outermost: makeCall post-processing
+   sees the final ringing after the Kuzzo +10% Spotland perk wrap and the
+   economy early-call swap; renderPhone appends after the mission and
+   economy JOURNAL/STOCK wraps; jobDone quote enforcement runs before
+   (outside) the economy crew-cut wrap, so cuts apply to the honest gross
+   exactly once. Host names are read/written as closure variables
+   (S, job, ringing, sideJob, sideOffer, nextJobT, footMode, guard, crew)
+   with typeof guards, the fix-economy precedent.
+
+   SAVE: ONE additive field, S.ui.jobsTrust {v:1,...} (S.ui is already
+   serialised wholesale by __SAVE35). Bounded history only — active jobs
+   stay transient under the shipped day-boundary resume model; abandon
+   does not persist an active job, it records that it ended. Flag OFF:
+   wraps pass through, the field round-trips verbatim in S.ui, frozen.
+   Corrupt/partial field sanitises to defaults, never throws into boot.
+
+   KILL-SWITCH: window.__NRJobsTrust.off() / .on() (pref S.ui.jobsTrustOff
+   + localStorage dale.jobsTrust.v1, the __MI94 pattern). OFF mid-job:
+   the job simply continues under shipped rules; no abandon row is shown.
+
+   ABANDON COSTS (owner-tunable constants, audit O7 — chosen least-
+   punitive, always stated before confirm): Line drop Rep −1 (fail is
+   −2, missed is −1), stock kept (stock is only deducted on completion).
+   Side job: no pay, does NOT consume one of the 3/day side-job slots,
+   next offer is a different type (anti-repetition) after a short gap.
+   Firm missions are NOT abandonable here: __MI94 exposes no abandon API
+   and M4/M5 have no sideJob to retire, so half-routing M1–M3 through
+   jobFail would be inconsistent. Requested from the mission lane:
+   window.__MI94.abandon() returning the mission to OFFERED, no loss.
+   Until then the JOBS tab says so plainly instead of hiding it.
+
+   Debug: window.__NRJobsTrust {state, off, on, quotes, abandonActive,
+   passOffer, quoteLines}. */
+(function(){
+var JT={enabled:true,errors:0,error:null,wraps:{},confirmKey:null,confirmAt:0};
+var JT_ABANDON_REP_DROP=1;      /* Rep cost, abandoning an accepted drop */
+var JT_REROLL_MAX=4;            /* anti-repetition re-rolls per offer */
+var JT_HIST_MAX=8;              /* bounded recent-offer history */
+var JT_LOG_MAX=20;              /* bounded abandon/decline/pass log */
+var JT_NEXT_JOB_GAP=18;         /* seconds before next side offer post-abandon/pass */
+var JT_COURIER_MIN_LEG=250;     /* min pickup->drop distance, world units */
+
+function jtErr(e){JT.errors++;JT.error=String(e&&e.message||e);}
+function jtHas(name){try{return eval('typeof '+name)!=='undefined';}catch(e){return false;}}
+function jtSay(m){try{if(typeof toast==='function')toast(m);}catch(e){}}
+function jtSfx(k){try{if(typeof sfx==='function')sfx(k);}catch(e){}}
+function jtSave(){try{if(window.__SAVE35&&typeof window.__SAVE35.saveNow==='function')window.__SAVE35.saveNow();}catch(e){}}
+function jtRefresh(){
+  try{if(typeof updateObjective==='function')updateObjective();}catch(e){}
+  try{if(typeof updateHUD==='function')updateHUD();}catch(e){}
+  try{if(typeof renderPhone==='function'&&typeof phoneOpen!=='undefined'&&phoneOpen)renderPhone();}catch(e){}
+}
+function jtOn(){
+  if(!JT.enabled)return false;
+  try{if(localStorage.getItem('dale.jobsTrust.v1')==='0')return false;}catch(e){}
+  try{if(typeof S!=='undefined'&&S&&S.ui&&S.ui.jobsTrustOff===1)return false;}catch(e){}
+  return true;
+}
+function jtSetEnabled(on){
+  JT.enabled=!!on;JT.confirmKey=null;
+  try{if(typeof S!=='undefined'&&S){S.ui=S.ui||{};S.ui.jobsTrustOff=on?0:1;}}catch(e){}
+  try{localStorage.setItem('dale.jobsTrust.v1',on?'1':'0');}catch(e){}
+  jtRefresh();
+  return jtOn();
+}
+
+/* ---------- persisted trust state (S.ui.jobsTrust, sanitised) ---------- */
+function jtCleanEntry(e,kind){
+  if(!e||typeof e!=='object')return null;
+  if(kind==='call'){
+    if(typeof e.spot!=='string'||typeof e.product!=='string')return null;
+    return {spot:e.spot.slice(0,80),product:e.product.slice(0,20),
+            caller:typeof e.caller==='string'?e.caller.slice(0,24):'',
+            day:(typeof e.day==='number'&&isFinite(e.day))?Math.floor(e.day):0};
+  }
+  if(kind==='side'){
+    if(['courier','fraud','swipe','debt','chop'].indexOf(e.type)<0)return null;
+    return {type:e.type,day:(typeof e.day==='number'&&isFinite(e.day))?Math.floor(e.day):0};
+  }
+  if(typeof e.what!=='string')return null;
+  return {what:e.what.slice(0,60),day:(typeof e.day==='number'&&isFinite(e.day))?Math.floor(e.day):0};
+}
+function jtSanitize(raw){
+  var out={v:1,recentCalls:[],recentSide:[],log:[],
+           abandonedDrops:0,abandonedSide:0,declinedCalls:0,passedOffers:0,boostsHonoured:0};
+  if(!raw||typeof raw!=='object'||raw.v!==1)return out;
+  var i,c;
+  if(Array.isArray(raw.recentCalls))for(i=0;i<raw.recentCalls.length;i++){c=jtCleanEntry(raw.recentCalls[i],'call');if(c)out.recentCalls.push(c);}
+  if(Array.isArray(raw.recentSide))for(i=0;i<raw.recentSide.length;i++){c=jtCleanEntry(raw.recentSide[i],'side');if(c)out.recentSide.push(c);}
+  if(Array.isArray(raw.log))for(i=0;i<raw.log.length;i++){c=jtCleanEntry(raw.log[i],'log');if(c)out.log.push(c);}
+  out.recentCalls=out.recentCalls.slice(-JT_HIST_MAX);
+  out.recentSide=out.recentSide.slice(-JT_HIST_MAX);
+  out.log=out.log.slice(-JT_LOG_MAX);
+  ['abandonedDrops','abandonedSide','declinedCalls','passedOffers','boostsHonoured'].forEach(function(k){
+    if(typeof raw[k]==='number'&&isFinite(raw[k])&&raw[k]>=0)out[k]=Math.floor(raw[k]);
+  });
+  return out;
+}
+function jtState(){
+  if(typeof S==='undefined'||!S)return null;
+  S.ui=S.ui||{};
+  var cur=S.ui.jobsTrust;
+  if(!cur||typeof cur!=='object'||cur.v!==1||!Array.isArray(cur.recentCalls)||!Array.isArray(cur.recentSide)){
+    cur=jtSanitize(cur);S.ui.jobsTrust=cur;
+  }
+  return cur;
+}
+function jtDay(){return (typeof S!=='undefined'&&S&&typeof S.day==='number')?S.day:0;}
+function jtLog(what){
+  var st=jtState();if(!st)return;
+  st.log.push({what:String(what).slice(0,60),day:jtDay()});
+  if(st.log.length>JT_LOG_MAX)st.log=st.log.slice(-JT_LOG_MAX);
+}
+function jtRecordCall(r){
+  var st=jtState();if(!st||!r||!r.spot)return;
+  st.recentCalls.push({spot:String(r.spot.street||''),product:String(r.product||''),
+                       caller:String(r.caller||''),day:jtDay()});
+  if(st.recentCalls.length>JT_HIST_MAX)st.recentCalls=st.recentCalls.slice(-JT_HIST_MAX);
+}
+function jtRecordSide(type){
+  var st=jtState();if(!st)return;
+  st.recentSide.push({type:type,day:jtDay()});
+  if(st.recentSide.length>JT_HIST_MAX)st.recentSide=st.recentSide.slice(-JT_HIST_MAX);
+}
+function jtLastCall(){var st=jtState();return st&&st.recentCalls.length?st.recentCalls[st.recentCalls.length-1]:null;}
+function jtLastSideType(){var st=jtState();return st&&st.recentSide.length?st.recentSide[st.recentSide.length-1].type:null;}
+
+/* ---------- the quote table: display and settlement, one source ------ */
+/* settle(state) returns the GROSS cash figure handed to shipped
+   settlement. Crew cuts (lane 13) apply after, once, and are previewed
+   by jtCutPreview using payoutWithCut's own per-mate rounding. */
+var JT_QUOTES={
+  courier:{base:110,
+    settle:function(s){return 110+Math.max(0,Math.round((s&&s.timeLeft)||0));},
+    lines:function(){return ['Pay: £110 + £1 per second left on the clock (max +£120)'];}},
+  fraud:{base:230,
+    settle:function(s){return (s&&s.burned>0)?150:230;},
+    lines:function(){return ['Pay: £230 clean · £150 if any shop burns'];}},
+  debt:{base:90,
+    settle:function(){return 90;},
+    lines:function(){return ['Pay: £90'];}},
+  chop:{base:280,
+    settle:function(s){return Math.max(60,280-Math.round((s&&s.dmg)||0)*4);},
+    lines:function(){return ['Pay: £280 − £4 per % damage (floor £60)'];}},
+  swipe:{base:0,
+    settle:function(){return 0;},
+    lines:function(){return ['Pay: £0 cash — loot is stock you keep','Boot full = grab left behind'];}}
+};
+function jtQuoteState(type,sj){
+  /* the variable inputs settlement will read, gathered the same way the
+     shipped branches gather them (chop damage vs dmgStart, etc.) */
+  if(!sj)return {};
+  if(type==='courier')return {timeLeft:sj.timeLeft};
+  if(type==='fraud')return {burned:sj.burned||0};
+  if(type==='chop'){
+    var dmg=0;
+    try{dmg=Math.max(0,(S.carDamage||0)-(sj.dmgStart||0));}catch(e){}
+    return {dmg:dmg};
+  }
+  return {};
+}
+function jtCutPreview(gross,cuts){
+  /* display-only replica of payoutWithCut (L9413): per-mate
+     Math.round(gross*cut), summed. Settlement itself is lane 13's. */
+  var cut=0;
+  (cuts||[]).forEach(function(c){if(c>0)cut+=Math.round(gross*c);});
+  return {gross:gross,cut:cut,net:gross-cut};
+}
+function jtRidingCuts(){
+  var cuts=[];
+  try{
+    if(typeof crew!=='undefined'&&Array.isArray(crew)){
+      crew.forEach(function(c){if(c&&c.withYou&&c.def&&typeof c.def.cut==='number')cuts.push(c.def.cut);});
+    }
+  }catch(e){}
+  return cuts;
+}
+function jtQuoteLines(type,grossForCut){
+  var q=JT_QUOTES[type];if(!q)return [];
+  var lines=q.lines().slice();
+  if(type!=='swipe')lines.push('35% chance: 25% shop token bonus');
+  var gross=(typeof grossForCut==='number')?grossForCut:q.base;
+  var pv=jtCutPreview(gross,jtRidingCuts());
+  if(pv.cut>0)lines.push('Crew cut −£'+pv.cut+' on £'+gross+' → you keep £'+pv.net+(grossForCut===undefined?' (at base pay)':''));
+  return lines;
+}
+function jtLineLines(r){
+  /* call-card honesty lines for a ringing/accepted Line drop */
+  var lines=[];
+  if(!r)return lines;
+  if(r.__jtBoost)lines.push('Includes referral boost ×'+r.__jtBoost+' (promised, now paid)');
+  if(r.extra)lines.push('Includes +£'+r.extra.pay+' for '+r.extra.qty+'x Vapes extra — needs them in the boot');
+  var pv=jtCutPreview(r.payout,jtRidingCuts());
+  if(pv.cut>0)lines.push('Crew cut −£'+pv.cut+' → you keep £'+pv.net);
+  lines.push('+£10 tip if it is a clean run');
+  return lines;
+}
+
+/* ---------- anti-repetition predicates (pure) ---------- */
+function jtCallRepeats(r,last){
+  if(!r||!last)return false;
+  var spot=r.spot?String(r.spot.street||''):'';
+  if(spot&&spot===last.spot)return true;
+  if(r.product===last.product&&r.caller&&r.caller===last.caller)return true;
+  return false;
+}
+function jtSideRepeats(type,lastType){return !!type&&type===lastType;}
+
+/* ---------- economy-counter guard for re-rolls ---------- */
+/* Re-rolling makeCall re-runs the economy wrap, which counts every
+   attempt in S.ui.economy. One OFFERED call must count once (lane 13's
+   counters), so snapshot before the first attempt and restore, then
+   count only the final ringing the way the economy wrap counts it. */
+function jtEconSnapshot(){
+  try{
+    var e=(typeof S!=='undefined'&&S&&S.ui)?S.ui.economy:null;
+    if(!e||typeof e!=='object')return null;
+    var snap={};
+    ['callsSeen','callsFilled','callsUnfillable','earlySwaps'].forEach(function(k){
+      if(typeof e[k]==='number')snap[k]=e[k];
+    });
+    return snap;
+  }catch(err){return null;}
+}
+function jtEconRestore(snap,finalRinging){
+  if(!snap)return;
+  try{
+    var e=S.ui.economy;if(!e)return;
+    Object.keys(snap).forEach(function(k){e[k]=snap[k];});
+    if(finalRinging&&typeof e.callsSeen==='number'){
+      e.callsSeen++;
+      var fillable=false;
+      try{fillable=(typeof getStock==='function')&&getStock(finalRinging.product)>=finalRinging.qty;}catch(x){}
+      if(fillable&&typeof e.callsFilled==='number')e.callsFilled++;
+      else if(!fillable&&typeof e.callsUnfillable==='number')e.callsUnfillable++;
+    }
+  }catch(err){}
+}
+
+/* ---------- abandon / pass (the verbs) ---------- */
+function jtActiveKind(){
+  try{
+    if(typeof sideJob!=='undefined'&&sideJob){
+      if(sideJob.__mi)return 'mission';
+      return 'side';
+    }
+  }catch(e){}
+  try{if(typeof job!=='undefined'&&job)return 'drop';}catch(e){}
+  try{
+    var mi=window.__MI94&&window.__MI94.state?window.__MI94.state():null;
+    if(mi&&mi.job)return 'mission';
+  }catch(e){}
+  return null;
+}
+function jtClearJobChrome(){
+  try{if(typeof clearPin==='function')clearPin();}catch(e){}
+  try{if(typeof pinGroup!=='undefined'&&pinGroup)pinGroup.visible=false;}catch(e){}
+  try{if(typeof hideProg==='function')hideProg();}catch(e){}
+  try{var dc=document.getElementById('debtCard');if(dc)dc.style.display='none';}catch(e){}
+  try{var ab=document.getElementById('jobActionBtn');if(ab)ab.style.display='none';}catch(e){}
+}
+function jtAbandonActive(){
+  if(!jtOn())return {ok:false,why:'off'};
+  try{
+    if((typeof custody!=='undefined'&&custody)||(typeof arrestSeq!=='undefined'&&arrestSeq)){
+      jtSay('Not now — you are in custody.');return {ok:false,why:'custody'};
+    }
+  }catch(e){}
+  var kind=jtActiveKind();
+  if(kind==='mission'){
+    jtSay('Firm mission — no walking away mid-job yet. Fail it or finish it; Kuzzo re-offers.');
+    return {ok:false,why:'mission'};
+  }
+  if(kind==='drop'){
+    var drop=job;
+    job=null;
+    jtClearJobChrome();
+    if(typeof S!=='undefined'&&S){
+      S.rep=Math.max(0,(S.rep||0)-JT_ABANDON_REP_DROP);
+      if(Array.isArray(S.jobsToday))S.jobsToday.push('Line drop to '+(drop.area?drop.area.name:'?')+' (abandoned)');
+    }
+    try{if(typeof scheduleCall==='function')scheduleCall(7);}catch(e){}
+    var st1=jtState();if(st1)st1.abandonedDrops++;
+    jtLog('abandoned drop '+(drop.spot?drop.spot.street:''));
+    JT.confirmKey=null;
+    jtSay('Drop abandoned — Rep −'+JT_ABANDON_REP_DROP+'. Stock stays in the boot.');
+    jtSfx('bad');jtRefresh();jtSave();
+    return {ok:true,kind:'drop',repCost:JT_ABANDON_REP_DROP};
+  }
+  if(kind==='side'){
+    var sj=sideJob,type=sj.type;
+    var name=(typeof JOB_NAMES!=='undefined'&&JOB_NAMES[type])?JOB_NAMES[type]:type;
+    /* per-type world cleanup, mirroring the shipped fail/timeout paths */
+    if(type==='chop'&&sj.phase==='drive'){
+      try{if(typeof ensureRecord==='function'&&typeof S!=='undefined'&&S)ensureRecord(S.car).stolen=false;}catch(e){}
+      try{if(typeof applyCar==='function')applyCar();}catch(e){}
+    }
+    if(type==='swipe'&&typeof footMode!=='undefined'&&footMode){
+      try{if(typeof exitFoot==='function')exitFoot(false);}catch(e){}
+    }
+    sideJob=null;
+    jtClearJobChrome();
+    if(typeof S!=='undefined'&&S&&Array.isArray(S.jobsToday)){
+      S.jobsToday.push(name+' (abandoned)');
+    }
+    try{nextJobT=JT_NEXT_JOB_GAP;}catch(e){}
+    var st2=jtState();if(st2)st2.abandonedSide++;
+    jtLog('abandoned '+type);
+    JT.confirmKey=null;
+    jtSay(name+' abandoned — no pay, slot not used.'+(type==='swipe'?' Loot already grabbed stays in the boot.':''));
+    jtSfx('bad');jtRefresh();jtSave();
+    return {ok:true,kind:'side',type:type};
+  }
+  return {ok:false,why:'nothing-active'};
+}
+function jtPassOffer(){
+  if(!jtOn())return {ok:false,why:'off'};
+  try{
+    if(typeof sideOffer==='undefined'||!sideOffer)return {ok:false,why:'no-offer'};
+    var type=sideOffer.type;
+    sideOffer=null;
+    try{nextJobT=JT_NEXT_JOB_GAP;}catch(e){}
+    var st=jtState();if(st)st.passedOffers++;
+    jtLog('passed '+type);
+    JT.confirmKey=null;
+    jtSay('Passed. Next offer will be a different job.');
+    jtRefresh();jtSave();
+    return {ok:true,type:type};
+  }catch(e){jtErr(e);return {ok:false,why:'error'};}
+}
+
+/* ---------- wraps ---------- */
+try{
+  if(jtHas('makeCall')){
+    var jtOrigMakeCall=makeCall;
+    makeCall=function(){
+      if(!jtOn())return jtOrigMakeCall.apply(this,arguments);
+      var last=jtLastCall();
+      var snap=jtEconSnapshot();
+      var r=jtOrigMakeCall.apply(this,arguments);
+      try{
+        var tries=0;
+        while(typeof ringing!=='undefined'&&ringing&&jtCallRepeats(ringing,last)&&tries<JT_REROLL_MAX){
+          tries++;
+          jtOrigMakeCall.apply(this,arguments);
+        }
+        if(typeof ringing!=='undefined'&&ringing){
+          /* honour the referral boost exactly once, then clear it */
+          /* Wave 0 HQ: boost consumed once by economy layer (outermost);
+             it sets ringing.__jtBoost for the label below. */
+          jtRecordCall(ringing);
+          jtEconRestore(snap,ringing);
+        }else{
+          jtEconRestore(snap,null);
+        }
+      }catch(e){jtErr(e);}
+      return r;
+    };
+    JT.wraps.makeCall=true;
+  }
+}catch(e){jtErr(e);}
+
+try{
+  if(jtHas('acceptCall')){
+    var jtOrigAcceptCall=acceptCall;
+    acceptCall=function(){
+      try{
+        if(jtOn()&&typeof ringing!=='undefined'&&ringing&&ringing.extra&&typeof getStock==='function'){
+          if(getStock(ringing.extra.product)<ringing.extra.qty){
+            /* shipped acceptCall drops the extra but keeps its £15 in the
+               payout — take the money off before it can be paid */
+            ringing.payout=Math.max(0,ringing.payout-(ringing.extra.pay||0));
+            jtSay('No Vapes for the extra — payout drops £'+(ringing.extra.pay||0)+' to £'+ringing.payout+'.');
+          }
+        }
+      }catch(e){jtErr(e);}
+      return jtOrigAcceptCall.apply(this,arguments);
+    };
+    JT.wraps.acceptCall=true;
+  }
+}catch(e){jtErr(e);}
+
+try{
+  if(jtHas('declineCall')){
+    var jtOrigDeclineCall=declineCall;
+    declineCall=function(){
+      if(!jtOn())return jtOrigDeclineCall.apply(this,arguments);
+      var missedBefore=(typeof S!=='undefined'&&S)?S.missed:undefined;
+      var missedTotalBefore=(typeof S!=='undefined'&&S)?S.missedTotal:undefined;
+      var hadRinging=(typeof ringing!=='undefined'&&!!ringing);
+      var r=jtOrigDeclineCall.apply(this,arguments);
+      try{
+        if(hadRinging&&typeof S!=='undefined'&&S){
+          /* a decline is a choice, not a miss — day sheet tells the truth */
+          if(typeof missedBefore==='number')S.missed=missedBefore;
+          if(typeof missedTotalBefore==='number')S.missedTotal=missedTotalBefore;
+          var st=jtState();if(st)st.declinedCalls++;
+          jtLog('declined call');
+        }
+      }catch(e){jtErr(e);}
+      return r;
+    };
+    JT.wraps.declineCall=true;
+  }
+}catch(e){jtErr(e);}
+
+try{
+  if(jtHas('makeJobOffer')){
+    var jtOrigMakeJobOffer=makeJobOffer;
+    makeJobOffer=function(){
+      if(!jtOn())return jtOrigMakeJobOffer.apply(this,arguments);
+      var lastType=jtLastSideType();
+      var r=jtOrigMakeJobOffer.apply(this,arguments);
+      try{
+        var tries=0;
+        while(typeof sideOffer!=='undefined'&&sideOffer&&jtSideRepeats(sideOffer.type,lastType)&&tries<JT_REROLL_MAX){
+          tries++;
+          sideOffer=null;
+          jtOrigMakeJobOffer.apply(this,arguments);
+        }
+        if(typeof sideOffer!=='undefined'&&sideOffer){
+          /* displayed base = quote base (debt £95 -> £90 here) */
+          var q=JT_QUOTES[sideOffer.type];
+          if(q)sideOffer.payout=q.base;
+          jtRecordSide(sideOffer.type);
+        }
+      }catch(e){jtErr(e);}
+      return r;
+    };
+    JT.wraps.makeJobOffer=true;
+  }
+}catch(e){jtErr(e);}
+
+try{
+  if(jtHas('acceptJob')){
+    var jtOrigAcceptJob=acceptJob;
+    acceptJob=function(){
+      var offeredType=(typeof sideOffer!=='undefined'&&sideOffer)?sideOffer.type:null;
+      var r=jtOrigAcceptJob.apply(this,arguments);
+      try{
+        if(jtOn()&&offeredType==='courier'&&typeof sideJob!=='undefined'&&sideJob&&!sideJob.__mi&&sideJob.a&&sideJob.b){
+          var d=Math.hypot(sideJob.a.x-sideJob.b.x,sideJob.a.z-sideJob.b.z);
+          if(d<JT_COURIER_MIN_LEG&&typeof SPOTS!=='undefined'&&Array.isArray(SPOTS)){
+            var far=SPOTS.filter(function(s){
+              return Math.hypot(s.x-sideJob.a.x,s.z-sideJob.a.z)>=JT_COURIER_MIN_LEG;
+            });
+            if(far.length){
+              sideJob.b=far[Math.floor(Math.random()*far.length)];
+            }
+          }
+        }
+      }catch(e){jtErr(e);}
+      return r;
+    };
+    JT.wraps.acceptJob=true;
+  }
+}catch(e){jtErr(e);}
+
+try{
+  if(jtHas('jobDone')){
+    var jtOrigJobDone=jobDone;
+    jobDone=function(text,pay){
+      try{
+        if(jtOn()&&typeof sideJob!=='undefined'&&sideJob&&!sideJob.__mi&&JT_QUOTES[sideJob.type]){
+          /* gross is decided by the quote table — the same table the
+             offer displayed. Lane 13's crew cut then applies inside. */
+          pay=JT_QUOTES[sideJob.type].settle(jtQuoteState(sideJob.type,sideJob));
+        }
+      }catch(e){jtErr(e);}
+      return jtOrigJobDone.call(this,text,pay);
+    };
+    JT.wraps.jobDone=true;
+  }
+}catch(e){jtErr(e);}
+
+try{
+  if(jtHas('updateSideJobs')){
+    var jtOrigUpdateSideJobs=updateSideJobs;
+    updateSideJobs=function(dt){
+      var before=null;
+      try{
+        if(jtOn()&&typeof sideJob!=='undefined'&&sideJob&&sideJob.type==='swipe'&&sideJob.entered&&typeof totalUnits==='function'){
+          before={grabbed:sideJob.grabbed||0,units:totalUnits()};
+        }
+      }catch(e){}
+      var r=jtOrigUpdateSideJobs.apply(this,arguments);
+      try{
+        if(before&&typeof sideJob!=='undefined'&&sideJob&&sideJob.type==='swipe'){
+          if((sideJob.grabbed||0)>before.grabbed&&totalUnits()<=before.units){
+            /* boot was full: shipped code counted a grab it never added */
+            sideJob.grabbed=before.grabbed;
+            jtSay('Boot full — left that grab behind.');
+          }
+        }
+      }catch(e){jtErr(e);}
+      return r;
+    };
+    JT.wraps.updateSideJobs=true;
+  }
+}catch(e){jtErr(e);}
+
+try{
+  if(jtHas('startDay')){
+    var jtOrigStartDay=startDay;
+    startDay=function(first){
+      var had=null;
+      try{
+        if(jtOn()){
+          if(typeof sideJob!=='undefined'&&sideJob&&!sideJob.__mi)had=(typeof JOB_NAMES!=='undefined'&&JOB_NAMES[sideJob.type])||sideJob.type;
+          else if(typeof job!=='undefined'&&job)had='Line drop';
+        }
+      }catch(e){}
+      var r=jtOrigStartDay.apply(this,arguments);
+      try{
+        if(had){
+          /* shipped startDay silently nulls job/sideJob — record it */
+          jtLog('day ended mid-job: '+had);
+          jtSay('Yesterday\u2019s '+had+' died with the day — no pay, no penalty.');
+        }
+      }catch(e){jtErr(e);}
+      return r;
+    };
+    JT.wraps.startDay=true;
+  }
+}catch(e){jtErr(e);}
+
+try{
+  if(jtHas('closePhone')){
+    var jtOrigClosePhone=closePhone;
+    closePhone=function(){
+      JT.confirmKey=null;
+      return jtOrigClosePhone.apply(this,arguments);
+    };
+    JT.wraps.closePhone=true;
+  }
+}catch(e){jtErr(e);}
+
+/* ---------- phone JOBS / CALL surfaces (append-only rows) ---------- */
+function jtRow(m,label,fn){
+  var el=document.createElement('span');
+  el.className='mi sel';el.setAttribute('role','button');el.tabIndex=0;
+  el.textContent=label;
+  el.onclick=fn;
+  el.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();fn();}};
+  m.appendChild(document.createTextNode('\n'));
+  m.appendChild(el);
+  return el;
+}
+function jtText(m,txt){
+  var el=document.createElement('span');
+  el.textContent='\n'+txt;
+  m.appendChild(el);
+  return el;
+}
+function jtConfirmTap(key,action){
+  var now=Date.now();
+  if(JT.confirmKey===key&&now-JT.confirmAt<8000){
+    JT.confirmKey=null;
+    action();
+  }else{
+    JT.confirmKey=key;JT.confirmAt=now;
+    try{if(typeof renderPhone==='function')renderPhone();}catch(e){}
+  }
+}
+try{
+  if(jtHas('renderPhone')){
+    var jtOrigRenderPhone=renderPhone;
+    renderPhone=function(){
+      var r=jtOrigRenderPhone.apply(this,arguments);
+      try{
+        if(!jtOn()||typeof S==='undefined'||!S||!S.playing)return r;
+        if(typeof phoneView==='undefined')return r;
+        var m=document.getElementById('bigMain');
+        if(!m)return r;
+        if(phoneView==='call'&&typeof ringing!=='undefined'&&ringing){
+          jtLineLines(ringing).forEach(function(line){jtText(m,line);});
+        }
+        if(phoneView==='jobs'){
+          var kind=jtActiveKind();
+          if(kind==='drop'&&typeof job!=='undefined'&&job){
+            jtText(m,'\nDROP ACTIVE: '+job.qty+'x '+(typeof PROD!=='undefined'&&PROD[job.product]?PROD[job.product].label:job.product)
+              +' · £'+job.payout+' · '+Math.ceil(job.timeLeft)+'s');
+            jtLineLines(job).forEach(function(line){jtText(m,line);});
+            var dropKey='abandon-drop';
+            jtRow(m,JT.confirmKey===dropKey
+              ?'> CONFIRM ABANDON? Rep −'+JT_ABANDON_REP_DROP+', stock kept'
+              :'> ABANDON DROP (Rep −'+JT_ABANDON_REP_DROP+')',
+              function(){jtConfirmTap(dropKey,function(){jtAbandonActive();});});
+          }
+          if(kind==='side'&&typeof sideJob!=='undefined'&&sideJob){
+            jtQuoteLines(sideJob.type).forEach(function(line){jtText(m,line);});
+            var sideKey='abandon-side-'+sideJob.type;
+            jtRow(m,JT.confirmKey===sideKey
+              ?'> CONFIRM ABANDON? No pay, slot not used'
+              :'> ABANDON JOB (no pay)',
+              function(){jtConfirmTap(sideKey,function(){jtAbandonActive();});});
+          }
+          if(kind==='mission'){
+            jtText(m,'Firm mission: finish it or fail it — Kuzzo re-offers, no loss.');
+            try{
+              var mi=window.__MI94&&window.__MI94.state?window.__MI94.state():null;
+              if(mi&&mi.job&&mi.job.mid===2){
+                jtText(m,'Hot Metal pay: £300 − £4 per % damage (floor £150)');
+              }
+            }catch(e){}
+          }
+          if(!kind&&typeof sideOffer!=='undefined'&&sideOffer){
+            jtQuoteLines(sideOffer.type).forEach(function(line){jtText(m,line);});
+            jtRow(m,'> PASS ON THIS JOB',function(){jtPassOffer();});
+          }
+          if(kind!=='mission'){
+            try{
+              var mi2=window.__MI94&&window.__MI94.state?window.__MI94.state():null;
+              if(mi2&&mi2.offer&&mi2.offer.id===2){
+                jtText(m,'Hot Metal pay: £300 − £4 per % damage (floor £150)');
+              }
+            }catch(e){}
+          }
+        }
+      }catch(e){jtErr(e);}
+      return r;
+    };
+    JT.wraps.renderPhone=true;
+  }
+}catch(e){jtErr(e);}
+
+/* ---------- public API ---------- */
+window.__NRJobsTrust={
+  version:'wave0-1',
+  on:function(){return jtSetEnabled(true);},
+  off:function(){return jtSetEnabled(false);},
+  isOn:jtOn,
+  quotes:JT_QUOTES,
+  quoteLines:jtQuoteLines,
+  lineLines:jtLineLines,
+  cutPreview:jtCutPreview,
+  abandonActive:jtAbandonActive,
+  passOffer:jtPassOffer,
+  sanitize:jtSanitize,
+  state:function(){
+    var st=null;
+    try{st=jtState();}catch(e){}
+    return {enabled:jtOn(),errors:JT.errors,error:JT.error,wraps:JT.wraps,
+            activeKind:jtActiveKind(),
+            recentCalls:st?st.recentCalls:[],recentSide:st?st.recentSide:[],
+            abandonedDrops:st?st.abandonedDrops:0,abandonedSide:st?st.abandonedSide:0,
+            declinedCalls:st?st.declinedCalls:0,passedOffers:st?st.passedOffers:0,
+            boostsHonoured:st?st.boostsHonoured:0,log:st?st.log:[]};
+  }
+};
+/* node self-test hook: pure core only, inert in the browser splice */
+if(typeof module!=='undefined'&&module&&module.exports){
+  module.exports={quotes:JT_QUOTES,cutPreview:jtCutPreview,quoteLines:jtQuoteLines,
+                  lineLines:jtLineLines,sanitize:jtSanitize,
+                  callRepeats:jtCallRepeats,sideRepeats:jtSideRepeats};
+}
+})();
+/* =====================================================================
+   NORTHERN REIGN TEST-BUILD — WAVE 0 ECONOMY EXPLOIT CLOSURE (__NREconW0)
+   Exploit closure ONLY. No price, payout, stake or balance retune:
+   every legitimate flow below pays exactly what the baseline pays.
+   The only numbers that change are the ones the exploits were printing.
+
+   WHAT WAS WRONG (baseline md5 3459e772, line evidence in NOTES.md)
+   1. RACE STAKE NEVER ESCROWED (mate races): startRace only CHECKED
+      cash (L9909); finishRace paid +stake*2 on a win (L9952) and took
+      -stake on a loss (L9955). A win therefore netted +2x stake
+      instead of +1x. (Character races __CR64 already escrow correctly,
+      L26952-26958 — untouched here.)
+   2. PUNTER QUICK-DEAL ARBITRAGE: buy vapes GBP5 / cigs GBP4 from the
+      phone supplier (L43851), sell on foot at 2x base = GBP18 / GBP12
+      (L10152), same punter, every tap, no memory, no cooldown.
+   3. THREATEN VAPE FOUNTAIN: frontVal()>30 handed over +1 vape every
+      tap (L10148), with no boot check, so stock could exceed boot.
+   4. DEAD nextCallBoost: punter referral (+25%, L10130) and leader
+      word-out (+15%, L7718) set S.nextCallBoost and toasted a promise
+      that nothing ever consumed (only 2 hits in the whole file).
+
+   HOW EACH IS CLOSED (wrap-only, outermost, nothing rewritten)
+   1. Stake leaves S.cash the moment a mate race actually starts;
+      the shipped finish maths then nets +stake (win: -stake escrow
+      +2stake pot) and this layer cancels the shipped -stake on a
+      loss (net -stake). Abandoning an escrowed race (starting
+      another, or reload/crash with the escrow record saved) forfeits
+      the stake — same rule character races state for quitting
+      (L26959). Flip RACE_ABANDON_FORFEITS to change that one call.
+   2/3. One quick deal and one threatened vape per punter per day.
+      Price untouched (GBP18/GBP12, +1 vape). Memory is the ped's
+      index in peds[] persisted in S.ui.econW0 (survives reload;
+      base peds are built in a fixed order, L6894-6897) plus a
+      same-session marker on the figure itself. A threatened vape
+      that would overflow the boot is handed back (social outcome
+      of the threaten stands, the overflow unit does not).
+   4. The next makeCall applies the promised multiplier to the final
+      ringing.payout (after Spotland +10% L35949 and the early-call
+      swaps L38508/L43910, because this wrap is outermost), exactly
+      once, then clears it. The boost is mirrored into S.ui.econW0
+      so the promise also survives a reload (shipped S.nextCallBoost
+      is not in the save collect list, L17521-17555).
+
+   SPLICE: raw JS inside the main closure, immediately BEFORE the
+   unique anchor line (baseline L47048):
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   That is after the fix-economy splice (L43827) and after every
+   shipped doInteract/makeCall/finishRace wrap, so these wraps are
+   outermost. Any later layer wrapping the same functions must chain
+   (call through), never replace.
+
+   SAVE: ONE additive field, S.ui.econW0 {v:1,...} — S.ui is cloned
+   wholesale into the save (L17555), old saves default it on first
+   use, nothing else in the save shape changes, nothing is wiped.
+   Escrow/boost/per-punter marks call saveNow() so a crash cannot
+   resurrect a consumed boost or un-mark a punter.
+
+   KILL-SWITCH: window.__NREconW0.off() stops every closure from the
+   next call (reload re-enables, same contract as __NREconomy.off).
+   One exception, deliberate: a race stake ALREADY escrowed is still
+   settled correctly if the switch is flipped mid-race — turning the
+   layer off must never double-charge a loss.
+   Debug: window.__NREconW0.state()
+   ===================================================================== */
+try{(function(){
+'use strict';
+var RACE_ABANDON_FORFEITS=true;   /* owner-flippable: see header 1 */
+var QUICK_DEAL_PER_PUNTER_DAY=1;  /* owner-flippable frequency, price untouched */
+var THREATEN_VAPE_PER_PUNTER_DAY=1;
+var W0={enabled:true,errors:0,error:null,wraps:{},
+ counts:{raceEscrows:0,raceSettled:0,raceForfeits:0,quickDeals:0,quickBlocked:0,
+         threatenVapes:0,threatenBlocked:0,threatenBootClamped:0,boostsPaid:0}};
+function w0Err(e){W0.errors++;W0.error=String(e&&e.message||e);}
+function has(name){try{return eval('typeof '+name)!=='undefined';}catch(e){return false;}}
+function st(){
+  if(typeof S==='undefined'||!S)return null;
+  if(!S.ui||typeof S.ui!=='object')S.ui={};
+  var e=S.ui.econW0;
+  if(!e||typeof e!=='object'||e.v!==1){
+    e={v:1,raceStake:0,boost:0,qdDay:0,qd:{},thDay:0,th:{}};
+    S.ui.econW0=e;
+  }
+  if(!(typeof e.raceStake==='number'&&isFinite(e.raceStake)&&e.raceStake>=0))e.raceStake=0;
+  if(!(typeof e.boost==='number'&&e.boost>1&&e.boost<=2))e.boost=0;
+  if(!e.qd||typeof e.qd!=='object')e.qd={};
+  if(!e.th||typeof e.th!=='object')e.th={};
+  return e;
+}
+function save(){try{if(window.__SAVE35&&typeof window.__SAVE35.saveNow==='function')window.__SAVE35.saveNow();}catch(e){}}
+function say(m){try{if(typeof toast==='function')toast(m);}catch(e){}}
+function hud(){try{if(typeof updateHUD==='function')updateHUD();}catch(e){}}
+function liveRace(){try{return (typeof race!=='undefined'&&race)?race:null;}catch(e){return null;}}
+
+/* ---------- 1. mate-race stake escrow ---------- */
+if(has('startRace')&&!startRace.__w0Wrapped){
+  var w0OrigStartRace=startRace;
+  var w0StartRace=function(mateId,routeIdx,stake){
+    if(!W0.enabled)return w0OrigStartRace.apply(this,arguments);
+    var beforeRace=liveRace();
+    try{
+      var e0=st();
+      /* saved escrow with no live escrowed race = abandoned by reload/
+         crash/overwrite-throw. The cash already left; forfeit stands
+         (or is refunded, if the owner flipped the constant). */
+      if(e0&&e0.raceStake>0&&!(beforeRace&&beforeRace.__w0Escrow>0)){
+        if(!RACE_ABANDON_FORFEITS&&typeof S!=='undefined'&&S)S.cash+=e0.raceStake;
+        W0.counts.raceForfeits++;e0.raceStake=0;
+      }
+    }catch(err){w0Err(err);}
+    var r=w0OrigStartRace.apply(this,arguments);
+    try{
+      var raceObj=liveRace();
+      /* escrow only a race that actually started: a refused start
+         (cash check L9909) leaves the previous race object in place */
+      if(raceObj&&raceObj!==beforeRace&&typeof stake==='number'&&stake>0&&
+         raceObj.stake===stake&&!(raceObj.__w0Escrow>0)&&
+         typeof S!=='undefined'&&S&&S.cash>=stake){
+        if(beforeRace&&beforeRace.__w0Escrow>0){
+          /* starting a new race abandons the old escrowed one */
+          if(!RACE_ABANDON_FORFEITS)S.cash+=beforeRace.__w0Escrow;
+          beforeRace.__w0Escrow=0;W0.counts.raceForfeits++;
+        }
+        S.cash-=stake;
+        raceObj.__w0Escrow=stake;
+        var e1=st();if(e1)e1.raceStake=stake;
+        W0.counts.raceEscrows++;
+        hud();save();
+      }
+    }catch(err){w0Err(err);}
+    return r;
+  };
+  w0StartRace.__w0Wrapped=true;
+  startRace=w0StartRace;
+  W0.wraps.startRace=true;
+}
+if(has('finishRace')&&!finishRace.__w0Wrapped){
+  var w0OrigFinishRace=finishRace;
+  var w0FinishRace=function(won){
+    var raceObj=liveRace();
+    var escrow=(raceObj&&raceObj.__w0Escrow>0)?raceObj.__w0Escrow:0;
+    var r,threw=null;
+    try{r=w0OrigFinishRace.apply(this,arguments);}catch(err){threw=err;}
+    try{
+      /* settle even if the kill-switch was flipped mid-race, and even
+         if an inner wrap threw after the core settled the race */
+      if(escrow>0&&raceObj&&(liveRace()!==raceObj||raceObj.done)){
+        if(!won&&typeof S!=='undefined'&&S)S.cash+=escrow; /* cancels shipped -stake; net -stake */
+        /* win needs no credit: -escrow at start +2stake shipped pot = +stake */
+        raceObj.__w0Escrow=0;
+        var e=st();if(e)e.raceStake=0;
+        W0.counts.raceSettled++;
+        hud();save();
+      }
+    }catch(err){w0Err(err);}
+    if(threw)throw threw;
+    return r;
+  };
+  w0FinishRace.__w0Wrapped=true;
+  finishRace=w0FinishRace;
+  W0.wraps.finishRace=true;
+}
+
+/* ---------- 2+3. punter memory: quick deal + threaten vape ---------- */
+function pedIndex(fig){
+  try{
+    if(!fig||typeof peds==='undefined'||!peds)return -1;
+    for(var i=0;i<peds.length;i++)if(peds[i]&&peds[i].mesh===fig)return i;
+  }catch(e){}
+  return -1;
+}
+function syncBoostMirror(){
+  try{
+    if(typeof S==='undefined'||!S)return;
+    if(typeof S.nextCallBoost==='number'&&S.nextCallBoost>1&&S.nextCallBoost<=2){
+      var e=st();if(e)e.boost=S.nextCallBoost;
+    }
+  }catch(err){w0Err(err);}
+}
+if(has('doInteract')&&!doInteract.__w0Wrapped){
+  var w0OrigInteract=doInteract;
+  var w0Interact=function(kind){
+    if(!W0.enabled)return w0OrigInteract.apply(this,arguments);
+    var n=null,fig=null;
+    try{
+      if(typeof interactNPC!=='undefined')n=interactNPC;
+      if(n)fig=n.fig||null;
+    }catch(e){n=null;fig=null;}
+    var isPunterGate=!!(n&&n.type==='punter'&&(kind==='ctx'||kind==='threaten')&&
+                        typeof S!=='undefined'&&S);
+    if(!isPunterGate){
+      var r0=w0OrigInteract.apply(this,arguments);
+      syncBoostMirror(); /* punter chat / leader bigup set the boost inside */
+      return r0;
+    }
+    var bucket=(kind==='ctx')?'qd':'th';
+    var dayField=(kind==='ctx')?'qdDay':'thDay';
+    var cap=(kind==='ctx')?QUICK_DEAL_PER_PUNTER_DAY:THREATEN_VAPE_PER_PUNTER_DAY;
+    var idx=pedIndex(fig);
+    var e=st();
+    if(e&&e[dayField]!==S.day){e[dayField]=S.day;e[bucket]={};}
+    var usedByIndex=(e&&idx>=0&&typeof e[bucket][idx]==='number')?e[bucket][idx]:0;
+    var figDayField=(kind==='ctx')?'__w0QdDay':'__w0ThDay';
+    var figCountField=(kind==='ctx')?'__w0Qd':'__w0Th';
+    var usedByFig=(fig&&fig.userData&&fig.userData[figDayField]===S.day&&
+                   typeof fig.userData[figCountField]==='number')?fig.userData[figCountField]:0;
+    if(Math.max(usedByIndex,usedByFig)>=cap){
+      if(kind==='ctx')W0.counts.quickBlocked++;else W0.counts.threatenBlocked++;
+      try{
+        if(fig&&typeof bubble==='function')bubble(fig,kind==='ctx'?'Sorted already today, mate.':'Easy — I\'ve got nothing left.');
+        else say(kind==='ctx'?'He\'s sorted for today — try him tomorrow.':'He\'s got nothing left to hand over today.');
+      }catch(err){w0Err(err);}
+      return;
+    }
+    var cashBefore=(typeof S.cash==='number')?S.cash:0;
+    var vapesBefore=0;
+    try{if(typeof getStock==='function')vapesBefore=getStock('vapes')||0;}catch(err){}
+    var r=w0OrigInteract.apply(this,arguments);
+    try{
+      var success=false;
+      if(kind==='ctx'){
+        success=(typeof S.cash==='number'&&S.cash>cashBefore);
+        if(success)W0.counts.quickDeals++;
+      }else{
+        var vapesAfter=vapesBefore;
+        try{if(typeof getStock==='function')vapesAfter=getStock('vapes')||0;}catch(err){}
+        success=vapesAfter>vapesBefore;
+        if(success&&typeof totalUnits==='function'&&typeof carSpec==='function'&&
+           totalUnits()>carSpec().boot){
+          /* boot overflow: hand the unit back, threaten outcome stands,
+             punter is NOT marked — free boot space and he can still pay out once */
+          if(typeof subStock==='function')subStock('vapes',1);
+          success=false;
+          W0.counts.threatenBootClamped++;
+          say('Boot full — no room for that vape');
+          hud();
+        }
+        if(success)W0.counts.threatenVapes++;
+      }
+      if(success){
+        if(e&&idx>=0)e[bucket][idx]=usedByIndex+1;
+        if(fig){
+          if(!fig.userData)fig.userData={};
+          fig.userData[figDayField]=S.day;
+          fig.userData[figCountField]=usedByFig+1;
+        }
+        save();
+      }
+    }catch(err){w0Err(err);}
+    syncBoostMirror();
+    return r;
+  };
+  w0Interact.__w0Wrapped=true;
+  doInteract=w0Interact;
+  W0.wraps.doInteract=true;
+}
+
+/* ---------- 4. honour nextCallBoost, exactly once ---------- */
+if(has('makeCall')&&!makeCall.__w0Wrapped){
+  var w0OrigMakeCall=makeCall;
+  var w0MakeCall=function(){
+    var r=w0OrigMakeCall.apply(this,arguments);
+    try{
+      if(W0.enabled&&typeof ringing!=='undefined'&&ringing&&
+         typeof S!=='undefined'&&S&&typeof ringing.payout==='number'&&ringing.payout>0){
+        var boost=(typeof S.nextCallBoost==='number'&&S.nextCallBoost>1&&S.nextCallBoost<=2)
+          ?S.nextCallBoost:0;
+        var e=st();
+        if(!boost&&e&&e.boost>1)boost=e.boost; /* promise restored after reload */
+        if(boost>1){
+          ringing.payout=Math.round(ringing.payout*boost);
+          ringing.__jtBoost=boost; /* call-card label (jobs layer) */
+          S.nextCallBoost=0;
+          if(e)e.boost=0;
+          W0.counts.boostsPaid++;
+          say('Word travelled — this call pays +'+Math.round((boost-1)*100)+'%');
+          save(); /* a crash must not resurrect a consumed boost */
+        }
+      }
+    }catch(err){w0Err(err);}
+    return r;
+  };
+  w0MakeCall.__w0Wrapped=true;
+  makeCall=w0MakeCall;
+  W0.wraps.makeCall=true;
+}
+
+window.__NREconW0={
+  version:'w0-1',
+  off:function(){W0.enabled=false;return W0.enabled;},
+  on:function(){W0.enabled=true;return W0.enabled;},
+  state:function(){
+    var e=null;
+    try{e=(typeof S!=='undefined'&&S&&S.ui)?S.ui.econW0:null;}catch(err){}
+    return {enabled:W0.enabled,errors:W0.errors,error:W0.error,wraps:W0.wraps,
+      counts:W0.counts,
+      raceStake:e?e.raceStake:0,boost:e?e.boost:0,
+      qdDay:e?e.qdDay:0,qd:e?e.qd:{},thDay:e?e.thDay:0,th:e?e.th:{}};
+  }
+};
+})();}catch(e){try{window.__NREconW0={version:'w0-1',state:function(){return{enabled:false,error:String(e&&e.message||e)};}};}catch(x){}}
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -47221,7 +49074,7 @@ function uiDefaults(u){
  if(u.h24ring===undefined)u.h24ring=true;
 }
 function snap(u){return JSON.stringify({hud:u.hud,ctl:u.ctl,mm:u.mm,mmShow:u.mmShow,feed:u.feed,op:u.h24op,lf:u.h24lefty,joy:u.h24joy,mode:u.h24mode,ring:u.h24ring});}
-function savePrefs(u){try{localStorage.setItem(PREF_KEY,JSON.stringify({hud:u.hud,ctl:u.ctl,mm:u.mm,mmShow:u.mmShow,feed:u.feed,h24op:u.h24op,h24lefty:u.h24lefty,h24joy:u.h24joy,h24mode:u.h24mode,h24ring:u.h24ring}));}catch(e){}}
+function savePrefs(u){try{var o={};try{o=JSON.parse(localStorage.getItem(PREF_KEY)||'{}')||{};}catch(e2){o={};}o.hud=u.hud;o.ctl=u.ctl;o.mm=u.mm;o.mmShow=u.mmShow;o.feed=u.feed;o.h24op=u.h24op;o.h24lefty=u.h24lefty;o.h24joy=u.h24joy;o.h24mode=u.h24mode;o.h24ring=u.h24ring;localStorage.setItem(PREF_KEY,JSON.stringify(o));}catch(e){}}
 function applyPrefs(u){
  if(!prefs)return;
  ['hud','ctl','mm','mmShow','feed','h24op','h24lefty','h24joy','h24mode','h24ring'].forEach(function(k){if(prefs[k]!==undefined)u[k]=prefs[k];});
@@ -48590,5 +50443,669 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
 <script id="nr-v2-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"122.2",stage:"Group Fight Reliability"});</script>
 <script id="nr127-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"126.3",stage:"Movement and Combat Polish"});</script>
 <script id="nr130-core-version">window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"127.2",stage:"Camera & Vault Polish"});</script>
+<script>
+/* Wave 0 UI U0 */
+/* Northern Reign Wave 0 — UI U0 truth pass (appended layer, strips clean).
+   Splice: wrap in <script>...<\/script> immediately before </body>,
+   AFTER <script id="nr130-core-version">. See NOTES.md.
+   Fixes, all read-only w.r.t. gameplay/parley:
+   1. Tasks panel hidden near NPCs: the nr20 :has() rule (baseline L48410)
+      hides #tasksPanel whenever #interactBar is display:flex, but the
+      parley gate (L21890+) deliberately keeps the bar flex with every
+      social chip hidden in prompt-only state. So Tasks vanished on mere
+      proximity. This layer re-shows Tasks unless a social chip is
+      actually visible (panel genuinely open). It never opens/closes the
+      parley panel, never touches chip handlers or the gate.
+   2. dale.hudPrefs.v1 clobber: hud24 savePrefs (L47224) rewrites the
+      whole key with only its 10 fields, wiping uiHidden60/uiGhost60
+      (UI-remove layer L25756+) and h41feed (feed layer L47484+; its
+      window.savePrefs rescue wrapper at L47488 never installs because
+      savePrefs is closure-private inside the hud24 IIFE). Guard below
+      merge-writes that one key: keys present in the new value win,
+      existing keys the writer omitted are preserved. (Root fix is the
+      in-place savePrefs patch in NOTES.md; this guard is defence for
+      any other fixed-key writer. No shipped writer deletes by omission:
+      Reset UI writes explicit empty uiHidden60/uiGhost60, which win.)
+   3. Settings copy contradiction (L1052 "kept with your run" vs L1054
+      "settings last for this session"): replaced with the true split.
+   Kill switch: ?nou0=1 in the URL, or localStorage dale.u0.off='1',
+   or window.__NR_U0.disable() at runtime (removes style/class/guard). */
+(function () {
+  'use strict';
+
+  /* ---- pure helpers (also exported for the node self-test) ---- */
+  function nrU0MergeHudPrefs(existingStr, newStr) {
+    var nrU0Existing, nrU0Next;
+    try { nrU0Existing = JSON.parse(existingStr); } catch (e) { return null; }
+    try { nrU0Next = JSON.parse(newStr); } catch (e) { return null; }
+    if (!nrU0Existing || typeof nrU0Existing !== 'object' || Array.isArray(nrU0Existing)) return null;
+    if (!nrU0Next || typeof nrU0Next !== 'object' || Array.isArray(nrU0Next)) return null;
+    var nrU0Merged = {}, nrU0Key;
+    for (nrU0Key in nrU0Existing) {
+      if (Object.prototype.hasOwnProperty.call(nrU0Existing, nrU0Key)) nrU0Merged[nrU0Key] = nrU0Existing[nrU0Key];
+    }
+    for (nrU0Key in nrU0Next) {
+      if (Object.prototype.hasOwnProperty.call(nrU0Next, nrU0Key)) nrU0Merged[nrU0Key] = nrU0Next[nrU0Key];
+    }
+    return JSON.stringify(nrU0Merged);
+  }
+
+  /* Panel is open only when the bar is shown AND a social chip is visible.
+     Prompt-only (gate closed) = bar flex, all chips display:none. */
+  function nrU0PanelOpen(barDisplay, chipDisplays) {
+    if (barDisplay !== 'flex') return false;
+    for (var nrU0I = 0; nrU0I < chipDisplays.length; nrU0I++) {
+      if (chipDisplays[nrU0I] !== 'none') return true;
+    }
+    return false;
+  }
+
+  /* EV91 default resolution — mirrors the in-place patch in NOTES.md.
+     Explicit choice (either store) always wins; neither store set = OFF. */
+  function nrU0Ev91Resolve(storedLocal, savedUiValue) {
+    var nrU0Enabled = false;
+    if (storedLocal != null) nrU0Enabled = storedLocal === '1';
+    if (savedUiValue != null) nrU0Enabled = !!savedUiValue;
+    return nrU0Enabled;
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      mergeHudPrefs: nrU0MergeHudPrefs,
+      panelOpen: nrU0PanelOpen,
+      ev91Resolve: nrU0Ev91Resolve
+    };
+  }
+  if (typeof document === 'undefined') return; /* node self-test */
+
+  /* ---- kill switch ---- */
+  var nrU0Off = false;
+  try {
+    nrU0Off = /[?&]nou0=1(?:&|$)/.test(location.search || '') ||
+      localStorage.getItem('dale.u0.off') === '1';
+  } catch (e) {}
+  if (nrU0Off) { window.__NR_U0 = { disabled: true }; return; }
+  if (window.__NR_U0 && window.__NR_U0.installed) return;
+
+  var NR_U0_SOCIAL = ['chip_chat', 'chip_bigup', 'chip_swear', 'chip_threaten', 'chip_ctx'];
+  var nrU0State = { panelOpen: false, prefsGuarded: 0, copyFixed: 0 };
+
+  /* ---- 1. Tasks visibility keyed to panel-open, not bar-flex ---- */
+  var nrU0Style = document.createElement('style');
+  nrU0Style.id = 'nr-u0-css';
+  /* First rule outranks baseline L48410 (extra html/body). Second rule
+     adds the body class + repeated ids (specificity only, same element)
+     so a genuinely open panel still hides Tasks, as originally intended. */
+  nrU0Style.textContent =
+    'html body #root:has(#interactBar[style*="display: flex"]) #tasksPanel,' +
+    'html body #root:has(#interactBar[style*="display:flex"]) #tasksPanel{visibility:visible!important}' +
+    'html body.nrU0PanelOpen #root#root #tasksPanel#tasksPanel{visibility:hidden!important}';
+  document.head.appendChild(nrU0Style);
+
+  function nrU0SyncTasks() {
+    try {
+      var nrU0Bar = document.getElementById('interactBar');
+      if (!nrU0Bar) return;
+      var nrU0Displays = NR_U0_SOCIAL.map(function (nrU0Id) {
+        var nrU0Chip = document.getElementById(nrU0Id);
+        return nrU0Chip ? nrU0Chip.style.display : 'none';
+      });
+      var nrU0Open = nrU0PanelOpen(nrU0Bar.style.display, nrU0Displays);
+      if (nrU0Open !== nrU0State.panelOpen) {
+        nrU0State.panelOpen = nrU0Open;
+        document.body.classList.toggle('nrU0PanelOpen', nrU0Open);
+      }
+    } catch (e) {}
+  }
+  nrU0SyncTasks();
+  var nrU0Timer = setInterval(nrU0SyncTasks, 200);
+  var nrU0Observer = null;
+  try {
+    var nrU0BarEl = document.getElementById('interactBar');
+    if (nrU0BarEl && typeof MutationObserver !== 'undefined') {
+      nrU0Observer = new MutationObserver(nrU0SyncTasks);
+      nrU0Observer.observe(nrU0BarEl, { attributes: true, attributeFilter: ['style'] });
+      NR_U0_SOCIAL.forEach(function (nrU0Id) {
+        var nrU0Chip = document.getElementById(nrU0Id);
+        if (nrU0Chip) nrU0Observer.observe(nrU0Chip, { attributes: true, attributeFilter: ['style'] });
+      });
+    }
+  } catch (e) {}
+
+  /* ---- 2. hudPrefs merge guard (one key only) ---- */
+  var nrU0OrigSetItem = null, nrU0Proto = null;
+  try {
+    nrU0Proto = Object.getPrototypeOf(localStorage);
+    if (nrU0Proto && !nrU0Proto.setItem.__nrU0Wrapped) {
+      nrU0OrigSetItem = nrU0Proto.setItem;
+      var nrU0Wrapped = function (nrU0Key, nrU0Value) {
+        if (nrU0Key === 'dale.hudPrefs.v1') {
+          try {
+            var nrU0Merged = nrU0MergeHudPrefs(localStorage.getItem(nrU0Key), String(nrU0Value));
+            if (nrU0Merged != null && nrU0Merged !== String(nrU0Value)) {
+              nrU0State.prefsGuarded++;
+              return nrU0OrigSetItem.call(this, nrU0Key, nrU0Merged);
+            }
+          } catch (e) {}
+        }
+        return nrU0OrigSetItem.call(this, nrU0Key, nrU0Value);
+      };
+      nrU0Wrapped.__nrU0Wrapped = true;
+      nrU0Proto.setItem = nrU0Wrapped;
+    }
+  } catch (e) {}
+
+  /* ---- 3. Settings copy: say what actually persists ---- */
+  try {
+    var nrU0Paras = document.querySelectorAll('#settingsPanel p.small');
+    nrU0Paras.forEach(function (nrU0P) {
+      if (nrU0P.textContent.indexOf('UI choices apply straight away and are kept with your run.') !== -1) {
+        nrU0P.textContent = nrU0P.textContent.replace(
+          'UI choices apply straight away and are kept with your run.',
+          'UI choices apply straight away. HUD layout choices are kept on this device; other options are kept with your run where the game saves them.');
+        nrU0State.copyFixed++;
+      }
+      if (nrU0P.textContent.indexOf("Like the game's other options, settings last for this session.") !== -1) {
+        nrU0P.textContent = nrU0P.textContent.replace(
+          "Like the game's other options, settings last for this session.",
+          'The music volume and mute here last for this session only.');
+        nrU0State.copyFixed++;
+      }
+    });
+  } catch (e) {}
+
+  window.__NR_U0 = {
+    installed: true,
+    state: function () {
+      return {
+        panelOpen: nrU0State.panelOpen,
+        tasksHiddenByPanel: document.body.classList.contains('nrU0PanelOpen'),
+        prefsGuardedWrites: nrU0State.prefsGuarded,
+        copyFixed: nrU0State.copyFixed,
+        ev91On: (window.__EV91 && typeof window.__EV91.on === 'boolean') ? window.__EV91.on : null
+      };
+    },
+    disable: function () {
+      clearInterval(nrU0Timer);
+      if (nrU0Observer) nrU0Observer.disconnect();
+      if (nrU0Style.parentNode) nrU0Style.parentNode.removeChild(nrU0Style);
+      document.body.classList.remove('nrU0PanelOpen');
+      try { if (nrU0Proto && nrU0OrigSetItem) nrU0Proto.setItem = nrU0OrigSetItem; } catch (e) {}
+      window.__NR_U0 = { disabled: true };
+    }
+  };
+})();
+</script>
+<script>
+/* =====================================================================
+   NR CONTRACTS — Wave 0 contracts registry (additive, no behaviour change)
+   ---------------------------------------------------------------------
+   WHAT THIS IS
+     A frozen, machine-readable copy of the Wave 0 contracts in
+     CONTRACTS.md (same folder): save-key registry, save-section
+     registry, anchor/area/home/leader IDs, police FSM states, wrap
+     order, prefs fields, objective precedence, and PURE validators for
+     the incident envelope / transaction request / objective shapes
+     that later waves will implement for real.
+
+   WHAT THIS IS NOT
+     It wraps nothing, patches nothing, adds no listeners, no timers,
+     no DOM, and writes no storage. It reads exactly one thing: its
+     own kill switch. Loading it cannot change gameplay; the worst
+     case is that window.__NRContracts is absent and every consumer
+     must already tolerate that (contract C0.3).
+
+   KILL SWITCH
+     localStorage 'dale.contractsEnabled.v1' === '0'  -> module inert
+     (window.__NRContracts still installs, with enabled:false, so a
+     probe can tell "killed" from "never spliced"). Any other value,
+     or no value, or storage throwing -> enabled. This is the ONE new
+     dale.* key Wave 0 introduces; it is registered in CONTRACTS.md
+     §2 and in the golden tests.
+
+   SPLICE (HQ only — this lane does not splice)
+     Append as its own <script> block immediately before </body>
+     (unique in baseline, L48593). It needs no game scope, so it must
+     NOT go inside the main IIFE: keeping it outside is what makes it
+     removable by deleting one block. Idempotent: a second splice is
+     a no-op (guard below).
+
+   IDENTIFIER CENSUS (house rule, AGENTS.md 2026-12-10)
+     This file contains no figure variable at all — the words for a
+     figure parameter appear nowhere in it — so the one-name rule is
+     satisfied vacuously. Golden tests assert that.
+
+   PROBE
+     window.__NRContracts.state()    -> {version, enabled, counts...}
+     window.__NRContracts.selfTest() -> {ok, checks:[{name,ok,detail}]}
+   ===================================================================== */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined') return;
+  if (window.__NRContracts) return; /* idempotent splice */
+
+  var VERSION = 'wave0-contracts-1';
+  var KILL_KEY = 'dale.contractsEnabled.v1';
+  var enabled = true;
+  try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
+
+  function freezeList(a) { return Object.freeze(a.slice()); }
+  function freezeMap(o) {
+    var out = {};
+    Object.keys(o).forEach(function (k) {
+      out[k] = Array.isArray(o[k]) ? freezeList(o[k]) : o[k];
+    });
+    return Object.freeze(out);
+  }
+  function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+  function isNum(v) { return typeof v === 'number' && isFinite(v); }
+  function isStr(v) { return typeof v === 'string' && v.length > 0; }
+
+  /* ---- C2: save-key registry (baseline census, CONTRACTS.md §2) ----
+     kind: save | circuit | flag-on | flag-off | pref | staging |
+           session | dev.  "flag-on" = default ON, '0' disables
+     (the house !== '0' / ==='0'-is-off pattern). "flag-off" =
+     default OFF, '1' enables. Every dale.* key is account-scoped
+     by the NR65 head interceptor when signed in (baseline L9-L14):
+     the physical key becomes 'nr65.user.<id>.' + key. Code must
+     always use the logical key below and never build the prefix. */
+  var SAVE_KEYS = freezeMap({
+    'dale.save.v1': 'save',
+    'dale.save.v1.backup': 'save',
+    'dale.streetCircuit.profile.v3': 'circuit',
+    'dale.streetCircuit.records.v1': 'circuit',
+    'dale.streetCircuit.options.v1': 'pref',
+    'dale.hudPrefs.v1': 'pref',
+    'dale.homeChoice.v1': 'staging',
+    'dale.homePicker.v1': 'session',
+    'dale.mpTest.v1': 'pref',
+    'dale.dev': 'dev',
+    'dale.cheatGarage': 'flag-off',
+    'dale.ev91.v1': 'flag-on', /* Wave 0: default flips OFF, see C9 */
+    'dale.rt93.v1': 'flag-on',
+    'dale.v2.haptics': 'flag-on',
+    'dale.graphicsPassEnabled.v1': 'flag-on',
+    'dale.roadmanEnabled.v1': 'flag-on',
+    'dale.perfPass.v1': 'flag-on',
+    'dale.homeChoiceEnabled.v1': 'flag-on',
+    'dale.mercStarterEnabled.v1': 'flag-on',
+    'dale.golfR67Enabled.v1': 'flag-on',
+    'dale.ilyToursEnabled.v1': 'flag-on',
+    'dale.carRadioEnabled.v1': 'flag-on',
+    'dale.crewLinkUpEnabled.v1': 'flag-on',
+    'dale.roadEndingsEnabled.v1': 'flag-on',
+    'dale.localStandingEnabled.v1': 'flag-on',
+    'dale.territoryEnabled.v1': 'flag-on',
+    'dale.relationshipsEnabled.v1': 'flag-on',
+    'dale.underworldEventsEnabled.v1': 'flag-on',
+    'dale.underworldIntegrationEnabled.v1': 'flag-on',
+    'dale.heroModelEnabled.v1': 'flag-on',
+    'dale.panamera83Enabled.v1': 'flag-on',
+    'dale.targetLock85Enabled.v1': 'flag-on',
+    'dale.fightAnimEnabled.v1': 'flag-on',
+    'dale.fightingKick.v1': 'flag-on',
+    'dale.missions.v1': 'flag-on',
+    'dale.contractsEnabled.v1': 'flag-on' /* NEW in Wave 0 (this module) */
+  });
+  /* Non-dale storage keys that exist in baseline and are frozen too. */
+  var OTHER_KEYS = freezeMap({
+    'nr65.character': 'save',
+    'nr65.session': 'session',
+    'nr65.lastServer': 'pref',
+    'nr64.name': 'pref',
+    'nr64.server': 'pref',
+    'nrSaves.freshConfirm.v1': 'session'
+  });
+
+  /* ---- C2: save sections inside dale.save.v1 state.sections ----
+     Each is {version:1, data:...}. "collect" = written by svCollect
+     (baseline L17556-L17580) except npcMemory, which rides a
+     localStorage.setItem interceptor (L19649-L19664) — Wave 3 retires
+     that into a proper collect line (07-social Stage 1); until then
+     nobody may add a second interceptor. Unknown sections are
+     carried verbatim on re-save (L17581-L17588): that is the
+     forward-compatibility contract, never break it. */
+  var SAVE_SECTIONS = freezeList([
+    'mates', 'houseKnown', 'underworldFactions', 'livingStreets',
+    'homeBase', 'charRaces', 'mercStarter', 'golfR67', 'panamera83',
+    'mandem', 'localStanding', 'territory', 'relationships',
+    'missions', 'npcMemory'
+  ]);
+  /* Top-level state fields collected by svCollect (L17511-L17555).
+     Additive only; renaming/removing one is a save migration. */
+  var SAVE_STATE_FIELDS = freezeList([
+    'mapVer', 'day', 'cash', 'rep', 'pendingHeat', 'stock', 'goods',
+    'tension', 'weapon', 'ownedWeapons', 'outfit', 'ownedClothes',
+    'tracksuitCW', 'car', 'ownedCars', 'carMods', 'carDamage',
+    'carDamageBy', 'carRecords', 'impounded', 'record', 'fines',
+    'banDays', 'postTickets', 'leaderMem', 'raceRec', 'snakeHi',
+    'ringtone', 'phoneOn', 'muted', 'tokens', 'seenCams',
+    'complaints', 'dodgyTxt', 'homeCash', 'missedTotal', 'camMode',
+    'camVer', 'ui', 'sections'
+  ]);
+
+  /* ---- C1: anchor / area / home / leader IDs (CONTRACTS.md §1) ---- */
+  var AREA_IDS = freezeList([
+    'norden', 'bamford', 'spotland', 'heywood', 'centre', 'deeplish',
+    'newbold', 'castleton', 'kingsway', 'middleton', 'manchester'
+  ]);
+  /* R1_ANCHORS (L1916) = AREA_IDS + 'collegebank' (anchor, not a turf). */
+  var ANCHOR_IDS = freezeList([
+    'centre', 'collegebank', 'spotland', 'norden', 'bamford',
+    'heywood', 'deeplish', 'newbold', 'castleton', 'kingsway',
+    'middleton', 'manchester'
+  ]);
+  var HOME_SITE_IDS = freezeList([
+    'deeplish', 'newbold', 'spotland', 'norden', 'bamford',
+    'castleton', 'heywood', 'middleton'
+  ]);
+  /* Code spelling is 'chico' (LEADER_DEFS L7537); display name CHIKO.
+     Never "fix" the id — saves and dialogue pools key off it. */
+  var LEADER_IDS = freezeList(['chico', 'sunny', 'immy', 'kuzzo']);
+  var DENY_PERSON_IDS = freezeList(['panda']); /* owner exclusion, PLAN §2 */
+
+  /* ---- C6: police FSM (POLICE_TRANSITIONS, baseline L11695) ---- */
+  var POLICE_STATES = freezeList([
+    'PATROL', 'SUSPICIOUS', 'INVESTIGATE', 'PURSUE', 'SEARCH',
+    'ARREST', 'CUSTODY', 'RETURN'
+  ]);
+  var POLICE_TRANSITIONS = freezeMap({
+    PATROL: ['SUSPICIOUS', 'INVESTIGATE', 'PURSUE', 'ARREST', 'CUSTODY', 'RETURN'],
+    SUSPICIOUS: ['INVESTIGATE', 'PURSUE', 'PATROL', 'RETURN', 'CUSTODY', 'ARREST'],
+    INVESTIGATE: ['PURSUE', 'SUSPICIOUS', 'RETURN', 'PATROL', 'CUSTODY', 'ARREST'],
+    PURSUE: ['SEARCH', 'ARREST', 'RETURN', 'CUSTODY', 'PATROL', 'SUSPICIOUS', 'INVESTIGATE'],
+    SEARCH: ['PURSUE', 'ARREST', 'RETURN', 'CUSTODY', 'PATROL'],
+    ARREST: ['CUSTODY', 'PURSUE', 'RETURN'],
+    CUSTODY: ['RETURN'],
+    RETURN: ['PATROL', 'PURSUE', 'SUSPICIOUS', 'INVESTIGATE', 'CUSTODY', 'ARREST']
+  });
+  var POLICE_LEGACY_MODES = freezeList(['wander', 'pullover', 'chase']);
+
+  /* ---- C8: wrap order, base first -> outermost last (splice order).
+     Line evidence in CONTRACTS.md §8 / GOLDEN-TESTS.md. A new wrap
+     on any of these seams must be appended here AND in the golden
+     test in the same change, or the golden test fails on purpose. */
+  var WRAP_ORDER = freezeMap({
+    animateFigure: ['base L5385', 'heroModel L33347', 'nr49-chico-head L37415',
+      'cast-motion L38708', 'combat-feel L39391', 'foot-placement L39778',
+      'nr-motion L41013', 'nr-npcs L42349', 'fix-art L45606'],
+    camPlace: ['base L2659', 'd50-driving L22728', 'cc-camera L24002',
+      'pitch-v30.88 L25644', 'v2-camfix L38500', 'nr-motion L40901',
+      'fix-art L45614', 'fix-cast L46326'],
+    findInteract: ['base L10105', 's3-steal L15343', 'leader-car L15602',
+      'parley-gate L21908', 'tl85-target-lock L34154'],
+    doInteract: ['base L10120', 'cv36 L18162', 'en37 L18824',
+      'nm39 L19797', 'r74-standing L31131', 'r76-relationships L32282'],
+    updatePolice: ['base L11384', 'p51-timing L23105', 'fix-police L41939'],
+    completeJob: ['base L8892', 'r74 L31043', 't75 L31684', 'economy-completion L43975'],
+    makeCall: ['base L8859', 'mi94 L35949', 'v2 L38508', 'economy-completion L43910']
+  });
+
+  /* ---- C7: prefs (dale.hudPrefs.v1 fields, CONTRACTS.md §7) ---- */
+  var PREF_FIELDS = freezeList([
+    'hud', 'ctl', 'mm', 'mmShow', 'feed', 'h24op', 'h24lefty',
+    'h24joy', 'h24mode', 'h24ring', 'uiHidden60', 'uiGhost60', 'h41feed'
+  ]);
+  /* Pure merge: the ONLY legal way to write hudPrefs (read-modify-
+     write). Baseline savePrefs (L47224) overwrites the whole object
+     and clobbers uiHidden60/uiGhost60 — U0 fixes it to this shape.
+     This function is not wired to anything in Wave 0. */
+  function prefsMerge(existing, patch) {
+    var out = {};
+    if (isObj(existing)) Object.keys(existing).forEach(function (k) { out[k] = existing[k]; });
+    if (isObj(patch)) Object.keys(patch).forEach(function (k) {
+      if (patch[k] !== undefined) out[k] = patch[k];
+    });
+    return out;
+  }
+
+  /* ---- C5: objective precedence (nr20Objective L12274, frozen) ----
+     14-15 owns objective DATA and this precedence; 19 renders.
+     Manual waypoint beats everything today; whether it should beat
+     an active primary mission is a Wave 4 decision, not a silent
+     change (CONTRACTS.md §5). */
+  var OBJECTIVE_PRECEDENCE = freezeList([
+    'manual-waypoint', 'line-delivery', 'side-job', 'race-checkpoint',
+    'prologue-home', 'chapter-story', 'pin-waypoint'
+  ]);
+  function validateObjective(o) {
+    var errs = [];
+    if (!isObj(o)) return { ok: false, errors: ['objective must be an object'] };
+    if (!isNum(o.x) || !isNum(o.z)) errs.push('objective.x/z must be finite numbers');
+    if (!isStr(o.label)) errs.push('objective.label must be a non-empty string');
+    if (o.kind !== undefined && OBJECTIVE_PRECEDENCE.indexOf(o.kind) < 0) {
+      errs.push('objective.kind not in frozen precedence list: ' + o.kind);
+    }
+    if (o.anchorId !== undefined && ANCHOR_IDS.indexOf(o.anchorId) < 0 &&
+        AREA_IDS.indexOf(o.anchorId) < 0) {
+      errs.push('objective.anchorId unknown: ' + o.anchorId);
+    }
+    return { ok: errs.length === 0, errors: errs };
+  }
+
+  /* ---- C4: incident envelope (one bus, owner = People arch. / 07).
+     Occurrence != perception != report != memory (PLAN §4). An
+     incident is the OCCURRENCE; witnesses/knowledge are projections
+     other lanes derive. Validators only — no bus is installed here;
+     socialEmit/reportIncident land in Wave 3 behind this shape. */
+  var INCIDENT_SOURCES = freezeList([
+    'player', 'officer', 'aunty', 'ped', 'camera', 'dashcam',
+    'radio', 'crew', 'system'
+  ]);
+  var INCIDENT_CONFIDENCE = freezeList(['vague', 'desc', 'plate', 'confirmed']);
+  function validateIncident(env) {
+    var errs = [];
+    if (!isObj(env)) return { ok: false, errors: ['incident must be an object'] };
+    if (!isStr(env.id)) errs.push('incident.id required (dedupe key)');
+    if (!isStr(env.type)) errs.push('incident.type required');
+    if (!isStr(env.actor)) errs.push('incident.actor required (person id or "player")');
+    if (env.target !== undefined && env.target !== null && !isStr(env.target)) {
+      errs.push('incident.target must be a person id or null');
+    }
+    if (env.witnesses !== undefined && !Array.isArray(env.witnesses)) {
+      errs.push('incident.witnesses must be an array of person ids');
+    }
+    if (env.area !== undefined && env.area !== null && AREA_IDS.indexOf(env.area) < 0) {
+      errs.push('incident.area unknown: ' + env.area);
+    }
+    if (env.severity !== undefined && (!isNum(env.severity) || env.severity < 0 || env.severity > 5)) {
+      errs.push('incident.severity must be 0..5');
+    }
+    if (env.day !== undefined && (!isNum(env.day) || env.day < 1)) {
+      errs.push('incident.day must be >= 1');
+    }
+    if (env.source !== undefined && INCIDENT_SOURCES.indexOf(env.source) < 0) {
+      errs.push('incident.source unknown: ' + env.source);
+    }
+    if (env.confidence !== undefined && INCIDENT_CONFIDENCE.indexOf(env.confidence) < 0) {
+      errs.push('incident.confidence unknown: ' + env.confidence);
+    }
+    if ((env.x === undefined) !== (env.z === undefined)) {
+      errs.push('incident.x and incident.z must come as a pair');
+    }
+    if (env.x !== undefined && (!isNum(env.x) || !isNum(env.z))) {
+      errs.push('incident.x/z must be finite numbers');
+    }
+    return { ok: errs.length === 0, errors: errs };
+  }
+
+  /* ---- C3: transaction split. 14-15 DECIDES what is owed (a
+     RewardBundle); 13 SETTLES cash/stock (one scaler, one ledger).
+     Nobody else mutates S.cash/S.stock/S.goods/S.homeCash once the
+     ledger lands; until then this validator is the frozen request
+     shape and direct mutation sites are inventoried, not blessed. */
+  var TX_KINDS = freezeList([
+    'mission-reward', 'job-pay', 'drop-pay', 'race-stake', 'race-payout',
+    'shop-buy', 'shop-sell', 'supplier-buy', 'fence-sell', 'fine',
+    'fee', 'stash', 'repair', 'food', 'investment', 'gift', 'seizure'
+  ]);
+  function validateTxRequest(req) {
+    var errs = [];
+    if (!isObj(req)) return { ok: false, errors: ['tx request must be an object'] };
+    if (!isStr(req.id)) errs.push('tx.id required (idempotency key)');
+    if (TX_KINDS.indexOf(req.kind) < 0) errs.push('tx.kind unknown: ' + req.kind);
+    if (!isStr(req.decidedBy)) errs.push('tx.decidedBy required (lane/system that decided)');
+    ['cash', 'homeCash', 'rep', 'heat', 'pendingHeat'].forEach(function (k) {
+      if (req[k] !== undefined && !isNum(req[k])) errs.push('tx.' + k + ' must be a finite number');
+    });
+    if (req.stock !== undefined && !isObj(req.stock)) errs.push('tx.stock must be an object');
+    if (req.goods !== undefined && !isObj(req.goods)) errs.push('tx.goods must be an object');
+    if (req.cash === undefined && req.homeCash === undefined &&
+        req.stock === undefined && req.goods === undefined) {
+      errs.push('tx moves nothing: give cash/homeCash/stock/goods');
+    }
+    return { ok: errs.length === 0, errors: errs };
+  }
+
+  /* ---- C10/C11: World Kernel + People schemas (doc-frozen shapes;
+     no registry is built in Wave 0). Kept as data so later waves
+     diff against one place. Units are GAME units, never metres
+     (PLAN §4: a units rewrite silently retunes every constant). */
+  var WORLD_KERNEL_SCHEMA = freezeMap({
+    units: 'game-units',
+    cellSize: 700,
+    registries: ['places', 'roads', 'buildings', 'streetAssets', 'interiors'],
+    place: ['id', 'kind', 'areaId', 'x', 'z', 'doorAnchorId', 'evidence'],
+    road: ['id', 'name', 'cls', 'halfWidth', 'pts', 'areaId'],
+    building: ['id', 'placeId', 'footprint', 'height', 'doorAnchorId', 'cellId'],
+    owners: ['atmos-clock-grade', 'collision-truth', 'cell-visibility', 'perf-ledger']
+  });
+  var PEOPLE_SCHEMA = freezeMap({
+    person: ['id', 'kind', 'name', 'areaId', 'homeAnchorId', 'factionId',
+      'traits', 'scheduleId', 'memoryRef'],
+    kinds: ['player', 'leader', 'mate', 'resident', 'aunty', 'crew',
+      'staff', 'officer', 'rival'],
+    modes: ['schedule', 'social', 'react', 'flee', 'fight', 'follow',
+      'scripted', 'down', 'custody'],
+    tiers: ['T0-detailed', 'T1-near', 'T2-far', 'T3-dormant'],
+    separation: ['occurrence', 'perception', 'report', 'memory', 'schedule']
+  });
+  /* Road-graph interface (11 traffic / 01 geography / 09 dispatch /
+     10 closures consume ONE graph). Baseline implementation is
+     NR40GPS over ROADS + nrLocalRoads (L12235-L12273); the frozen
+     surface is what consumers may rely on, not the internals. */
+  var ROAD_GRAPH_INTERFACE = freezeMap({
+    source: 'ROADS + nrLocalRoads',
+    methods: ['snap(x,z)', 'route(from,to)', 'nearestSegment(x,z)',
+      'segmentsInCell(cellId)', 'invalidate()'],
+    invalidation: 'array identity or length change of ROADS/nrLocalRoads',
+    consumers: ['gps', 'traffic', 'police-dispatch', 'events-closures', 'ped-nav']
+  });
+
+  function has(list, v) { return list.indexOf(v) >= 0; }
+
+  function state() {
+    return {
+      version: VERSION,
+      enabled: enabled,
+      killKey: KILL_KEY,
+      saveKeys: Object.keys(SAVE_KEYS).length,
+      otherKeys: Object.keys(OTHER_KEYS).length,
+      saveSections: SAVE_SECTIONS.length,
+      saveStateFields: SAVE_STATE_FIELDS.length,
+      areaIds: AREA_IDS.length,
+      anchorIds: ANCHOR_IDS.length,
+      homeSiteIds: HOME_SITE_IDS.length,
+      leaderIds: LEADER_IDS.length,
+      policeStates: POLICE_STATES.length,
+      wrapSeams: Object.keys(WRAP_ORDER).length,
+      prefFields: PREF_FIELDS.length
+    };
+  }
+
+  function selfTest() {
+    var checks = [];
+    function check(name, ok, detail) {
+      checks.push({ name: name, ok: !!ok, detail: detail || '' });
+    }
+    check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
+      enabled ? 'enabled' : 'kill switch off (inert by design)');
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 36,
+      Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
+    check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
+    check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
+      SAVE_SECTIONS.length + ' sections');
+    check('anchors-cover-areas', AREA_IDS.every(function (a) { return has(ANCHOR_IDS, a); }),
+      'every area id has an R1 anchor');
+    check('home-sites-are-areas', HOME_SITE_IDS.every(function (a) { return has(AREA_IDS, a); }),
+      HOME_SITE_IDS.join(','));
+    check('panda-denied', has(DENY_PERSON_IDS, 'panda') && !has(LEADER_IDS, 'panda'),
+      'owner exclusion present');
+    check('police-custody-only-to-return',
+      POLICE_TRANSITIONS.CUSTODY.length === 1 && POLICE_TRANSITIONS.CUSTODY[0] === 'RETURN',
+      'CUSTODY -> RETURN only');
+    check('police-transitions-valid', POLICE_STATES.every(function (s) {
+      return (POLICE_TRANSITIONS[s] || []).every(function (t) { return has(POLICE_STATES, t); });
+    }), 'all targets are real states');
+    check('wrap-order-nonempty', Object.keys(WRAP_ORDER).every(function (k) {
+      return WRAP_ORDER[k].length >= 2;
+    }), Object.keys(WRAP_ORDER).join(','));
+    var merged = prefsMerge({ hud: 1, uiHidden60: ['a'] }, { hud: 2 });
+    check('prefs-merge-keeps-unknown-fields',
+      merged.hud === 2 && merged.uiHidden60 && merged.uiHidden60[0] === 'a',
+      'merge-write never clobbers sibling fields');
+    check('incident-validator-accepts-good', validateIncident({
+      id: 't1', type: 'assault', actor: 'player', target: 'leader:kuzzo',
+      witnesses: [], area: 'spotland', severity: 3, day: 1,
+      source: 'ped', confidence: 'desc', x: 0, z: 0
+    }).ok, 'well-formed envelope');
+    check('incident-validator-rejects-bad',
+      !validateIncident({ type: 'assault' }).ok, 'missing id/actor rejected');
+    check('tx-validator-accepts-good', validateTxRequest({
+      id: 't2', kind: 'job-pay', decidedBy: 'missions', cash: 100, rep: 1
+    }).ok, 'well-formed request');
+    check('tx-validator-rejects-empty',
+      !validateTxRequest({ id: 't3', kind: 'job-pay', decidedBy: 'missions' }).ok,
+      'moves-nothing rejected');
+    check('objective-validator', validateObjective({
+      x: 0, z: 0, label: 'Active delivery', kind: 'line-delivery', anchorId: 'deeplish'
+    }).ok && !validateObjective({ x: 0, label: 'x' }).ok, 'shape + kind + anchor');
+    /* Presence probes only — read, never call into gameplay. */
+    check('probe-parley-gate', typeof window.__GATE42 === 'object' || !enabled,
+      window.__GATE42 ? '__GATE42 present' : '__GATE42 absent (pre-splice or killed)');
+    check('probe-save-system', typeof window.__SAVE35 === 'object' || !enabled,
+      window.__SAVE35 ? '__SAVE35 present' : '__SAVE35 absent (pre-splice or killed)');
+    var ok = checks.every(function (c) { return c.ok; });
+    return { ok: ok, version: VERSION, enabled: enabled, checks: checks };
+  }
+
+  window.__NRContracts = Object.freeze({
+    version: VERSION,
+    enabled: enabled,
+    killKey: KILL_KEY,
+    SAVE_KEYS: SAVE_KEYS,
+    OTHER_KEYS: OTHER_KEYS,
+    SAVE_SECTIONS: SAVE_SECTIONS,
+    SAVE_STATE_FIELDS: SAVE_STATE_FIELDS,
+    AREA_IDS: AREA_IDS,
+    ANCHOR_IDS: ANCHOR_IDS,
+    HOME_SITE_IDS: HOME_SITE_IDS,
+    LEADER_IDS: LEADER_IDS,
+    DENY_PERSON_IDS: DENY_PERSON_IDS,
+    POLICE_STATES: POLICE_STATES,
+    POLICE_TRANSITIONS: POLICE_TRANSITIONS,
+    POLICE_LEGACY_MODES: POLICE_LEGACY_MODES,
+    WRAP_ORDER: WRAP_ORDER,
+    PREF_FIELDS: PREF_FIELDS,
+    OBJECTIVE_PRECEDENCE: OBJECTIVE_PRECEDENCE,
+    INCIDENT_SOURCES: INCIDENT_SOURCES,
+    INCIDENT_CONFIDENCE: INCIDENT_CONFIDENCE,
+    TX_KINDS: TX_KINDS,
+    WORLD_KERNEL_SCHEMA: WORLD_KERNEL_SCHEMA,
+    PEOPLE_SCHEMA: PEOPLE_SCHEMA,
+    ROAD_GRAPH_INTERFACE: ROAD_GRAPH_INTERFACE,
+    prefsMerge: prefsMerge,
+    validateIncident: validateIncident,
+    validateTxRequest: validateTxRequest,
+    validateObjective: validateObjective,
+    isAreaId: function (v) { return has(AREA_IDS, v); },
+    isAnchorId: function (v) { return has(ANCHOR_IDS, v); },
+    isSaveKey: function (v) { return Object.prototype.hasOwnProperty.call(SAVE_KEYS, v); },
+    isSaveSection: function (v) { return has(SAVE_SECTIONS, v); },
+    state: state,
+    selfTest: selfTest
+  });
+})();
+</script>
 </body>
 </html>
