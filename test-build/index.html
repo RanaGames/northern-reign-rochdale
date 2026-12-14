@@ -28872,6 +28872,471 @@ var charRacesEnabled=true; /* v30.64 master character-races flag (default ON) */
   crSyncSettings();
   return crOn();
  }
+/* ================= BLOCK CR — CHARACTER RACES (CR64 closure) ======== */
+(function () {
+  'use strict';
+  var VERSION = 'wave13-race-1';
+  var KILL_KEY = 'dale.wave13RaceEnabled.v1';
+
+  /* Named pace cards. Pace = shipped OPPS pace verbatim (owner
+     numbers untouched); grip/brake shape corner limiting only, via
+     the shipped Street Circuit nr54Limit formula: Kat cleanest
+     (carries most speed through corners), Jam reckless (late,
+     wide, bins it — shipped mistake machine still runs), Sunny
+     fastest with shipped send-it bursts scaling the corner cap.
+     No rubber-banding term: the cap reads course geometry and the
+     opponent's own distance only. */
+  var PACE_CARD = {
+    jam:   { pace: 186, grip: 0.90, brake: 0.92, label: 'reckless' },
+    kat:   { pace: 172, grip: 1.15, brake: 1.10, label: 'clean' },
+    sunny: { pace: 196, grip: 1.02, brake: 1.00, label: 'flat-out' }
+  };
+  /* Shipped Street Circuit NR RACE numbers, applied in-world. */
+  var RULES = { lapCoverFrac: 0.85, creditOffMax: 120,
+                finishLatMax: 72, shortcutMinFrac: 0.20 };
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+  /* ---- pure course tracker: progress + finish-line crossing ---- */
+  function makeTracker(pts) {
+    var cum = [0], i;
+    for (i = 1; i < pts.length; i++) {
+      cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0],
+                                       pts[i][1] - pts[i - 1][1]));
+    }
+    var len = cum[cum.length - 1];
+    var closed = pts.length > 2 &&
+      Math.hypot(pts[0][0] - pts[pts.length - 1][0],
+                 pts[0][1] - pts[pts.length - 1][1]) < 1;
+    var corners = [];
+    function angleAt(prev, at, next) {
+      var ux = at[0] - prev[0], uz = at[1] - prev[1];
+      var vx = next[0] - at[0], vz = next[1] - at[1];
+      var ul = Math.hypot(ux, uz) || 1, vl = Math.hypot(vx, vz) || 1;
+      return Math.atan2((ux / ul) * (vz / vl) - (uz / ul) * (vx / vl),
+                        (ux / ul) * (vx / vl) + (uz / ul) * (vz / vl));
+    }
+    for (i = 1; i < pts.length - 1; i++) {
+      var a = angleAt(pts[i - 1], pts[i], pts[i + 1]);
+      if (Math.abs(a) > .27) corners.push({ d: cum[i], angle: a });
+    }
+    if (closed) {
+      var wa = angleAt(pts[pts.length - 2], pts[0], pts[1]);
+      if (Math.abs(wa) > .27) corners.push({ d: len, angle: wa });
+    }
+    var fPt = closed ? pts[0] : pts[pts.length - 1];
+    var fPrev = closed ? pts[0] : pts[pts.length - 2];
+    var fNext = closed ? pts[1] : pts[pts.length - 1];
+    var fdx = fNext[0] - fPrev[0], fdz = fNext[1] - fPrev[1];
+    var fl = Math.hypot(fdx, fdz) || 1;
+    return { pts: pts, cum: cum, len: len, closed: closed,
+      corners: corners, finish: { x: fPt[0], z: fPt[1],
+        dx: fdx / fl, dz: fdz / fl },
+      started: false, lastLocal: null, unwrapped: 0, covered: 0,
+      origin: 0, maxUnwrapped: 0, needReset: false,
+      prevS: null, prevLocal: null };
+  }
+  function project(tr, x, z) {
+    var best = Infinity, res = 0, i;
+    for (i = 1; i < tr.pts.length; i++) {
+      var a = tr.pts[i - 1], b = tr.pts[i];
+      var dx = b[0] - a[0], dz = b[1] - a[1];
+      var l = dx * dx + dz * dz;
+      var f = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / (l || 1),
+                    0, 1);
+      var dd = Math.hypot(x - a[0] - f * dx, z - a[1] - f * dz);
+      if (dd < best) { best = dd; res = tr.cum[i - 1] + Math.sqrt(l) * f; }
+    }
+    return { d: res, off: best };
+  }
+  /* One frame of player progress. Credit only genuine travel near
+     the course (off-course / projection jump freezes credit, the
+     shipped Street Circuit rule). A lap/finish counts only on a
+     genuine finish-line crossing in race direction after covering
+     >=85% of the course; a covered-20-85% crossing is a refused
+     shortcut and coverage restarts; <=20% is the start crossing. */
+  function trackerUpdate(tr, x, z, heading, dt) {
+    var proj = project(tr, x, z);
+    var local = clamp(proj.d, 0, tr.len);
+    var f = tr.finish;
+    var s = (x - f.x) * f.dx + (z - f.z) * f.dz;
+    var lat = Math.hypot(x - f.x, z - f.z);
+    if (!tr.started) {
+      tr.started = true;
+      tr.lastLocal = local;
+      tr.unwrapped = (tr.closed && local > tr.len / 2)
+        ? local - tr.len : local;
+      tr.covered = 0;
+      tr.origin = tr.unwrapped;
+      tr.maxUnwrapped = tr.unwrapped;
+      tr.prevS = s; tr.prevLocal = local;
+      return { progress: tr.unwrapped, covered: 0, coveredFrac: 0,
+               off: proj.off, crossing: null };
+    }
+    var delta = local - tr.lastLocal;
+    if (tr.closed) {
+      if (delta < -tr.len / 2) delta += tr.len;
+      else if (delta > tr.len / 2) delta -= tr.len;
+    }
+    var speedCap = 520 * Math.max(dt || 0.016, 0.001) + 14;
+    if (proj.off <= RULES.creditOffMax && Math.abs(delta) <= speedCap) {
+      tr.unwrapped += delta;
+      if (tr.unwrapped > tr.maxUnwrapped) {
+        tr.maxUnwrapped = tr.unwrapped;
+      }
+      /* Coverage is new ground since the lap origin: re-driving
+         covered ground after a refused shortcut does not recount,
+         and a full re-cover after the reset counts in full. */
+      tr.covered = Math.max(0, tr.maxUnwrapped - tr.origin);
+    }
+    if (!tr.closed && tr.needReset && local < 60 &&
+        proj.off <= RULES.creditOffMax) {
+      /* Open route, shortcut refused at the finish: returning to
+         the start zone re-arms coverage for an honest re-run. */
+      tr.origin = tr.unwrapped;
+      tr.maxUnwrapped = tr.unwrapped;
+      tr.covered = 0;
+      tr.needReset = false;
+    }
+    tr.lastLocal = local;
+    /* Heading checked against the approach leg direction (shipped
+       Street Circuit rule), not the finish segment: on a loop whose
+       start corner is sharp, the approach heading is near-perpendi-
+       cular to the first segment and must still count. */
+    var approach = tr.prevLocal === null ? local : tr.prevLocal;
+    var seg = 1;
+    while (seg < tr.cum.length - 1 && tr.cum[seg] < approach) seg++;
+    var sdx = tr.pts[seg][0] - tr.pts[seg - 1][0];
+    var sdz = tr.pts[seg][1] - tr.pts[seg - 1][1];
+    var sl = Math.hypot(sdx, sdz) || 1;
+    var headingDot = Math.sin(heading || 0) * (sdx / sl) -
+                     Math.cos(heading || 0) * (sdz / sl);
+    var sCross = tr.prevS !== null && tr.prevS < 0 && s >= 0;
+    var crossed = tr.closed
+      ? ((tr.prevLocal !== null && tr.prevLocal > tr.len - 80 &&
+          local < 80 && delta > 0) || sCross)
+      : sCross;
+    var crossing = null;
+    if (crossed && lat <= RULES.finishLatMax && headingDot > 0.3) {
+      if (tr.covered >= RULES.lapCoverFrac * tr.len) {
+        crossing = 'finish';
+      } else if (tr.covered > RULES.shortcutMinFrac * tr.len) {
+        crossing = 'shortcut';
+        tr.origin = tr.unwrapped;
+        tr.maxUnwrapped = tr.unwrapped;
+        tr.covered = 0;
+        if (!tr.closed) tr.needReset = true;
+      } else if (tr.closed) {
+        /* Start-line crossing with little covered: lap origin
+           resets here (grid crossing / re-cover after a shortcut). */
+        tr.origin = tr.unwrapped;
+        tr.maxUnwrapped = tr.unwrapped;
+        tr.covered = 0;
+      }
+    }
+    tr.prevS = s; tr.prevLocal = local;
+    return { progress: tr.unwrapped, covered: tr.covered,
+      coveredFrac: tr.len ? clamp(tr.covered / tr.len, 0, 1) : 0,
+      off: proj.off, crossing: crossing };
+  }
+  /* Corner speed cap: shipped nr54Limit formula verbatim. */
+  function cornerCap(tr, dist, pace, grip, brake) {
+    var cap = pace;
+    var local = tr.closed
+      ? ((dist % tr.len) + tr.len) % tr.len
+      : clamp(dist, 0, tr.len);
+    var horizon = Math.max(135, pace * pace / (2 * 160) + 35);
+    tr.corners.forEach(function (c) {
+      var gap = c.d - local;
+      if (tr.closed && gap < -10) gap += tr.len;
+      if (gap < -10 || gap > horizon) return;
+      var corner = Math.min(pace, Math.max(48,
+        pace / (1 + Math.abs(c.angle) * 1.7 / Math.max(.65, grip || 1))));
+      var allowed = Math.sqrt(corner * corner +
+        2 * 160 * (brake || 1) * Math.max(0, gap - 18));
+      cap = Math.min(cap, allowed);
+    });
+    return cap;
+  }
+  /* Shipped checkpoint suppression: park race.cp on the checkpoint
+     whose point is farthest from the player, so the shipped 52u
+     radius check cannot advance/finish the race. Waypoints are off;
+     the tracker above is the only finish authority. Restored from
+     covered progress after the shipped tick. */
+  function suppressCp(pts, x, z) {
+    var best = -1, bestD = -1, i;
+    for (i = 0; i < pts.length - 1; i++) {
+      var d = Math.hypot(x - pts[i + 1][0], z - pts[i + 1][1]);
+      if (d > bestD) { bestD = d; best = i; }
+    }
+    return bestD > 60 ? best : null;
+  }
+  function cpForProgress(frac, ptsLen) {
+    return clamp(Math.floor(frac * (ptsLen - 1)), 0, ptsLen - 2);
+  }
+
+  var pure = { PACE_CARD: PACE_CARD, RULES: RULES,
+    makeTracker: makeTracker, trackerUpdate: trackerUpdate,
+    cornerCap: cornerCap, suppressCp: suppressCp,
+    cpForProgress: cpForProgress };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports._pureCR = pure;
+  }
+  if (typeof window === 'undefined') return;
+
+  var killOff = false;
+  try { killOff = window.localStorage &&
+          window.localStorage.getItem(KILL_KEY) === '0'; } catch (e) {}
+  var enabled = !killOff;
+  var inCR = false;
+  try {
+    inCR = typeof OPPS !== 'undefined' && typeof CR !== 'undefined' &&
+           typeof startCharRace === 'function' &&
+           typeof raceTick === 'function' &&
+           typeof finishRace === 'function';
+  } catch (e) { inCR = false; }
+
+  var counters = { errors: 0, starts: 0, playerFinishes: 0,
+    shortcutsRefused: 0, cornerClips: 0, econRecorded: 0,
+    econSuppressed: 0, econZero: 0, econUnavailable: 0 };
+  var lastError = '';
+  function err(where, e) {
+    counters.errors++;
+    lastError = where + ': ' + ((e && e.message) || e);
+  }
+  var trackedRace = null, tracker = null, lastUpdate = null;
+
+  function cashNow() {
+    try {
+      return (typeof S !== 'undefined' && S && fin(S.cash))
+        ? S.cash : null;
+    } catch (e) { return null; }
+  }
+  /* Settlement mirror: observe the net cash delta the shipped path
+     already produced, through Wave 9's own observe() so kinds
+     (race-stake / race-payout), idempotency and fingerprint dedupe
+     are the shipped ones. API-path calls are also observed by the
+     Wave 9 property wrap; the shared fingerprint suppresses the
+     second observation, so every path records exactly once. This
+     layer never moves cash itself. */
+  function mirror(path, before, after, note) {
+    if (before === null || after === null) {
+      counters.econUnavailable++;
+      return;
+    }
+    if (after === before) { counters.econZero++; return; }
+    try {
+      var econ = window.__NRWave9Econ;
+      if (!econ || typeof econ.observe !== 'function') {
+        counters.econUnavailable++;
+        return;
+      }
+      var res = econ.observe(path, before, after, note);
+      if (res && res.ok && !res.zero) counters.econRecorded++;
+      else if (res && res.duplicate) counters.econSuppressed++;
+      else if (res && res.zero) counters.econZero++;
+      else counters.econUnavailable++;
+    } catch (e) { err('econ-mirror', e); counters.econUnavailable++; }
+  }
+  function say(msg) {
+    try { if (typeof toast === 'function') toast(msg); } catch (e) {}
+  }
+  function adopt(R) {
+    if (R && R !== trackedRace) {
+      trackedRace = R;
+      tracker = makeTracker(R.route.pts);
+      lastUpdate = null;
+    }
+    return tracker;
+  }
+  function pinFinish(R) {
+    try {
+      var pts = R.route.pts;
+      var f = tracker && tracker.closed ? pts[0] : pts[pts.length - 1];
+      if (typeof setPin === 'function') setPin(f[0], f[1], 0xffffff);
+    } catch (e) {}
+  }
+
+  var installed = { start: false, finish: false, voidRace: false,
+                    quit: false, tick: false, panel: false };
+  function install() {
+    if (!inCR || installed.start) return;
+    try {
+      var origStart = startCharRace;
+      startCharRace = function (oppId, routeIdx, stake) {
+        if (!enabled) return origStart.apply(this, arguments);
+        var before = cashNow();
+        var r = origStart.apply(this, arguments);
+        mirror('raceStake', before, cashNow(),
+               'race:cr64-stake:' + oppId);
+        try {
+          if (r && CR.race) { adopt(CR.race); counters.starts++; }
+        } catch (e) { err('start-adopt', e); }
+        return r;
+      };
+      installed.start = true;
+    } catch (e) { err('install-start', e); }
+    try {
+      var origFinish = finishRace;
+      finishRace = function (won, reason) {
+        if (!enabled) return origFinish.apply(this, arguments);
+        var before = cashNow();
+        var r = origFinish.apply(this, arguments);
+        mirror('racePayout', before, cashNow(),
+               'race:cr64-' + (reason || (won ? 'win' : 'loss')));
+        trackedRace = null; tracker = null; lastUpdate = null;
+        return r;
+      };
+      installed.finish = true;
+    } catch (e) { err('install-finish', e); }
+    try {
+      var origVoid = voidRace;
+      voidRace = function () {
+        if (!enabled) return origVoid.apply(this, arguments);
+        var before = cashNow();
+        var r = origVoid.apply(this, arguments);
+        mirror('racePayout', before, cashNow(), 'race:cr64-void');
+        trackedRace = null; tracker = null; lastUpdate = null;
+        return r;
+      };
+      installed.voidRace = true;
+    } catch (e) { err('install-void', e); }
+    try {
+      var origQuit = quitRace;
+      quitRace = function () {
+        if (!enabled) return origQuit.apply(this, arguments);
+        var before = cashNow();
+        var r = origQuit.apply(this, arguments);
+        /* Inner finish wrap already mirrored; this outer observation
+           is fingerprint-suppressed when both see the same delta. */
+        mirror('racePayout', before, cashNow(), 'race:cr64-quit');
+        return r;
+      };
+      installed.quit = true;
+    } catch (e) { err('install-quit', e); }
+    try {
+      var origTick = raceTick;
+      raceTick = function (R, dt) {
+        if (!enabled || !R) return origTick.apply(this, arguments);
+        adopt(R);
+        if (R.phase !== 'run') {
+          var r0 = origTick.apply(this, arguments);
+          if (CR.race === R && R.phase === 'run') pinFinish(R);
+          return r0;
+        }
+        var upd = trackerUpdate(tracker, player.x, player.z,
+                                player.h, dt);
+        lastUpdate = upd;
+        if (upd.crossing === 'finish') {
+          counters.playerFinishes++;
+          finishRace(true, 'player-finished');
+          return undefined;
+        }
+        if (upd.crossing === 'shortcut') {
+          counters.shortcutsRefused++;
+          say('Finish not counted — cover the course, our kid');
+        }
+        var preOppDist = R.oppDist;
+        var sup = suppressCp(R.route.pts, player.x, player.z);
+        if (sup !== null) R.cp = sup;
+        var r = origTick.apply(this, arguments);
+        if (CR.race === R && !R.done) {
+          R.cp = cpForProgress(upd.coveredFrac, R.route.pts.length);
+          /* Corner-limited opponent: clip this frame's distance
+             gain to the corner cap (burst scaling preserved, mistake
+             slowdown already below cap). Pose follows next frame,
+             the Wave 12 one-frame lag precedent. */
+          var card = PACE_CARD[R.opp];
+          if (card && dt > 0) {
+            var gain = R.oppDist - preOppDist;
+            var speed = gain / dt;
+            var cap = cornerCap(tracker, preOppDist, card.pace,
+                                card.grip, card.brake);
+            var limit = cap * (speed > card.pace
+              ? speed / card.pace : 1);
+            if (speed > limit) {
+              R.oppDist = preOppDist + limit * dt;
+              counters.cornerClips++;
+            }
+          }
+          pinFinish(R);
+          try {
+            if (typeof setHud === 'function') {
+              var o = OPPS[R.opp];
+              var youPct = Math.round(upd.coveredFrac * 100);
+              var themPct = R.totalLen > 0
+                ? Math.round(clamp(R.oppDist / R.totalLen, 0, 1) * 100)
+                : 0;
+              var gap = Math.round(upd.covered - R.oppDist);
+              setHud('<span>🏁 vs ' + o.name + ' · you ' + youPct +
+                '% · them ' + themPct + '% · ' +
+                (gap >= 0 ? 'ahead ' + gap + 'u'
+                          : 'behind ' + (-gap) + 'u') +
+                ' · pot £' + R.pot +
+                '</span><button type="button" id="cr64Quit">' +
+                'Quit</button>');
+            }
+          } catch (e) { err('hud', e); }
+        }
+        return r;
+      };
+      installed.tick = true;
+    } catch (e) { err('install-tick', e); }
+    try {
+      if (typeof renderPanel === 'function') {
+        var origPanel = renderPanel;
+        renderPanel = function () {
+          var r = origPanel.apply(this, arguments);
+          try {
+            if (enabled) {
+              var p = document.getElementById('cr64Panel');
+              if (p && p.style.display === 'block' &&
+                  p.innerHTML.indexOf('Finish-line rules') < 0) {
+                p.innerHTML += '<div class="sub">Finish-line rules: ' +
+                  'no checkpoints — cover the course and cross the ' +
+                  'line first. They slow for corners; no catch-up ' +
+                  'help either way.</div>';
+              }
+            }
+          } catch (e) { err('panel-copy', e); }
+          return r;
+        };
+        installed.panel = true;
+      }
+    } catch (e) { err('install-panel', e); }
+  }
+
+  function crState() {
+    var R = null;
+    try { R = CR.race; } catch (e) {}
+    return { version: VERSION, inCR: inCR, enabled: enabled,
+      killOff: killOff, installed: installed, paceCard: PACE_CARD,
+      rules: RULES, counters: counters, lastError: lastError,
+      race: R ? { opp: R.opp, route: R.route.name, phase: R.phase,
+        oppDist: Math.round(R.oppDist),
+        totalLen: Math.round(R.totalLen),
+        coveredFrac: lastUpdate
+          ? Math.round(lastUpdate.coveredFrac * 1000) / 1000 : null }
+        : null };
+  }
+  var crApi = { state: crState,
+    setEnabled: function (on) {
+      enabled = !!on;
+      if (enabled) install();
+      return enabled;
+    },
+    _pure: pure };
+  try {
+    window.__NRWave13RaceParts = window.__NRWave13RaceParts || {};
+    window.__NRWave13RaceParts.cr = crApi;
+    if (window.__NRWave13Race && window.__NRWave13Race._mergePart) {
+      window.__NRWave13Race._mergePart('cr', crApi);
+    }
+  } catch (e) {}
+  if (enabled) install();
+})();
+
  window.__CR64={
   version:'cr64-1',
   on:function(){return crOn();},
@@ -38954,6 +39419,575 @@ try{
     window.__NRWave12RaceParts.sc = scApi;
     if (window.__NRWave12Race && window.__NRWave12Race._mergeSc) {
       window.__NRWave12Race._mergeSc(scApi);
+    }
+  } catch (e) {}
+  if (enabled) install();
+})();
+
+/* ================= BLOCK SC — REGISTRY + CASTLETON + REP/GOSSIP ===== */
+(function () {
+  'use strict';
+  var VERSION = 'wave13-race-1';
+  var KILL_KEY = 'dale.wave13RaceEnabled.v1';
+  var CASTLETON = 'Castleton · Industrial Circuit';
+  var CASTLETON_ROADS = ['Manchester Road', 'Castleton Roundabout',
+    'Silk Street', 'Gorrels Way', 'Edinburgh Way'];
+
+  /* Declared course registry: the 24 shipped Street Circuit courses
+     (Wave 12 census, preserved) + the Wave 13 Castleton district
+     circuit. [name, closed, district, style, lapsDefault]. Laps
+     default is registry metadata only; the panel lap choice and cup
+     routes are shipped and unchanged. A name-join failure now shows
+     up here as missing/failed instead of silently dropping a course. */
+  var REGISTRY = [
+    ['Deeplish District Cup', true, 'deeplish', 'district-cup', 3],
+    ['Newbold Street Cup', true, 'newbold', 'district-cup', 3],
+    ['Castleton Roundabout', true, 'castleton', 'roundabout', 3],
+    ['Spotland Road Sprint', false, 'spotland', 'sprint', 1],
+    ['Milnrow Road Sprint', false, 'newbold', 'sprint', 1],
+    ['St Mary’s Gate Sprint', false, 'town-centre', 'sprint', 1],
+    ['Spotland · Town Centre · Castleton', true, 'spotland',
+      'shared-carriageway', 3],
+    ['Newbold · Deeplish Street Circuit', true, 'newbold',
+      'district-circuit', 3],
+    ['Deeplish District Cup · Reverse', true, 'deeplish',
+      'district-cup-reverse', 3],
+    ['Newbold Street Cup · Reverse', true, 'newbold',
+      'district-cup-reverse', 3],
+    ['Deeplish · Terrace Loop', true, 'deeplish', 'loop', 3],
+    ['Middleton · Market Loop', true, 'middleton', 'loop', 3],
+    ['Newbold · South Loop', true, 'newbold', 'loop', 3],
+    ['Edenfield Road · Hills Sprint', false, 'edenfield', 'sprint', 1],
+    ['Kingsway · Express Sprint', false, 'kingsway', 'sprint', 1],
+    ['Manchester Road · Valley Sprint', false, 'castleton', 'sprint', 1],
+    ['Deeplish · Estate Grand Prix', true, 'deeplish', 'grand-prix', 3],
+    ['Newbold · Outer Streets', true, 'newbold', 'grand-prix', 3],
+    ['Manchester · City Grand Prix', true, 'manchester', 'grand-prix', 3],
+    ['Roch Valley · Speed Run', false, 'spotland', 'sprint', 1],
+    ['Castleton · Road Rush', false, 'castleton', 'sprint', 1],
+    ['Edenfield · Moorland Run', false, 'edenfield', 'sprint', 1],
+    ['Rochdale to Manchester · A664 Sprint', false, 'intercity',
+      'sprint', 1],
+    ['Rochdale – Manchester · A664 Grand Circuit', true, 'intercity',
+      'grand-circuit', 3],
+    [CASTLETON, true, 'castleton', 'industrial-circuit', 3]
+  ];
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function lenBand(len) {
+    if (!fin(len)) return '?';
+    if (len < 600) return 'S';
+    if (len < 1500) return 'M';
+    if (len < 3500) return 'L';
+    return 'XL';
+  }
+  /* Pure registry compare. tracks = [{name, closed, len, offRoad}].
+     castleton = join-verification report or null. */
+  function registryCompare(tracks, castleton) {
+    var byName = {}, dupes = [], i, t;
+    for (i = 0; i < tracks.length; i++) {
+      t = tracks[i];
+      if (!t || typeof t.name !== 'string') continue;
+      if (byName[t.name]) dupes.push(t.name);
+      byName[t.name] = t;
+    }
+    var missing = [], closedMismatch = [], offRoad = [], courses = [],
+        present = 0;
+    for (i = 0; i < REGISTRY.length; i++) {
+      var e = REGISTRY[i], got = byName[e[0]];
+      if (!got) {
+        missing.push(e[0]);
+        courses.push({ name: e[0], closed: e[1], district: e[2],
+          style: e[3], lapsDefault: e[4], status: 'missing',
+          len: null, lenBand: '?' });
+        continue;
+      }
+      present++;
+      if (!!got.closed !== e[1]) closedMismatch.push(e[0]);
+      if (got.offRoad > 0) offRoad.push(e[0]);
+      courses.push({ name: e[0], closed: !!got.closed, district: e[2],
+        style: e[3], lapsDefault: e[4],
+        status: got.offRoad > 0 ? 'off-road-samples' : 'present',
+        len: fin(got.len) ? Math.round(got.len) : null,
+        lenBand: lenBand(got.len),
+        offRoadSamples: got.offRoad || 0 });
+    }
+    var extra = [];
+    Object.keys(byName).forEach(function (n) {
+      var known = REGISTRY.some(function (e) { return e[0] === n; });
+      if (!known) extra.push(n);
+    });
+    var castletonOk = !castleton || castleton.status === 'present' ||
+                      castleton.status === 'already-present';
+    return { expected: REGISTRY.length, actual: tracks.length,
+      present: present, missing: missing, extra: extra,
+      closedMismatch: closedMismatch, dupes: dupes, offRoad: offRoad,
+      castleton: castleton || null, courses: courses,
+      ok: missing.length === 0 && closedMismatch.length === 0 &&
+          dupes.length === 0 && offRoad.length === 0 && castletonOk };
+  }
+  /* Owner numbers: default = shipped (no Rep, no gossip). The DESIGN
+     §3.4 proposal is recorded, never applied by default. */
+  var OWNER_DEFAULTS = { repCupRoundWin: 0, repCupChampion: 0,
+                         gossip: false };
+  var OWNER_PROPOSAL = { repCupRoundWin: 2, repCupChampion: 5,
+                         gossip: true };
+  function sanitizeOwnerNumbers(v) {
+    var o = { repCupRoundWin: 0, repCupChampion: 0, gossip: false };
+    if (!v || typeof v !== 'object') return o;
+    ['repCupRoundWin', 'repCupChampion'].forEach(function (k) {
+      var n = Math.floor(Number(v[k]));
+      o[k] = isFinite(n) ? Math.max(0, Math.min(10, n)) : 0;
+    });
+    o.gossip = v.gossip === true;
+    return o;
+  }
+  /* Pure consequence decision for one completed Street Circuit race.
+     Garage race cash is never part of this: shipped complete() owns
+     profile.credits; this only decides Rep/gossip, both owner-gated. */
+  function consequenceDecision(owner, ctx) {
+    var o = sanitizeOwnerNumbers(owner);
+    var c = ctx || {};
+    var rep = 0, why = [];
+    if (c.inCup && c.pos === 1 && o.repCupRoundWin > 0) {
+      rep += o.repCupRoundWin; why.push('cup-round-win');
+    }
+    if (c.cupChampion && o.repCupChampion > 0) {
+      rep += o.repCupChampion; why.push('cup-champion');
+    }
+    var gossip = !!(o.gossip && (c.cupChampion ||
+                    (c.inCup && c.pos === 1)));
+    return { rep: rep, gossip: gossip, why: why,
+             suppressedByDefault: rep === 0 && !gossip &&
+               !!(c.cupChampion || (c.inCup && c.pos === 1)) };
+  }
+
+  var pure = { REGISTRY: REGISTRY, CASTLETON: CASTLETON,
+    CASTLETON_ROADS: CASTLETON_ROADS,
+    registryCompare: registryCompare, lenBand: lenBand,
+    OWNER_DEFAULTS: OWNER_DEFAULTS, OWNER_PROPOSAL: OWNER_PROPOSAL,
+    sanitizeOwnerNumbers: sanitizeOwnerNumbers,
+    consequenceDecision: consequenceDecision };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { version: VERSION, killKey: KILL_KEY,
+                       _pureSC: pure };
+  }
+  if (typeof window === 'undefined') return;
+
+  var killOff = false;
+  try { killOff = window.localStorage &&
+          window.localStorage.getItem(KILL_KEY) === '0'; } catch (e) {}
+  var enabled = !killOff;
+  var inSC = false;
+  try {
+    inSC = typeof trackList !== 'undefined' &&
+           typeof initTracks === 'function' &&
+           typeof road === 'function' && typeof join === 'function' &&
+           !!window.__NRRace;
+  } catch (e) { inSC = false; }
+
+  var counters = { errors: 0, castletonBuilds: 0, castletonFailures: 0,
+    censusBuilds: 0, completes: 0, repApplied: 0, gossipIngested: 0,
+    gossipRefused: 0, suppressedByDefault: 0, recordsV2: 0 };
+  var lastError = '';
+  function err(where, e) {
+    counters.errors++;
+    lastError = where + ': ' + ((e && e.message) || e);
+  }
+  var ownerNumbers = sanitizeOwnerNumbers(OWNER_DEFAULTS);
+  var castletonReport = null;
+  var censusCache = null, censusCacheLen = -1;
+  var lastComplete = null;
+
+  /* Join verification on post-Wave-11 roads, replicating the shipped
+     nr85Loop gates so a failure names its reason instead of the
+     course silently not existing: every road present and not cls R,
+     every join found, join endpoints coincident (<=1u), every road
+     section >=85u, max corner angle <=2.60 rad (nr85RouteOK cap).
+     Offline replication of this exact loop (Wave 12 roads): joins
+     all exact shared vertices, sections 434/465/262/134/711u, loop
+     2,007u, max corner 2.44 rad at the Edinburgh Way hairpin. */
+  function verifyCastletonJoins() {
+    var report = { name: CASTLETON, roads: CASTLETON_ROADS.slice(),
+      status: 'unverified', reasons: [], joins: [], sections: [],
+      len: null, maxCorner: null };
+    try {
+      var rs = CASTLETON_ROADS.map(function (n) { return road(n); });
+      rs.forEach(function (r, i) {
+        if (!r) report.reasons.push('road-missing:' + CASTLETON_ROADS[i]);
+        else if (r.cls === 'R') {
+          report.reasons.push('road-rail-class:' + CASTLETON_ROADS[i]);
+        }
+      });
+      if (report.reasons.length) { report.status = 'failed'; return report; }
+      var js = rs.map(function (r, i) {
+        return join(r, rs[(i + 1) % rs.length]);
+      });
+      js.forEach(function (j, i) {
+        if (!j) {
+          report.reasons.push('join-missing:' + CASTLETON_ROADS[i] +
+            '>' + CASTLETON_ROADS[(i + 1) % rs.length]);
+        }
+      });
+      if (report.reasons.length) { report.status = 'failed'; return report; }
+      var p = [];
+      for (var i = 0; i < rs.length; i++) {
+        var a = measure(rs[i].pts);
+        var b = measure(rs[(i + 1) % rs.length].pts);
+        var end = at(a, js[i].a), next = at(b, js[i].b);
+        var from = js[(i + rs.length - 1) % rs.length].b;
+        var gap = Math.hypot(end.x - next.x, end.z - next.z);
+        var secLen = Math.abs(js[i].a - from);
+        report.joins.push({ from: CASTLETON_ROADS[i],
+          to: CASTLETON_ROADS[(i + 1) % rs.length],
+          endpointGap: Math.round(gap * 1000) / 1000 });
+        report.sections.push({ road: CASTLETON_ROADS[i],
+          len: Math.round(secLen) });
+        if (gap > 1) {
+          report.reasons.push('join-gap:' + CASTLETON_ROADS[i] +
+            '=' + gap.toFixed(2));
+        }
+        if (secLen < 85) {
+          report.reasons.push('section-short:' + CASTLETON_ROADS[i] +
+            '=' + Math.round(secLen));
+        }
+        p = p.concat(section(a, from, js[i].a));
+      }
+      p = p.filter(function (v, i2) {
+        return !i2 || Math.hypot(v[0] - p[i2 - 1][0],
+                                 v[1] - p[i2 - 1][1]) > .5;
+      });
+      if (p.length && Math.hypot(p[0][0] - p[p.length - 1][0],
+                                 p[0][1] - p[p.length - 1][1]) > .5) {
+        p.push(p[0]);
+      }
+      var t = measure(p);
+      t.closed = true; /* include wrap corner in nr54Corners */
+      report.len = Math.round(t.len);
+      var maxCorner = 0;
+      if (typeof nr54Corners === 'function') {
+        nr54Corners(t).forEach(function (c) {
+          maxCorner = Math.max(maxCorner, Math.abs(c.angle));
+        });
+      }
+      report.maxCorner = Math.round(maxCorner * 1000) / 1000;
+      if (maxCorner > 2.60) {
+        report.reasons.push('corner-too-sharp:' + report.maxCorner);
+      }
+      if (t.len < 450) report.reasons.push('loop-too-short:' + report.len);
+      report.status = report.reasons.length ? 'failed' : 'joins-verified';
+      return report;
+    } catch (e) {
+      err('verify-castleton', e);
+      report.status = 'failed';
+      report.reasons.push('exception:' + lastError);
+      return report;
+    }
+  }
+
+  function findTrack(name) {
+    for (var i = 0; i < trackList.length; i++) {
+      if (trackList[i].name === name) return trackList[i];
+    }
+    return null;
+  }
+  /* Build the Castleton district circuit through the shipped
+     nr85Loop idiom (exact junctions + nr85RouteOK on-road/footBlocked
+     sample inside it). Any failure is recorded in castletonReport
+     and the registry census — silent failure is impossible. */
+  function ensureCastleton() {
+    if (!enabled || !inSC) return castletonReport;
+    try {
+      if (findTrack(CASTLETON)) {
+        if (!castletonReport ||
+            castletonReport.status !== 'present') {
+          castletonReport = castletonReport || verifyCastletonJoins();
+          castletonReport.status = 'already-present';
+        }
+        return castletonReport;
+      }
+      var report = verifyCastletonJoins();
+      castletonReport = report;
+      if (report.status !== 'joins-verified') {
+        counters.castletonFailures++;
+        lastError = 'castleton: ' + report.reasons.join(',');
+        return report;
+      }
+      var before = trackList.length;
+      if (typeof nr85Loop === 'function') {
+        nr85Loop(CASTLETON, CASTLETON_ROADS.slice(),
+          'INDUSTRIAL · roundabout · Silk Street · Gorrels Way · ' +
+          'Edinburgh Way bypass · Manchester Road');
+      }
+      var built = findTrack(CASTLETON);
+      if (built && trackList.length === before + 1) {
+        built.wave13 = 'castleton-industrial';
+        built.roads = CASTLETON_ROADS.slice();
+        report.status = 'present';
+        report.len = Math.round(built.len);
+        report.index = trackList.length - 1;
+        counters.castletonBuilds++;
+        censusCache = null;
+      } else {
+        report.status = 'failed';
+        report.reasons.push('nr85Loop-refused:on-road-or-footBlocked');
+        counters.castletonFailures++;
+        lastError = 'castleton: ' + report.reasons.join(',');
+      }
+      return report;
+    } catch (e) {
+      err('ensure-castleton', e);
+      counters.castletonFailures++;
+      return castletonReport;
+    }
+  }
+  function removeCastleton() {
+    /* Runtime disable only; boot kill never adds the course. */
+    try {
+      for (var i = 0; i < trackList.length; i++) {
+        if (trackList[i].name === CASTLETON &&
+            trackList[i].wave13 === 'castleton-industrial') {
+          if (typeof R !== 'undefined' && R && R.track === trackList[i]) {
+            return false; /* never pull a live race's course */
+          }
+          trackList.splice(i, 1);
+          if (typeof chosen !== 'undefined' && chosen.track > i) {
+            chosen.track--;
+          } else if (typeof chosen !== 'undefined' &&
+                     chosen.track === i) {
+            chosen.track = 0;
+          }
+          censusCache = null;
+          if (castletonReport) castletonReport.status = 'removed-off';
+          return true;
+        }
+      }
+    } catch (e) { err('remove-castleton', e); }
+    return false;
+  }
+
+  /* Bounded on-road sample per course (max 48 points), cached by
+     trackList length. The full 12u nr85RouteOK sample already ran
+     inside nr85Loop for Castleton; this census sample catches a
+     district re-lay moving a centreline out from under a course. */
+  function offRoadSamples(t) {
+    try {
+      if (typeof at !== 'function' || typeof onRoad !== 'function') {
+        return 0;
+      }
+      var n = Math.min(48, Math.max(8, Math.ceil(t.len / 60)));
+      var off = 0;
+      for (var i = 0; i <= n; i++) {
+        var p = at(t, t.len * i / n);
+        if (!onRoad(p.x, p.z)) off++;
+        else if (typeof footBlocked === 'function' &&
+                 footBlocked(p.x, p.z)) off++;
+      }
+      return off;
+    } catch (e) { err('offroad-sample', e); return 0; }
+  }
+  function census() {
+    try {
+      if (typeof initTracks === 'function') initTracks();
+      var list = (typeof trackList !== 'undefined' && trackList) || [];
+      var reportKey = castletonReport
+        ? castletonReport.status + ':' +
+          (castletonReport.reasons || []).join(',')
+        : 'none';
+      if (censusCache && censusCacheLen === list.length &&
+          censusCache._reportKey === reportKey) {
+        return censusCache;
+      }
+      counters.censusBuilds++;
+      censusCache = registryCompare(list.map(function (t) {
+        return { name: t.name, closed: t.closed, len: t.len,
+                 offRoad: offRoadSamples(t) };
+      }), castletonReport);
+      censusCache._reportKey = reportKey;
+      censusCacheLen = list.length;
+      return censusCache;
+    } catch (e) {
+      err('census', e);
+      return { ok: false, error: lastError };
+    }
+  }
+
+  function gossipWitnesses(order) {
+    var map = { Daz: 'mate:daz', Kyle: 'mate:kyle',
+                Chiko: 'leader:chico', Sunny: 'leader:sunny' };
+    var out = [];
+    (order || []).forEach(function (b) {
+      if (b && map[b.name] && out.indexOf(map[b.name]) < 0) {
+        out.push(map[b.name]);
+      }
+    });
+    return out;
+  }
+
+  var installed = { initTracks: false, complete: false, state: false };
+  function install() {
+    if (!inSC || installed.initTracks) return;
+    try {
+      var origInit = initTracks;
+      initTracks = function () {
+        var r = origInit.apply(this, arguments);
+        if (enabled) ensureCastleton();
+        return r;
+      };
+      installed.initTracks = true;
+    } catch (e) { err('install-initTracks', e); }
+    try {
+      if (typeof complete === 'function') {
+        var origComplete = complete;
+        complete = function () {
+          if (!enabled || typeof R === 'undefined' || !R ||
+              R.finished || R.mode === 'roam') {
+            return origComplete.apply(this, arguments);
+          }
+          var creditsBefore = (typeof profile !== 'undefined' &&
+            profile) ? profile.credits : null;
+          var repBefore = (typeof S !== 'undefined' && S) ? S.rep : null;
+          var inCup = false, finalRound = false;
+          try {
+            inCup = typeof cup !== 'undefined' && !!cup;
+            finalRound = inCup &&
+              cup.index === cup.def.routes.length - 1;
+          } catch (e) {}
+          var r = origComplete.apply(this, arguments);
+          try {
+            counters.completes++;
+            var order = (typeof classification === 'function')
+              ? classification() : [];
+            var pos = order.indexOf(R.driver) + 1;
+            var champion = false;
+            try {
+              champion = finalRound &&
+                typeof standings === 'function' &&
+                standings()[0] === 'YOU';
+            } catch (e) {}
+            /* Records key v2 mirror: difficulty + rules era added,
+               shipped key and old records untouched/readable. */
+            try {
+              if (typeof best !== 'undefined' && best &&
+                  typeof chosen !== 'undefined' &&
+                  typeof nr883Record === 'function') {
+                var v2key = R.track.name + '|' + chosen.car + '|' +
+                  R.laps + '|' + R.mode + '|' +
+                  (R.mode === 'trial' ? 'open-v1-trial'
+                    : R.clean ? 'open-v1-clean' : 'open-v1-street') +
+                  nr883Record(R) + '|diff:' +
+                  (R.difficulty || chosen.difficulty || 'normal') +
+                  '|era:wave13-finishline';
+                if (!fin(best[v2key]) || R.elapsed < best[v2key]) {
+                  best[v2key] = R.elapsed;
+                  counters.recordsV2++;
+                  try {
+                    window.localStorage.setItem(
+                      'dale.streetCircuit.records.v1',
+                      JSON.stringify(best));
+                  } catch (e) {}
+                }
+              }
+            } catch (e) { err('records-v2', e); }
+            var decision = consequenceDecision(ownerNumbers,
+              { inCup: inCup, pos: pos, cupChampion: champion });
+            var repApplied = 0, gossipOk = false;
+            if (decision.rep > 0 && repBefore !== null) {
+              S.rep += decision.rep;
+              repApplied = decision.rep;
+              counters.repApplied += decision.rep;
+              try {
+                if (typeof updateHUD === 'function') updateHUD();
+              } catch (e) {}
+            }
+            if (decision.gossip) {
+              try {
+                var g = window.__NRGossip;
+                var witnesses = gossipWitnesses(order);
+                if (g && typeof g.ingest === 'function' &&
+                    witnesses.length) {
+                  var res = g.ingest({
+                    id: 'street-circuit:' +
+                      (typeof S !== 'undefined' && S ? S.day : 0) +
+                      ':' + R.track.name + ':' +
+                      Math.round(R.elapsed),
+                    type: 'bigup', severity: 2, truth: true,
+                    confidence: 'confirmed',
+                    area: (REGISTRY.filter(function (e) {
+                      return e[0] === R.track.name;
+                    })[0] || [])[2] || 'town-centre',
+                    witnesses: witnesses });
+                  gossipOk = !!(res && res.ok && !res.deduped);
+                  if (gossipOk) counters.gossipIngested++;
+                  else counters.gossipRefused++;
+                } else counters.gossipRefused++;
+              } catch (e) { err('gossip', e); counters.gossipRefused++; }
+            }
+            if (decision.suppressedByDefault) {
+              counters.suppressedByDefault++;
+            }
+            lastComplete = { track: R.track.name, mode: R.mode,
+              pos: pos, inCup: inCup, cupChampion: champion,
+              creditsDelta: creditsBefore === null ? null
+                : profile.credits - creditsBefore,
+              repDelta: repApplied, gossipIngested: gossipOk,
+              ownerNumbers: sanitizeOwnerNumbers(ownerNumbers) };
+          } catch (e) { err('complete-post', e); }
+          return r;
+        };
+        installed.complete = true;
+      }
+    } catch (e) { err('install-complete', e); }
+    try {
+      var race = window.__NRRace;
+      if (race && typeof race.state === 'function' &&
+          !race.state.__w13) {
+        var origState = race.state;
+        var wrappedState = function () {
+          var s = origState.apply(this, arguments) || {};
+          s.registry = census();
+          s.wave13 = { version: VERSION, enabled: enabled,
+            ownerNumbers: sanitizeOwnerNumbers(ownerNumbers),
+            castleton: castletonReport, counters: counters };
+          return s;
+        };
+        wrappedState.__w13 = true;
+        race.state = wrappedState;
+        installed.state = true;
+      }
+    } catch (e) { err('install-state', e); }
+  }
+
+  function scState() {
+    var c = null;
+    try { c = window.__NRRace && window.__NRRace.config; } catch (e) {}
+    return { version: VERSION, inSC: inSC, enabled: enabled,
+      killOff: killOff, installed: installed,
+      nrRaceEnabled: c ? !!c.enabled : null,
+      barricades: c ? c.barricades !== false : null,
+      ownerNumbers: sanitizeOwnerNumbers(ownerNumbers),
+      ownerProposal: OWNER_PROPOSAL,
+      castleton: castletonReport, lastComplete: lastComplete,
+      counters: counters, lastError: lastError };
+  }
+  var scApi = { state: scState, census: census,
+    ensureCastleton: ensureCastleton,
+    setOwnerNumbers: function (v) {
+      ownerNumbers = sanitizeOwnerNumbers(v);
+      return sanitizeOwnerNumbers(ownerNumbers);
+    },
+    setEnabled: function (on) {
+      enabled = !!on;
+      if (enabled) { install(); ensureCastleton(); }
+      else removeCastleton();
+      return enabled;
+    },
+    _pure: pure };
+  try {
+    window.__NRWave13RaceParts = window.__NRWave13RaceParts || {};
+    window.__NRWave13RaceParts.sc = scApi;
+    if (window.__NRWave13Race && window.__NRWave13Race._mergePart) {
+      window.__NRWave13Race._mergePart('sc', scApi);
     }
   } catch (e) {}
   if (enabled) install();
@@ -89224,6 +90258,3138 @@ try { install(); } catch (e) { err(e); }
   try { window.__NRWave12Cockpit = nrW12Api; } catch (e) { }
 })();
 
+/* Northern Reign TEST-BUILD Wave 13 Lane B — career / missions / Line
+   (__NRWave13Missions, version wave13-missions-1).
+   Specs 14+15 content depth on top of the shipped framework: Wave 4
+   courier/fraud, Wave 9 debt/swipe/chop + chain observation + Line
+   interface, JobsTrust abandon/pass/decline accounting, __MI94 The
+   Firm. This layer adds ONE unified career surface over those owners:
+   contextual content templates (location / time / Rep / heat /
+   tension / cash / stock / crew), a bounded advisory job board with
+   anti-repetition, multi-stage + optional-objective briefings,
+   career progression truth, chain progress truth, a bounded Line
+   queue with recorded lifecycle, unified abandon/pass/decline
+   delegation, and unified active-mission protection.
+   It never settles cash/Rep/Heat/Tension/stock, never drives the
+   offer scheduler, never fakes a chain accept/abandon/pass, and
+   never touches the debt card / parley panel (prompt-only stays
+   shipped behaviour), Tasks/Edit HUD, named identities or crews.
+   Optional-objective bonusCash is 0 everywhere unless the number is
+   already shipped inside the base formula; every other bonus is an
+   owner-flagged proposal, not applied.
+   Splice: raw JS inside the main closure immediately before the
+   unique final gameReady anchor line (Wave 12 file L89227), after
+   Wave 9 missions, Wave 12 cockpit and every earlier layer, so the
+   five wraps below are outermost on their seams, delegate-first,
+   observe-after. Kill switch near the top, house pattern:
+   localStorage 'dale.wave13MissionsEnabled.v1' === '0' (default ON)
+   = exact-off inert stub: no wraps, no tick, no storage writes,
+   same surface. HQ registers that one flag-on key in CONTRACTS +
+   golden. No new save key/section: state is session-only and
+   bounded; persisted truth is read back from __NRJobsTrust,
+   __NRMissionEngine, __NRWave9Missions, S counters/jobsToday and
+   sections.missions via __MI94.state(). No timers, no DOM, no
+   geometry, no textures. Tick rides the shipped updateSideJobs
+   call, throttled. One figure-variable name per file: none used. */
+(function () {
+  'use strict';
+  var KILL_KEY = 'dale.wave13MissionsEnabled.v1';
+  var VERSION = 'wave13-missions-1';
+  var CAPS = { history: 40, recent: 40, registry: 24, stages: 8,
+    objectivesPerStage: 6, boardCards: 3, queueSlots: 5,
+    jobsTodayShown: 8, tickSec: 0.25, boardCooldownSec: 20,
+    boardTtlSec: 90, sideCapPerDay: 3, protectPadMax: 200 };
+  var SIDE_TYPES = ['courier', 'fraud', 'swipe', 'debt', 'chop'];
+  var NAMED = ['sunny', 'chiko', 'immy', 'ily', 'kuzzo', 'zara',
+    'salina', 'tinder', 'rehan', 'daz', 'vic', 'kat'];
+  var OBJ_KINDS = ['goto', 'deliver', 'collect', 'interact', 'talk',
+    'fight', 'choice', 'escape', 'passive'];
+  var AREA_IDS = ['norden', 'bamford', 'spotland', 'heywood',
+    'centre', 'deeplish', 'newbold', 'castleton', 'kingsway',
+    'middleton', 'manchester'];
+
+  function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+  function clone(v) {
+    try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; }
+  }
+  function str(v, n) { return (typeof v === 'string' ? v : '').slice(0, n || 80); }
+  function deniedId(id) {
+    return typeof id !== 'string' || !id ||
+      /(^|[:_-])panda($|[:_-])/i.test(id);
+  }
+  function stage(id, label, checkpoint, objectives) {
+    return { id: id, label: label, checkpoint: !!checkpoint,
+      objectives: objectives };
+  }
+  function obj(id, kind, label, optional) {
+    var o = { id: id, kind: kind, label: label };
+    if (optional) o.optional = true;
+    return o;
+  }
+  /* Optional objective: bonusCash is 0 unless the value is already
+     inside the shipped base formula (shippedDelta, recorded truth).
+     proposalCash is OWNER-FLAGGED only, never paid by this layer. */
+  function opt(id, label, shippedDelta, proposalCash) {
+    return { id: id, label: label, state: 'pending', bonusCash: 0,
+      shippedDelta: Math.max(0, Math.floor(num(shippedDelta, 0))),
+      proposalCash: Math.max(0, Math.floor(num(proposalCash, 0))),
+      proposalOwnerFlagged: num(proposalCash, 0) > 0 };
+  }
+
+  /* ---- base types: status truth inherited, never re-claimed ---- */
+  var BASE = {
+    courier: { id: 'courier', title: 'No-Questions Courier',
+      source: 'side', status: 'migrated-wave4',
+      driver: '__NRMissionEngine', concurrency: 'primary',
+      baseCash: 110, formula: '110 + 1 per second left (max +120)',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0, note: 'No pay, slot not used' },
+      failCost: { cash: 0, rep: 0, note: 'No pay' },
+      stages: [
+        stage('pickup', 'Pick up the package', true,
+          [obj('collect', 'collect', 'Pick up the package')]),
+        stage('drop', 'Drop the package', true,
+          [obj('deliver', 'deliver', 'Drop the package'),
+           obj('time-bonus', 'passive', 'Time bonus earned', true)])],
+      optional: [opt('time-bonus',
+        'Beat the clock (shipped: +1 per second left)', 0, 0)] },
+    fraud: { id: 'fraud', title: 'Fraud Circuit', source: 'side',
+      status: 'migrated-wave4', driver: '__NRMissionEngine',
+      concurrency: 'primary', baseCash: 230,
+      formula: '230 clean, 150 if any shop burns; +25 pending Heat',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0, note: 'No pay, slot not used' },
+      failCost: { cash: 0, rep: 0, note: 'No pay' },
+      stages: [
+        stage('shop1', 'Work shop 1 of 3', true,
+          [obj('shop1', 'interact', 'Work shop 1 of 3')]),
+        stage('shop2', 'Work shop 2 of 3', true,
+          [obj('shop2', 'interact', 'Work shop 2 of 3')]),
+        stage('shop3', 'Work shop 3 of 3', true,
+          [obj('shop3', 'interact', 'Work shop 3 of 3'),
+           obj('clean-circuit', 'passive', 'No shop burned', true)])],
+      optional: [opt('clean-circuit',
+        'No shop burned (shipped: 230 clean vs 150 burned)', 80, 0)] },
+    debt: { id: 'debt', title: 'Debt Collection', source: 'side',
+      status: 'migrated-wave9', driver: 'legacy-sidejob',
+      concurrency: 'primary', baseCash: 90,
+      formula: '90 flat (JobsTrust quote; phone offer row says 95)',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0,
+        note: 'No pay, slot not used; unavailable once it kicks off' },
+      failCost: { cash: 0, rep: 0, note: 'No pay' },
+      stages: [
+        stage('goto', 'Find him', true,
+          [obj('goto', 'goto', 'Get to the spot (Deeplish/Newbold)')]),
+        stage('choice', 'Talk or intimidate', true,
+          [obj('choice', 'choice',
+            'Talk or Intimidate — prompt only, never auto-opened')]),
+        stage('fight', 'It kicked off', false,
+          [obj('fight', 'fight', 'Put him down, he pays from the floor'),
+           obj('no-fight', 'passive', 'Settle with no fight', true)])],
+      optional: [opt('no-fight', 'Settle with no fight', 0, 20)] },
+    swipe: { id: 'swipe', title: 'Store Swiping', source: 'side',
+      status: 'migrated-wave9', driver: 'legacy-sidejob',
+      concurrency: 'primary', baseCash: 0,
+      formula: '0 cash, loot is stock you keep; +4 Heat on exit',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0,
+        note: 'No pay, slot not used; loot already grabbed stays' },
+      failCost: { cash: 0, rep: 0,
+        note: 'Empty-handed or security nicks half the haul' },
+      stages: [
+        stage('goto', 'Get to the store', true,
+          [obj('goto', 'goto', 'Get to the store')]),
+        stage('grab', 'Grab stock on foot', true,
+          [obj('enter', 'interact', 'Enter store (on foot)'),
+           obj('grab', 'collect', 'Grab glowing stock')]),
+        stage('escape', 'Back to the car', false,
+          [obj('escape', 'escape', 'Get back to the car with loot'),
+           obj('full-grab', 'collect', 'Grab all 4 items', true),
+           obj('before-security', 'passive',
+             'Out before security arrives', true)])],
+      optional: [opt('full-grab', 'Grab all 4 items (loot is stock)',
+          0, 0),
+        opt('before-security', 'Out before security arrives', 0, 15)] },
+    chop: { id: 'chop', title: 'Chop Shop Drop', source: 'side',
+      status: 'migrated-wave9', driver: 'legacy-sidejob',
+      concurrency: 'primary', baseCash: 280,
+      formula: '280 - 4 per % damage, floor 60',
+      protectRadius: 90,
+      abandonCost: { cash: 0, rep: 0,
+        note: 'No pay, slot not used; hot car handed back clean' },
+      failCost: { cash: 0, rep: 0, note: 'No pay' },
+      stages: [
+        stage('pickup', 'Take the hot car', true,
+          [obj('collect', 'collect',
+            'Take the hot car (Spotland Road)')]),
+        stage('drop', 'Deliver to lock-up', true,
+          [obj('deliver', 'deliver',
+            'Deliver to the Castleton lock-up'),
+           obj('undamaged', 'passive', 'Deliver undamaged', true)])],
+      optional: [opt('undamaged',
+        'Deliver undamaged (shipped: full 280, -4 per % damage)',
+        0, 0)] },
+    chain: { id: 'chain', title: 'Authored chain — The Firm',
+      source: 'chain', status: 'observed-unmigrated',
+      driver: '__MI94', concurrency: 'primary', baseCash: 0,
+      formula: 'Per-mission pay in MI_DEFS (unchanged)',
+      protectRadius: 110, giver: 'kuzzo', crew: 'Spotland Firm',
+      reason: '__MI94 exposes state/saveSection/audit/on/setEnabled ' +
+        'only: no accept, abandon, pass or checkpoint-resume seam, ' +
+        'and settlement, standing and the Spotland +10% perk are ' +
+        'internal. Progress is observed read-only; accept/abandon/' +
+        'pass are refused as unsupported, never faked.',
+      abandonCost: { cash: 0, rep: 0,
+        note: 'Unsupported: no abandon API in __MI94; fail re-offers' },
+      failCost: { cash: 0, rep: 0, note: 'Re-offered, no loss' },
+      missions: [
+        { mid: 1, name: 'Prove It', kind: 'courier', pay: 150,
+          formula: '150 flat', target: 'rehan' },
+        { mid: 2, name: 'Hot Metal', kind: 'chop', pay: 300,
+          formula: '300 - 4 per % damage, floor 150' },
+        { mid: 3, name: 'He Owes', kind: 'debt', pay: 120,
+          formula: '120 flat', target: 'daz' },
+        { mid: 4, name: 'Three Drops', kind: 'drops', pay: 350,
+          formula: '350 flat; +4 Heat per stop' },
+        { mid: 5, name: 'Firm Business', kind: 'fight', pay: 250,
+          formula: '250 flat', target: 'vic' }],
+      stages: [stage('observed', 'Observed via __MI94.state()',
+        false, [obj('observed', 'passive',
+          'Stage truth lives in Wave 9 chain observation')])],
+      optional: [opt('keep-calm',
+        'Keep it calm (calm/bold history, recorded by __MI94)',
+        0, 0)] },
+    line_drop: { id: 'line_drop', title: 'The Line drop',
+      source: 'line', status: 'interface-only',
+      driver: 'shipped makeCall/completeJob stack',
+      concurrency: 'primary', baseCash: 0,
+      formula: 'Shipped makeCall maths, untouched',
+      protectRadius: 90,
+      reason: 'Bounded queue/offer/caps/progress interface plus ' +
+        'recorded lifecycle. Outcome gates are observed outermost ' +
+        'delegate-first; the scheduler, payout maths, JobsTrust ' +
+        'anti-repetition and the single nextCallBoost consumer ' +
+        'stay exactly where they are. Answering a call stays on ' +
+        'the phone; exit verbs delegate to shipped owners.',
+      abandonCost: { cash: 0, rep: 1,
+        note: 'JobsTrust abandonActive: Rep -1, stock kept' },
+      failCost: { cash: 0, rep: 2, note: 'Shipped failJob' },
+      stages: [
+        stage('ringing', 'Phone ringing', false,
+          [obj('answer', 'choice', 'Answer or decline on the phone')]),
+        stage('deliver', 'Active delivery', false,
+          [obj('deliver', 'deliver', 'Active delivery'),
+           obj('clean-run', 'passive',
+             'Clean run tip (shipped, +10)', true)])],
+      optional: [opt('clean-run',
+        'Clean run tip (shipped +10, paid outside payout)', 10, 0)] }
+  };
+
+  /* ---- contextual content templates (career board data) ----
+     Variants of the shipped verbs, generic roles only: no named
+     giver/target, Panda denied by construction. A template is a
+     briefing/ranking card, NOT a new verb and NOT an offer: the
+     shipped scheduler still picks the real sideOffer type/anchors.
+     Context fields are data: areas (location affinity), hours
+     (preferred world-hour band, soft), repMin / heatMax (hard
+     advisory eligibility), tags (scoring rules in scoreTemplate). */
+  function tpl(id, baseType, title, areas, hours, repMin, heatMax,
+      tags, brief) {
+    return { id: id, baseType: baseType, title: title,
+      source: 'career-board', status: 'advisory-template',
+      areas: areas, hours: hours, repMin: repMin, heatMax: heatMax,
+      tags: tags, brief: brief };
+  }
+  var TEMPLATES = [
+    tpl('courier:short-hop', 'courier', 'Short-hop parcel',
+      [], [7, 24], 0, 100, ['quick', 'low-risk'],
+      'Quick money, low Heat. Good when the day is nearly done.'),
+    tpl('courier:night-parcel', 'courier', 'Night parcel',
+      [], [20, 24], 0, 100, ['night', 'quick'],
+      'After-dark drop-off. Quiet roads, same shipped pay maths.'),
+    tpl('courier:cross-town', 'courier', 'Cross-town parcel',
+      ['centre', 'kingsway', 'castleton', 'middleton'], [7, 22],
+      10, 100, ['trusted', 'distance'],
+      'Longer run for a face people know. Time bonus is shipped.'),
+    tpl('fraud:daytime-circuit', 'fraud', 'Daytime circuit',
+      ['centre'], [9, 17], 0, 74, ['day', 'stealth'],
+      'Three centre shops while they are open. CCTV Heat lands ' +
+      'tomorrow, shipped.'),
+    tpl('fraud:quiet-circuit', 'fraud', 'Quiet circuit',
+      ['centre'], [7, 20], 25, 40, ['stealth', 'trusted'],
+      'Only worth it clean and cool: 230 clean, 150 burned.'),
+    tpl('swipe:corner-lift', 'swipe', 'Corner-shop lift',
+      ['deeplish', 'newbold'], [8, 22], 0, 100,
+      ['day', 'loot'],
+      'On foot, grab stock, back to the car. Loot is the pay.'),
+    tpl('swipe:stock-up', 'swipe', 'Stock-up run',
+      ['deeplish', 'newbold'], [7, 24], 0, 100,
+      ['loot', 'stock-low', 'cash-low'],
+      'When the boot is empty and cash is tight, stock is money.'),
+    tpl('debt:word-first', 'debt', 'Word first',
+      ['deeplish', 'newbold'], [8, 22], 20, 100,
+      ['crew', 'face-known'],
+      'Talk or intimidate — prompt only, your tap opens the card.'),
+    tpl('debt:after-dark', 'debt', 'After-dark call',
+      ['deeplish', 'newbold'], [19, 24], 0, 100,
+      ['night', 'crew'],
+      'He is easier to find at night. It can still kick off.'),
+    tpl('chop:quiet-roads', 'chop', 'Quiet-roads chop',
+      ['spotland', 'castleton'], [19, 24], 0, 84,
+      ['night', 'quiet'],
+      'Spotland Road to the Castleton lock-up, undamaged pays full.'),
+    tpl('chop:trusted-driver', 'chop', 'Trusted driver',
+      ['spotland', 'castleton'], [7, 24], 25, 60,
+      ['trusted', 'quiet', 'cash-low'],
+      'Biggest side pay on the board. Damage comes off the top.')
+  ];
+
+  /* Shipped Rep gates (read-only truth for the career surface):
+     dodgy cover text Rep 10, Kyle 12, Mo 22, knife 25, Panamera
+     60. No gate beyond 60 is shipped; endgame is owner-flagged. */
+  var REP_GATES = [
+    { rep: 10, label: 'Dodgy cover text' },
+    { rep: 12, label: 'Kyle (wheelman) recruitable' },
+    { rep: 22, label: 'Mo (talker) recruitable' },
+    { rep: 25, label: 'Knife unlocked' },
+    { rep: 60, label: 'Panamera buyable (last shipped gate)' }];
+
+  function hashSeed(v) {
+    var s = String(v), h = 2166136261;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i); h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+  function rng(seed) {
+    var a = hashSeed(seed);
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function hourOf(s) {
+    if (typeof s.hour === 'number' && isFinite(s.hour))
+      return clamp(s.hour, 0, 24);
+    var c = clamp(num(s.clock, 300), 0, 300);
+    return 7 + (300 - c) / 300 * 17; /* shipped day clock mapping */
+  }
+  function ptOf(p) {
+    if (!isObj(p) || !isFinite(num(p.x, NaN)) ||
+        !isFinite(num(p.z, NaN))) return null;
+    var out = { x: num(p.x, 0), z: num(p.z, 0) };
+    if (typeof p.areaId === 'string' && p.areaId) out.areaId = p.areaId;
+    if (typeof p.label === 'string' && p.label)
+      out.label = p.label.slice(0, 60);
+    return out;
+  }
+
+  function create(host) {
+    host = isObj(host) ? host : {};
+    var enabled = host.enabled !== false;
+    var templates = clone(TEMPLATES);
+    var seq = 0, errors = 0, error = null;
+    var board = [], history = [], recent = [];
+    var counts = { boardGenerated: 0, boardPassed: 0,
+      boardExpired: 0, lineRinging: 0, lineAccepted: 0,
+      lineAdopted: 0, lineCompleted: 0, lineFailed: 0,
+      lineDeclined: 0, lineMissed: 0, lineAbandoned: 0,
+      lineExpired: 0, abandonDelegated: 0, passDelegated: 0,
+      chainRefused: 0 };
+    var lineInst = null, prev = null, wraps = {};
+    var tickAcc = 0, syncs = 0;
+    var boardLastKey = '', boardLastAt = -1e9, boardRefusal = null;
+
+    function err(e) { errors++; error = String(e && e.message || e); }
+    function snap() {
+      try {
+        var s = typeof host.snapshot === 'function' ?
+          host.snapshot() : null;
+        return isObj(s) ? s : {};
+      } catch (e) { err(e); return {}; }
+    }
+    function delegate(name) {
+      try {
+        return typeof host[name] === 'function' ? host[name]() : null;
+      } catch (e) { err(e); return null; }
+    }
+    function dayOf(s) { return Math.floor(num(s && s.day, 0)); }
+    function pushHistory(rec) {
+      history.push(rec);
+      if (history.length > CAPS.history)
+        history = history.slice(-CAPS.history);
+    }
+    function pushRecent(type, templateId, day) {
+      recent.push({ type: type, templateId: templateId || null,
+        day: day });
+      if (recent.length > CAPS.recent)
+        recent = recent.slice(-CAPS.recent);
+    }
+
+    /* ---------- context ---------- */
+    function contextOf(s, ctx) {
+      ctx = isObj(ctx) ? ctx : {};
+      var areaId = str(ctx.areaId, 32) || str(s.areaId, 32);
+      return {
+        day: dayOf(s),
+        hour: typeof ctx.hour === 'number' ?
+          clamp(ctx.hour, 0, 24) : Math.round(hourOf(s) * 10) / 10,
+        areaId: AREA_IDS.indexOf(areaId) >= 0 ? areaId : null,
+        rep: Math.max(0, num(ctx.rep, num(s.rep, 0))),
+        heat: clamp(num(ctx.heat, num(s.heat, 0)), 0, 100),
+        tensionHere: clamp(num(ctx.tensionHere,
+          num(s.tensionHere, 0)), 0, 100),
+        cash: num(ctx.cash, num(s.cash, 0)),
+        stockUnits: Math.max(0, Math.floor(num(ctx.stockUnits,
+          num(s.stockUnits, 0)))),
+        crewPresent: ctx.crewPresent !== undefined ?
+          !!ctx.crewPresent : !!s.crewPresent,
+        sideDone: Math.max(0, Math.floor(num(s.sideDone, 0))),
+        sideRemaining: Math.max(0, CAPS.sideCapPerDay -
+          Math.floor(num(s.sideDone, 0))),
+        phoneOn: s.phoneOn !== false,
+        primaryActive: !!(s.job || s.sideJob ||
+          (s.chain && s.chain.job)),
+        chainBusy: !!(s.chain && (s.chain.job || s.chain.offer)) };
+    }
+    function mergedRecentTypes(s) {
+      var out = [];
+      function add(t) {
+        if (SIDE_TYPES.indexOf(t) >= 0 &&
+            out[out.length - 1] !== t) out.push(t);
+      }
+      if (s.jobsTrust && Array.isArray(s.jobsTrust.recentSide))
+        s.jobsTrust.recentSide.slice(-8).forEach(add);
+      if (s.wave4 && Array.isArray(s.wave4.recent))
+        s.wave4.recent.slice(-8).forEach(add);
+      if (s.wave9 && Array.isArray(s.wave9.recent))
+        s.wave9.recent.slice(-8).forEach(function (r) {
+          add(r && r.type);
+        });
+      recent.slice(-8).forEach(function (r) { add(r.type); });
+      return out.slice(-8);
+    }
+
+    /* ---------- board: contextual, bounded, advisory ---------- */
+    function scoreTemplate(t, c, recentTypes, rand) {
+      var score = 50, reasons = ['base'];
+      var night = c.hour >= 20 || c.hour < 7;
+      var dayTime = c.hour >= 9 && c.hour <= 17;
+      if (t.areas.length) {
+        if (c.areaId && t.areas.indexOf(c.areaId) >= 0) {
+          score += 16; reasons.push('location:here');
+        } else if (c.areaId) {
+          score -= 6; reasons.push('location:travel');
+        }
+      } else { score += 4; reasons.push('location:anywhere'); }
+      if (c.hour >= t.hours[0] && c.hour <= t.hours[1]) {
+        score += 12; reasons.push('time:in-band');
+      } else { score -= 14; reasons.push('time:out-of-band'); }
+      if (c.rep >= t.repMin + 15) {
+        score += 6; reasons.push('rep:well-known');
+      } else if (t.repMin > 0) {
+        reasons.push('rep:gate-met-' + t.repMin);
+      }
+      if (c.heat >= 50 && t.tags.indexOf('quick') >= 0) {
+        score += 14; reasons.push('heat-high:quick-job');
+      }
+      if (c.heat >= 50 && t.tags.indexOf('stealth') >= 0) {
+        score -= 16; reasons.push('heat-high:stealth-risk');
+      }
+      if (c.heat < 30 && t.tags.indexOf('quiet') >= 0) {
+        score += 10; reasons.push('heat-low:quiet-roads');
+      }
+      if (c.tensionHere >= 55 &&
+          (t.baseType === 'debt' || t.baseType === 'fraud')) {
+        score -= 12; reasons.push('tension-high:avoid');
+      }
+      if (c.cash < 200 && t.tags.indexOf('cash-low') >= 0) {
+        score += 10; reasons.push('cash-low');
+      }
+      if (c.stockUnits <= 2 && t.tags.indexOf('stock-low') >= 0) {
+        score += 12; reasons.push('stock-low');
+      }
+      if (c.crewPresent && t.tags.indexOf('crew') >= 0) {
+        score += 12; reasons.push('crew-present');
+      }
+      if (night && t.tags.indexOf('night') >= 0) {
+        score += 8; reasons.push('night');
+      }
+      if (dayTime && t.tags.indexOf('day') >= 0) {
+        score += 8; reasons.push('day:shops-open');
+      }
+      var repeats = recentTypes.filter(function (x) {
+        return x === t.baseType;
+      }).length;
+      if (repeats) {
+        score -= repeats * 15;
+        reasons.push('anti-repetition:-' + (repeats * 15));
+      }
+      if (recentTypes.length &&
+          recentTypes[recentTypes.length - 1] === t.baseType) {
+        score -= 40; reasons.push('anti-repetition:last-type');
+      }
+      var last4 = recentTypes.slice(-4).filter(function (x) {
+        return x === t.baseType;
+      }).length;
+      if (last4 >= 3) {
+        score -= 25; reasons.push('anti-repetition:three-of-four');
+      }
+      var tplSeen = recent.filter(function (r) {
+        return r.templateId === t.id;
+      }).length;
+      if (tplSeen) {
+        score -= tplSeen * 20;
+        reasons.push('anti-repetition:template-' + (tplSeen * 20));
+      }
+      score += Math.floor(rand() * 10);
+      return { score: score, reasons: reasons };
+    }
+    function cardFor(t, c, scored, s) {
+      var base = BASE[t.baseType];
+      seq++;
+      return { id: 'w13:card:' + t.id + ':' + c.day + ':' + seq,
+        templateId: t.id, type: t.baseType, title: t.title,
+        baseTitle: base.title, brief: t.brief,
+        offerState: 'advisory-not-offered', advisory: true,
+        drivesScheduler: false,
+        note: 'Board card only: the shipped scheduler still ' +
+          'picks the real phone offer type and anchors.',
+        score: scored.score, reasons: scored.reasons,
+        context: { areaId: c.areaId, hour: c.hour, rep: c.rep,
+          heat: c.heat, tensionHere: c.tensionHere },
+        reward: { grossCash: base.baseCash, formula: base.formula,
+          settleOwner: base.driver },
+        abandonCost: clone(base.abandonCost),
+        failCost: clone(base.failCost),
+        stages: clone(base.stages),
+        optional: clone(base.optional),
+        protectRadius: base.protectRadius,
+        generatedDay: c.day,
+        generatedClock: Math.round(num(s.clock, 300)),
+        expiresInSec: CAPS.boardTtlSec };
+    }
+    function expireBoard(reason, s) {
+      board.forEach(function (card) {
+        counts.boardExpired++;
+        pushHistory({ id: card.id, kind: 'board-card',
+          type: card.type, templateId: card.templateId,
+          outcome: 'expired', reason: reason, day: dayOf(s) });
+      });
+      board = [];
+    }
+    function generateBoard(ctx, opts) {
+      if (!enabled) { boardRefusal = 'off'; return null; }
+      ctx = isObj(ctx) ? ctx : {}; opts = isObj(opts) ? opts : {};
+      sync('board');
+      var s = snap(), c = contextOf(s, ctx);
+      if (s.job || s.sideJob || (s.chain && s.chain.job)) {
+        boardRefusal = 'primary-active'; return null;
+      }
+      if (c.chainBusy) {
+        boardRefusal = 'authored-chain-preempts'; return null;
+      }
+      if (c.sideDone >= CAPS.sideCapPerDay) {
+        boardRefusal = 'side-cap'; return null;
+      }
+      var seed = ctx.seed !== undefined ? ctx.seed :
+        ('d' + c.day + ':' + counts.boardGenerated + ':' +
+          (c.areaId || 'any') + ':' + Math.floor(c.hour));
+      var now = num(ctx.now, NaN);
+      if (opts.commit) {
+        var key = String(seed) + ':' + (c.areaId || '');
+        if (key === boardLastKey) {
+          boardRefusal = 'same-seed'; return null;
+        }
+        if (isFinite(now) && now - boardLastAt <
+            CAPS.boardCooldownSec) {
+          boardRefusal = 'cooldown'; return null;
+        }
+      }
+      var recentTypes = mergedRecentTypes(s);
+      var rand = rng(seed), cands = [], ineligible = [];
+      templates.forEach(function (t) {
+        if (c.rep < t.repMin) {
+          ineligible.push({ templateId: t.id,
+            why: 'rep-gate-' + t.repMin }); return;
+        }
+        if (c.heat > t.heatMax) {
+          ineligible.push({ templateId: t.id,
+            why: 'heat-ceiling-' + t.heatMax }); return;
+        }
+        var scored = scoreTemplate(t, c, recentTypes, rand);
+        cands.push({ t: t, score: scored.score,
+          reasons: scored.reasons });
+      });
+      if (!cands.length) {
+        boardRefusal = 'none-eligible'; return null;
+      }
+      cands.sort(function (a, b) { return b.score - a.score; });
+      /* Bounded queue, one card per base type: variety by
+         construction, never three of the same verb. */
+      var seen = {}, cards = [];
+      cands.forEach(function (cand) {
+        if (cards.length >= CAPS.boardCards) return;
+        if (seen[cand.t.baseType]) return;
+        seen[cand.t.baseType] = true;
+        cards.push(cardFor(cand.t, c, cand, s));
+      });
+      var out = { cards: cards, context: c, seed: String(seed),
+        advisory: true, drivesScheduler: false,
+        ineligible: ineligible.slice(0, 8),
+        committed: false,
+        caps: { boardCards: CAPS.boardCards,
+          sideDoneToday: c.sideDone,
+          sideCapPerDay: CAPS.sideCapPerDay,
+          sideRemaining: c.sideRemaining } };
+      if (opts.commit) {
+        expireBoard('board-replaced', s);
+        board = cards;
+        boardLastKey = String(seed) + ':' + (c.areaId || '');
+        if (isFinite(now)) boardLastAt = now;
+        counts.boardGenerated++;
+        cards.forEach(function (card) {
+          pushRecent(card.type, card.templateId, c.day);
+        });
+        out.committed = true;
+      }
+      boardRefusal = null;
+      return out;
+    }
+    function dismissCard(id) {
+      if (!enabled) return { ok: false, why: 'off' };
+      var idx = -1;
+      board.forEach(function (card, i) {
+        if (card.id === id) idx = i;
+      });
+      if (idx < 0) return { ok: false, why: 'no-such-card',
+        note: 'Dismissing a board card is a pass of advice, ' +
+          'not of a real phone offer (use passOffer for that).' };
+      var card = board[idx];
+      board.splice(idx, 1);
+      counts.boardPassed++;
+      pushHistory({ id: card.id, kind: 'board-card',
+        type: card.type, templateId: card.templateId,
+        outcome: 'passed', reason: 'board-dismissed',
+        day: dayOf(snap()) });
+      return { ok: true, id: card.id, outcome: 'passed',
+        advisory: true };
+    }
+
+    /* ---------- Line lifecycle (recorded, settle-once) ---------- */
+    function finishLine(outcome, grossCash, reason, s) {
+      if (!lineInst || lineInst.outcome) return null;
+      lineInst.state = outcome; lineInst.outcome = outcome;
+      lineInst.reason = reason || null;
+      var bag = { completed: 'lineCompleted', failed: 'lineFailed',
+        declined: 'lineDeclined', missed: 'lineMissed',
+        abandoned: 'lineAbandoned', expired: 'lineExpired' };
+      if (bag[outcome]) counts[bag[outcome]]++;
+      pushHistory({ id: lineInst.id, kind: 'line-drop',
+        type: 'line_drop', outcome: outcome,
+        day: dayOf(s || snap()),
+        grossCash: Math.floor(num(grossCash, 0)),
+        product: lineInst.product, areaId: lineInst.areaId,
+        reason: reason || null,
+        cleanTip: outcome === 'completed' ?
+          'shipped +10 possible, paid outside payout, not counted'
+          : null });
+      var done = { ok: true, id: lineInst.id, outcome: outcome,
+        grossCash: Math.floor(num(grossCash, 0)) };
+      lineInst = null;
+      return done;
+    }
+    function makeLineInst(src, stateName, s, adopted) {
+      seq++;
+      return { id: 'w13:line:' + dayOf(s) + ':' + seq,
+        type: 'line_drop', state: stateName, outcome: null,
+        reason: null, adopted: !!adopted, day: dayOf(s),
+        product: str(src.product, 20),
+        qty: Math.floor(num(src.qty, 0)),
+        payout: Math.floor(num(src.payout, 0)),
+        areaId: str(src.areaId, 32), extra: !!src.extra,
+        anchor: ptOf(src.spot), missing: 0 };
+    }
+    function syncLine(s) {
+      var jt = isObj(s.jobsTrust) ? s.jobsTrust : {};
+      var cur = { day: dayOf(s), drops: num(s.drops, 0),
+        missed: num(s.missed, 0),
+        declined: num(jt.declinedCalls, 0),
+        abandonedDrops: num(jt.abandonedDrops, 0) };
+      var baseline = !prev;
+      if (lineInst && prev && cur.day > prev.day) {
+        finishLine('expired', 0, 'day-ended', s);
+      }
+      if (s.ringing && !lineInst) {
+        lineInst = makeLineInst(s.ringing, 'ringing', s, baseline);
+        if (!baseline) counts.lineRinging++;
+      } else if (s.ringing && lineInst &&
+          lineInst.state === 'ringing' &&
+          (lineInst.product !== str(s.ringing.product, 20) ||
+           lineInst.payout !== Math.floor(num(s.ringing.payout, 0)))) {
+        finishLine('expired', 0, 'ring-replaced', s);
+        lineInst = makeLineInst(s.ringing, 'ringing', s, false);
+        counts.lineRinging++;
+      }
+      if (s.job) {
+        if (!lineInst) {
+          lineInst = makeLineInst(s.job, 'active', s, true);
+          counts.lineAdopted++;
+        } else if (lineInst.state === 'ringing') {
+          lineInst.state = 'active';
+          lineInst.anchor = ptOf(s.job.spot) || lineInst.anchor;
+          counts.lineAccepted++;
+        }
+        lineInst.missing = 0;
+      } else if (lineInst && lineInst.state === 'active') {
+        if (prev && cur.abandonedDrops > prev.abandonedDrops)
+          finishLine('abandoned', 0, 'jobs-trust-abandon', s);
+        else if (prev && cur.drops > prev.drops)
+          finishLine('completed', lineInst.payout,
+            'drops-counter', s);
+        else if (s.custody)
+          finishLine('expired', 0, 'custody-interrupt', s);
+        else {
+          lineInst.missing++;
+          if (lineInst.missing >= 3)
+            finishLine('expired', 0, 'cleared-without-gate', s);
+        }
+      } else if (lineInst && lineInst.state === 'ringing' &&
+          !s.ringing) {
+        if (prev && cur.declined > prev.declined)
+          finishLine('declined', 0, 'jobs-trust-decline', s);
+        else if (prev && cur.missed > prev.missed)
+          finishLine('missed', 0, 'ring-timeout-or-phone-off', s);
+        else {
+          lineInst.missing++;
+          if (lineInst.missing >= 3)
+            finishLine('expired', 0, 'ring-cleared', s);
+        }
+      }
+      prev = cur;
+    }
+    function sync(reason) {
+      if (!enabled) return;
+      syncs++;
+      var s = snap();
+      try { syncLine(s); } catch (e) { err(e); }
+      if (board.length) {
+        var stale = board.some(function (card) {
+          return dayOf(s) > card.generatedDay ||
+            num(s.clock, 300) <
+              card.generatedClock - CAPS.boardTtlSec;
+        });
+        if (stale) expireBoard(
+          dayOf(s) > board[0].generatedDay ?
+            'day-ended' : 'board-ttl', s);
+      }
+    }
+
+    /* ---------- unified exit verbs (delegation only) ---------- */
+    function abandonActive() {
+      if (!enabled) return { ok: false, why: 'off' };
+      sync('abandon');
+      var s = snap();
+      if (s.chain && s.chain.job) {
+        counts.chainRefused++;
+        return { ok: false, why: 'chain-abandon-unsupported',
+          note: BASE.chain.reason };
+      }
+      if (s.sideJob && !s.sideJob.mi) {
+        var owner = (s.sideJob.type === 'courier' ||
+          s.sideJob.type === 'fraud') ?
+          delegate('wave4') : delegate('wave9');
+        if (!owner || typeof owner.abandon !== 'function')
+          return { ok: false, why: 'owner-absent',
+            type: s.sideJob.type };
+        var r;
+        try { r = owner.abandon(); } catch (e) { err(e); }
+        if (r && r.ok) counts.abandonDelegated++;
+        return r || { ok: false, why: 'owner-refused' };
+      }
+      if (s.job) {
+        var jt = delegate('jobsTrust');
+        if (!jt || typeof jt.abandonActive !== 'function')
+          return { ok: false, why: 'jobs-trust-absent',
+            note: 'No DIY drop cleanup: pin, Rep cost and ' +
+              'scheduler gap are JobsTrust-owned.' };
+        var r2;
+        try { r2 = jt.abandonActive(); } catch (e) { err(e); }
+        if (r2 && r2.ok) {
+          counts.abandonDelegated++;
+          finishLine('abandoned', 0, 'jobs-trust-abandon', snap());
+        }
+        return r2 || { ok: false, why: 'jobs-trust-refused' };
+      }
+      return { ok: false, why: 'no-active' };
+    }
+    function passOffer() {
+      if (!enabled) return { ok: false, why: 'off' };
+      sync('pass');
+      var s = snap();
+      if (s.chain && s.chain.offer && !s.sideOffer) {
+        counts.chainRefused++;
+        return { ok: false, why: 'chain-pass-unsupported',
+          note: BASE.chain.reason };
+      }
+      if (!s.sideOffer) return { ok: false, why: 'no-offer' };
+      var owner = (s.sideOffer.type === 'courier' ||
+        s.sideOffer.type === 'fraud') ?
+        delegate('wave4') : delegate('wave9');
+      if (owner && typeof owner.pass === 'function') {
+        var r;
+        try { r = owner.pass(); } catch (e) { err(e); }
+        if (r && r.ok) counts.passDelegated++;
+        return r || { ok: false, why: 'owner-refused' };
+      }
+      var jt = delegate('jobsTrust');
+      if (!jt || typeof jt.passOffer !== 'function')
+        return { ok: false, why: 'jobs-trust-absent' };
+      var r2;
+      try { r2 = jt.passOffer(); } catch (e) { err(e); }
+      if (r2 && r2.ok) counts.passDelegated++;
+      return r2 || { ok: false, why: 'jobs-trust-refused' };
+    }
+    function declineLine() {
+      if (!enabled) return { ok: false, why: 'off' };
+      sync('decline');
+      var s = snap();
+      if (!s.ringing) return { ok: false, why: 'not-ringing' };
+      var fn = host.declineLine;
+      if (typeof fn !== 'function')
+        return { ok: false, why: 'decline-seam-absent',
+          note: 'Decline stays on the phone soft key; ' +
+            'JobsTrust separates declined from missed.' };
+      try { fn(); } catch (e) { err(e);
+        return { ok: false, why: 'decline-threw' }; }
+      var after = snap();
+      if (!after.ringing) {
+        finishLine('declined', 0, 'decline-delegated', after);
+        return { ok: true, outcome: 'declined',
+          note: 'Shipped declineCall via JobsTrust wrap: ' +
+            'declined counted apart from missed.' };
+      }
+      return { ok: false, why: 'still-ringing' };
+    }
+    function chainVerb(verb) {
+      counts.chainRefused++;
+      return { ok: false,
+        why: 'chain-' + str(verb, 16) + '-unsupported',
+        status: 'observed-unmigrated', note: BASE.chain.reason };
+    }
+
+    /* ---------- surfaces: line / chain / career ---------- */
+    function line() {
+      sync('line');
+      var s = snap(), c = contextOf(s, {});
+      var ringing = isObj(s.ringing) ? s.ringing : null;
+      var drop = isObj(s.job) ? s.job : null;
+      var holds = [];
+      if (drop) holds.push('line-drop-active:calls-held');
+      if (s.sideJob) holds.push('side-job-active:calls-and-offers-held');
+      if (ringing) holds.push('ringing:awaiting-answer');
+      if (s.sideOffer) holds.push('side-offer-pending');
+      if (c.sideDone >= CAPS.sideCapPerDay)
+        holds.push('side-cap-reached:' + CAPS.sideCapPerDay + '/day');
+      if (s.chain && s.chain.job)
+        holds.push('chain-active:side-offers-held');
+      if (s.phoneOn === false) holds.push('phone-off');
+      /* Bounded queue: at most one slot per shipped primary
+         source, in shipped precedence order. */
+      var queue = [];
+      if (ringing) queue.push({ slot: 'ringing',
+        product: str(ringing.product, 20),
+        qty: Math.floor(num(ringing.qty, 0)),
+        payout: Math.floor(num(ringing.payout, 0)),
+        windowSec: Math.floor(num(ringing.window, 0)),
+        ringLeftSec: Math.max(0, Math.round(num(s.ringT, 0))),
+        areaId: str(ringing.areaId, 32), extra: !!ringing.extra });
+      if (drop) queue.push({ slot: 'active-drop',
+        product: str(drop.product, 20),
+        qty: Math.floor(num(drop.qty, 0)),
+        payout: Math.floor(num(drop.payout, 0)),
+        timeLeftSec: Math.max(0, Math.round(num(drop.timeLeft, 0))),
+        areaId: str(drop.areaId, 32), extra: !!drop.extra,
+        anchor: ptOf(drop.spot) });
+      if (s.sideOffer) queue.push({ slot: 'side-offer',
+        type: str(s.sideOffer.type, 20),
+        payout: Math.floor(num(s.sideOffer.payout, 0)) });
+      if (s.sideJob) queue.push({ slot: 'side-active',
+        type: str(s.sideJob.type, 20), chainTagged: !!s.sideJob.mi });
+      if (s.chain && (s.chain.job || s.chain.offer))
+        queue.push({ slot: s.chain.job ? 'chain-active' :
+          'chain-offer', status: 'observed-unmigrated',
+          mid: s.chain.job ? Math.floor(num(s.chain.job.mid, 0)) :
+            Math.floor(num(s.chain.offer.id, 0)) });
+      queue = queue.slice(0, CAPS.queueSlots);
+      var jobs = Array.isArray(s.jobsToday) ?
+        s.jobsToday.slice(-CAPS.jobsTodayShown).map(function (x) {
+          return String(x).slice(0, 80);
+        }) : [];
+      return { migrated: false, interfaceOnly: true,
+        recordedLifecycle: true,
+        reason: BASE.line_drop.reason,
+        queueState: ringing ? 'ringing' :
+          (drop ? 'drop-active' : (holds.length ? 'held' : 'idle')),
+        queue: queue, queueCap: CAPS.queueSlots, holds: holds,
+        instance: lineInst ? clone(lineInst) : null,
+        /* Countdowns only when the shipped scheduler would
+           actually tick them (update loop holds modelled). */
+        nextCallInSec: (!ringing && !drop && !s.sideJob) ?
+          Math.max(0, Math.round(num(s.nextCallT, 0))) : null,
+        nextSideOfferInSec: (!s.sideOffer && !s.sideJob &&
+          c.sideDone < CAPS.sideCapPerDay) ?
+          Math.max(0, Math.round(num(s.nextJobT, 0))) : null,
+        boostPending: !!s.boostPending,
+        boostConsumer: 'economy layer (single, untouched)',
+        phoneOn: s.phoneOn !== false,
+        caps: { sideDoneToday: c.sideDone,
+          sideCapPerDay: CAPS.sideCapPerDay,
+          sideRemaining: c.sideRemaining },
+        progress: { dropsToday: Math.floor(num(s.drops, 0)),
+          missedToday: Math.floor(num(s.missed, 0)),
+          declinedSession: counts.lineDeclined,
+          jobsToday: jobs,
+          chainNext: s.chain ? clamp(Math.floor(
+            num(s.chain.next, 0)), 0, 5) : null, chainOf: 5 },
+        antiRepetition: {
+          lastSideType: mergedRecentTypes(s).slice(-1)[0] || null,
+          lastCall: s.jobsTrust &&
+            Array.isArray(s.jobsTrust.recentCalls) &&
+            s.jobsTrust.recentCalls.length ?
+            clone(s.jobsTrust.recentCalls[
+              s.jobsTrust.recentCalls.length - 1]) : null,
+          source: '__NRJobsTrust.state (read-only)' },
+        exitVerbs: { abandon: 'JobsTrust abandonActive ' +
+            '(Rep -1, stock kept)', decline: 'shipped ' +
+            'declineCall (declined apart from missed)',
+          accept: 'phone only, not exposed here' },
+        note: 'No balance, payout, boost or scheduler writes ' +
+          'from this interface; lifecycle recording only.' };
+    }
+    function chain() {
+      sync('chain');
+      var s = snap(), cs = isObj(s.chain) ? s.chain : null;
+      if (!cs) return { present: false,
+        status: 'observed-unmigrated', driver: '__MI94',
+        note: '__MI94 absent or killed; no progress claimed.' };
+      var next = clamp(Math.floor(num(cs.next, 0)), 0, 5);
+      var missions = BASE.chain.missions.map(function (m) {
+        var h = isObj(cs.history) ? cs.history[m.mid] : null;
+        return { mid: m.mid, name: m.name, kind: m.kind,
+          pay: m.pay, formula: m.formula,
+          target: m.target || null,
+          state: m.mid <= next ? 'completed' :
+            (cs.job && num(cs.job.mid, 0) === m.mid ? 'active' :
+              (cs.offer && num(cs.offer.id, 0) === m.mid ?
+                'offered' : 'locked')),
+          choice: h ? str(h.choice, 16) || null : null };
+      });
+      return { present: true, status: 'observed-unmigrated',
+        driver: '__MI94', giver: 'kuzzo', crew: 'Spotland Firm',
+        next: next, of: 5, done: !!cs.done,
+        metKuzzo: !!cs.metKuzzo,
+        offer: cs.offer ? { mid: Math.floor(num(cs.offer.id, 0)),
+          name: str(cs.offer.name, 60),
+          pay: Math.floor(num(cs.offer.pay, 0)) } : null,
+        active: cs.job ? { mid: Math.floor(num(cs.job.mid, 0)),
+          kind: str(cs.job.kind, 20),
+          idx: Math.floor(num(cs.job.idx, 0)),
+          timeLeftSec: cs.job.timeLeft === null ||
+            cs.job.timeLeft === undefined ? null :
+            Math.max(0, Math.round(num(cs.job.timeLeft, 0))) }
+          : null,
+        completions: Math.floor(num(cs.completions, 0)),
+        fails: Math.floor(num(cs.fails, 0)),
+        missions: missions,
+        perk: { label: 'Spotland Line drops +10%',
+          active: !!cs.done, owner: '__MI94 (shipped)' },
+        wave9Counts: s.wave9 && isObj(s.wave9.chainCounts) ?
+          clone(s.wave9.chainCounts) : null,
+        verbs: { accept: 'unsupported', abandon: 'unsupported',
+          pass: 'unsupported',
+          note: 'Refused, never faked. Fail re-offers with no ' +
+            'loss; that is the shipped recovery path.' },
+        reason: BASE.chain.reason };
+    }
+    function career() {
+      sync('career');
+      var s = snap(), c = contextOf(s, {});
+      var nextGate = null;
+      REP_GATES.forEach(function (g) {
+        if (!nextGate && c.rep < g.rep) nextGate = g;
+      });
+      var tier = c.rep >= 60 ? 'Top of the shipped ladder' :
+        (c.rep >= 25 ? 'Trusted' :
+          (c.rep >= 10 ? 'Known locally' : 'Starting out'));
+      return { rep: c.rep, tier: tier,
+        tierNote: 'Descriptive band over shipped Rep gates; ' +
+          'no new progression currency, no unlock invented.',
+        gates: REP_GATES.map(function (g) {
+          return { rep: g.rep, label: g.label,
+            reached: c.rep >= g.rep };
+        }),
+        nextGate: nextGate ? { rep: nextGate.rep,
+          label: nextGate.label,
+          repToGo: nextGate.rep - c.rep } : null,
+        today: { drops: Math.floor(num(s.drops, 0)),
+          missed: Math.floor(num(s.missed, 0)),
+          sideDone: c.sideDone,
+          sideRemaining: c.sideRemaining,
+          jobsToday: Array.isArray(s.jobsToday) ?
+            s.jobsToday.slice(-CAPS.jobsTodayShown).map(
+              function (x) { return String(x).slice(0, 80); })
+            : [] },
+        chain: { next: s.chain ? clamp(Math.floor(
+            num(s.chain.next, 0)), 0, 5) : null, of: 5,
+          done: !!(s.chain && s.chain.done) },
+        session: { wave4Counts: s.wave4 &&
+            isObj(s.wave4.counts) ? clone(s.wave4.counts) : null,
+          wave9Counts: s.wave9 && isObj(s.wave9.counts) ?
+            clone(s.wave9.counts) : null,
+          lineCounts: { ringing: counts.lineRinging,
+            accepted: counts.lineAccepted,
+            completed: counts.lineCompleted,
+            failed: counts.lineFailed,
+            declined: counts.lineDeclined,
+            missed: counts.lineMissed,
+            abandoned: counts.lineAbandoned } },
+        ownerFlagged: [
+          'Optional-objective bonus cash (proposals on cards)',
+          'Pay/difficulty scaling bands by Rep tier',
+          'Rep gates / endgame sinks past 60',
+          'Crew cuts on chain/chapter pay (today: no)',
+          'Driving the scheduler from the board ranking',
+          'Second authored chain (who, perk, portrayal)'],
+        note: 'Nothing in ownerFlagged is applied by this layer.' };
+    }
+
+    /* ---------- protection + objective (unified) ---------- */
+    function reservations(s) {
+      var out = [];
+      if (s.wave9 && isObj(s.wave9.protected) &&
+          s.wave9.protected.active)
+        out.push({ source: 'wave9', type: s.wave9.protected.type,
+          mid: s.wave9.protected.mid || null,
+          anchor: ptOf(s.wave9.protected.anchor),
+          radius: num(s.wave9.protected.radius, 90),
+          tokens: (s.wave9.protected.tokens || []).slice(0, 6) });
+      if (s.wave4 && isObj(s.wave4.protected) &&
+          s.wave4.protected.active &&
+          !(s.wave9 && s.wave9.protected &&
+            s.wave9.protected.active))
+        out.push({ source: 'wave4', type: s.wave4.protected.type,
+          anchor: ptOf(s.wave4.protected.anchor),
+          radius: num(s.wave4.protected.radius, 90),
+          tokens: (s.wave4.protected.tokens || []).slice(0, 6) });
+      if (s.job)
+        out.push({ source: 'line', type: 'line_drop',
+          anchor: ptOf(s.job.spot),
+          radius: BASE.line_drop.protectRadius,
+          tokens: ['objective-anchor', 'pin-slot',
+            'route-corridor'] });
+      return out.slice(0, 3);
+    }
+    function protectedState() {
+      sync('protected');
+      var s = snap(), res = reservations(s);
+      var primary = res[0] || null;
+      return { active: !!primary,
+        type: primary ? primary.type : null,
+        anchor: primary ? clone(primary.anchor) : null,
+        radius: primary ? primary.radius : 0,
+        tokens: primary ? primary.tokens.slice() : [],
+        reservations: clone(res),
+        note: 'Events/ambient must not spawn blockers, fighters ' +
+          'or escalation inside a reservation, move/injure ' +
+          'mission people, or steal the pin/objective slot. ' +
+          'Authored interception rivals on hot drops are ' +
+          'mission-adjacent by design and stay allowed.' };
+    }
+    function protectCheck(x, z, pad) {
+      var p = protectedState();
+      if (!isFinite(num(x, NaN)) || !isFinite(num(z, NaN)))
+        return false;
+      return p.reservations.some(function (r) {
+        return r.anchor && Math.hypot(x - r.anchor.x,
+          z - r.anchor.z) <= r.radius +
+          clamp(num(pad, 0), 0, CAPS.protectPadMax);
+      });
+    }
+    function canSpawnAt(x, z, kind) {
+      var blocked = ['blocker', 'escalation', 'closure',
+        'fighter', 'police-escalation'];
+      if (blocked.indexOf(kind) < 0)
+        return { allowed: true,
+          reason: kind === 'rival-interception' ?
+            'authored-interception' : 'ambient-kind' };
+      if (protectCheck(x, z, 0))
+        return { allowed: false,
+          reason: 'active-mission-radius',
+          protection: protectedState() };
+      return { allowed: true, reason: 'outside-radius' };
+    }
+    function objective() {
+      sync('objective');
+      var s = snap();
+      if (s.job && ptOf(s.job.spot))
+        return { source: 'line', type: 'line_drop',
+          x: s.job.spot.x, z: s.job.spot.z,
+          label: 'Active delivery', kind: 'line-delivery',
+          detail: str(s.job.product, 20) + ' x' +
+            Math.floor(num(s.job.qty, 0)) + ' · £' +
+            Math.floor(num(s.job.payout, 0)),
+          optionalPending: ['Clean run tip (shipped, +10)'] };
+      if (s.wave9 && isObj(s.wave9.objective))
+        return Object.assign({ source: 'wave9' },
+          clone(s.wave9.objective));
+      if (s.wave4 && isObj(s.wave4.objective))
+        return Object.assign({ source: 'wave4' },
+          clone(s.wave4.objective));
+      if (s.chain && s.chain.offer)
+        return { source: 'chain', type: 'chain',
+          label: 'Mission: ' + str(s.chain.offer.name, 60),
+          kind: 'mission-offer', x: null, z: null,
+          detail: 'Offered by Kuzzo — accept on the phone',
+          optionalPending: [] };
+      if (s.sideOffer)
+        return { source: 'side-offer', type: s.sideOffer.type,
+          label: 'Job offer on the phone', kind: 'side-offer',
+          x: null, z: null,
+          detail: str(s.sideOffer.type, 20) + ' · £' +
+            Math.floor(num(s.sideOffer.payout, 0)),
+          optionalPending: [] };
+      if (s.ringing)
+        return { source: 'line', type: 'line_drop',
+          label: 'Phone ringing', kind: 'line-ringing',
+          x: null, z: null,
+          detail: str(s.ringing.product, 20) + ' x' +
+            Math.floor(num(s.ringing.qty, 0)),
+          optionalPending: [] };
+      return null;
+    }
+
+    /* ---------- registry ---------- */
+    function registry() {
+      return { base: clone(BASE), templates: clone(templates),
+        templateCount: templates.length,
+        registryCap: CAPS.registry };
+    }
+    function plan(id) {
+      if (BASE[id]) return clone(BASE[id]);
+      for (var i = 0; i < templates.length; i++)
+        if (templates[i].id === id) {
+          var t = clone(templates[i]);
+          t.base = clone(BASE[t.baseType]);
+          return t;
+        }
+      return null;
+    }
+    function registerTemplate(def) {
+      if (!enabled) return { ok: false, why: 'off' };
+      if (!isObj(def) || deniedId(def.id))
+        return { ok: false, why: 'bad-or-denied-id' };
+      if (plan(def.id)) return { ok: false, why: 'exists' };
+      if (templates.length + Object.keys(BASE).length >=
+          CAPS.registry)
+        return { ok: false, why: 'registry-cap' };
+      if (SIDE_TYPES.indexOf(def.baseType) < 0)
+        return { ok: false, why: 'bad-base-type',
+          note: 'Templates ride shipped verbs only; a new verb ' +
+            'needs its own migration, not a board card.' };
+      var giver = str(def.giver, 32).toLowerCase();
+      var target = str(def.target, 32).toLowerCase();
+      if (/(^|[:_-])panda($|[:_-])/.test(giver) ||
+          /(^|[:_-])panda($|[:_-])/.test(target))
+        return { ok: false, why: 'denied' };
+      if (NAMED.indexOf(giver) >= 0 ||
+          NAMED.indexOf(target) >= 0)
+        return { ok: false, why: 'named-identity-generated' };
+      var areas = Array.isArray(def.areas) ?
+        def.areas.filter(function (a) {
+          return AREA_IDS.indexOf(a) >= 0;
+        }).slice(0, 6) : [];
+      templates.push(tpl(def.id, def.baseType,
+        str(def.title, 60) || def.id, areas,
+        [clamp(num(def.hours && def.hours[0], 7), 0, 24),
+         clamp(num(def.hours && def.hours[1], 24), 0, 24)],
+        Math.max(0, Math.floor(num(def.repMin, 0))),
+        clamp(num(def.heatMax, 100), 0, 100),
+        Array.isArray(def.tags) ? def.tags.slice(0, 6)
+          .map(function (x) { return str(x, 24); }) : [],
+        str(def.brief, 160)));
+      return { ok: true, id: def.id, persisted: false };
+    }
+
+    function state() {
+      sync('state');
+      return { version: VERSION, enabled: enabled,
+        killKey: KILL_KEY,
+        status: { courier: 'migrated-wave4',
+          fraud: 'migrated-wave4', debt: 'migrated-wave9',
+          swipe: 'migrated-wave9', chop: 'migrated-wave9',
+          chain: 'observed-unmigrated',
+          line_drop: 'interface-only',
+          templates: 'advisory-template' },
+        board: clone(board), boardRefusal: boardRefusal,
+        lineInstance: lineInst ? clone(lineInst) : null,
+        counts: clone(counts), history: clone(history),
+        recent: clone(recent),
+        objective: objective(), protected: protectedState(),
+        save: { mode: 'session-only', newKeys: [],
+          newSections: [],
+          persistedSources: ['__NRJobsTrust recent/counters',
+            '__NRMissionEngine recent/history/counts',
+            '__NRWave9Missions counts/recent',
+            'S.drops/missed/sideDone/jobsToday',
+            'sections.missions (chain, __MI94-owned)'] },
+        caps: clone(CAPS), wraps: clone(wraps),
+        syncs: syncs, errors: errors, error: error };
+    }
+    function selfTest() {
+      var checks = [];
+      function ck(name, ok) { checks.push({ name: name, ok: !!ok }); }
+      ck('base-complete', ['courier', 'fraud', 'debt', 'swipe',
+        'chop', 'chain', 'line_drop'].every(function (t) {
+          return !!BASE[t];
+        }));
+      ck('status-truth', BASE.courier.status === 'migrated-wave4' &&
+        BASE.debt.status === 'migrated-wave9' &&
+        BASE.chain.status === 'observed-unmigrated' &&
+        BASE.line_drop.status === 'interface-only');
+      ck('templates-ride-shipped-verbs', templates.length >= 10 &&
+        templates.every(function (t) {
+          return SIDE_TYPES.indexOf(t.baseType) >= 0 &&
+            !deniedId(t.id);
+        }));
+      ck('optional-bonus-zero', Object.keys(BASE).every(
+        function (k) {
+          return BASE[k].optional.every(function (o) {
+            return o.bonusCash === 0;
+          });
+        }));
+      ck('shipped-deltas-recorded',
+        BASE.fraud.optional[0].shippedDelta === 80 &&
+        BASE.line_drop.optional[0].shippedDelta === 10);
+      ck('panda-denied', deniedId('panda') &&
+        deniedId('crew:panda') && !deniedId('debt:word-first'));
+      ck('hour-mapping', hourOf({ clock: 300 }) === 7 &&
+        hourOf({ clock: 0 }) === 24);
+      ck('caps', CAPS.boardCards === 3 &&
+        CAPS.sideCapPerDay === 3 && CAPS.history === 40);
+      return { ok: checks.every(function (c) { return c.ok; }),
+        checks: checks };
+    }
+    return { version: VERSION, killKey: KILL_KEY,
+      caps: clone(CAPS),
+      isOn: function () { return enabled; },
+      setEnabled: function (v) { enabled = !!v; return enabled; },
+      registry: registry, plan: plan,
+      registerTemplate: registerTemplate,
+      context: function (ctx) {
+        sync('context'); return contextOf(snap(), ctx);
+      },
+      board: generateBoard, dismissCard: dismissCard,
+      boardCards: function () { sync('boardCards');
+        return clone(board); },
+      line: line, chain: chain, career: career,
+      abandonActive: abandonActive, passOffer: passOffer,
+      declineLine: declineLine, chainVerb: chainVerb,
+      objective: objective, protectedState: protectedState,
+      protectCheck: protectCheck, canSpawnAt: canSpawnAt,
+      sync: sync, state: state, selfTest: selfTest,
+      _setWraps: function (w) { wraps = clone(w) || {}; },
+      _event: function (name, before) {
+        if (!enabled) return;
+        try {
+          if (name === 'tick') {
+            tickAcc += Math.max(0, num(before, 0));
+            if (tickAcc >= CAPS.tickSec) {
+              tickAcc = 0; sync('tick');
+            }
+            return;
+          }
+          if (name === 'completeJob' && before && before.job) {
+            if (!lineInst)
+              lineInst = makeLineInst(before.job, 'active',
+                before, true);
+            if (lineInst.state === 'ringing')
+              lineInst.state = 'active';
+            var after = snap();
+            if (!after.job)
+              finishLine('completed',
+                Math.floor(num(before.job.payout, 0)),
+                'completeJob-gate', after);
+            sync('completeJob-post');
+            return;
+          }
+          if (name === 'failJob' && before && before.job) {
+            if (!lineInst)
+              lineInst = makeLineInst(before.job, 'active',
+                before, true);
+            var after2 = snap();
+            if (!after2.job)
+              finishLine('failed', 0, 'failJob-gate', after2);
+            sync('failJob-post');
+            return;
+          }
+          if (name === 'declineCall' && before && before.ringing) {
+            if (!lineInst)
+              lineInst = makeLineInst(before.ringing, 'ringing',
+                before, true);
+            var after3 = snap();
+            if (!after3.ringing && !after3.job)
+              finishLine('declined', 0, 'declineCall-gate', after3);
+            sync('declineCall-post');
+            return;
+          }
+          if (name === 'startDay') {
+            var s = snap();
+            if (lineInst)
+              finishLine('expired', 0, 'day-ended', s);
+            if (board.length) expireBoard('day-ended', s);
+            prev = null;
+          }
+          sync(name);
+        } catch (e) { err(e); }
+      } };
+  }
+
+  var core = { create: create, version: VERSION, killKey: KILL_KEY,
+    caps: clone(CAPS), base: clone(BASE),
+    templates: clone(TEMPLATES), repGates: clone(REP_GATES) };
+  if (typeof module !== 'undefined' && module && module.exports) {
+    module.exports = { core: core };
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave13Missions) return;
+  var killed = false;
+  try { killed = localStorage.getItem(KILL_KEY) === '0'; }
+  catch (e) { killed = false; }
+  if (killed) {
+    var offApi = create({ enabled: false });
+    window.__NRWave13Missions = {
+      version: VERSION, killKey: KILL_KEY, enabled: false,
+      killed: true, core: core,
+      isOn: function () { return false; },
+      setEnabled: function () { return false; },
+      state: function () {
+        return { version: VERSION, enabled: false, killed: true,
+          killKey: KILL_KEY, wraps: {}, errors: 0 };
+      },
+      selfTest: function () { return offApi.selfTest(); },
+      registry: function () { return offApi.registry(); },
+      plan: function (id) { return offApi.plan(id); },
+      registerTemplate: function () {
+        return { ok: false, why: 'off' }; },
+      context: function () { return null; },
+      board: function () { return null; },
+      dismissCard: function () { return { ok: false, why: 'off' }; },
+      boardCards: function () { return []; },
+      line: function () {
+        return { migrated: false, interfaceOnly: true,
+          enabled: false, killed: true, queue: [], holds: [] };
+      },
+      chain: function () {
+        return { present: false, status: 'observed-unmigrated',
+          enabled: false, killed: true };
+      },
+      career: function () { return null; },
+      abandonActive: function () {
+        return { ok: false, why: 'off' }; },
+      passOffer: function () { return { ok: false, why: 'off' }; },
+      declineLine: function () { return { ok: false, why: 'off' }; },
+      chainVerb: function (verb) {
+        return offApi.chainVerb(verb); },
+      objective: function () { return null; },
+      protectedState: function () {
+        return { active: false, anchor: null, radius: 0,
+          tokens: [], reservations: [] };
+      },
+      protectCheck: function () { return false; },
+      canSpawnAt: function () {
+        return { allowed: true, reason: 'wave13-off' };
+      },
+      sync: function () {}
+    };
+    return;
+  }
+
+  /* ---- browser host: bounded snapshot of closure truth ---- */
+  var cache9 = null, cache9At = 0, cache4 = null, cache4At = 0;
+  function pickPt(p) {
+    if (!p || typeof p !== 'object') return null;
+    return { x: num(p.x, NaN), z: num(p.z, NaN),
+      areaId: str(p.area, 32), label: str(p.street, 60) ||
+        str(p.name, 60) };
+  }
+  function snapshot() {
+    var s = (typeof S !== 'undefined' && S) ? S : {};
+    var sj = (typeof sideJob !== 'undefined') ? sideJob : null;
+    var so = (typeof sideOffer !== 'undefined') ? sideOffer : null;
+    var ring = (typeof ringing !== 'undefined') ? ringing : null;
+    var drop = (typeof job !== 'undefined') ? job : null;
+    var chain = null, jtState = null, w9 = null, w4 = null;
+    try {
+      if (window.__MI94 && window.__MI94.state)
+        chain = window.__MI94.state();
+    } catch (e) {}
+    try {
+      if (window.__NRJobsTrust && window.__NRJobsTrust.state)
+        jtState = window.__NRJobsTrust.state();
+    } catch (e) {}
+    try {
+      /* Wave 9/4 state() sync + clone bounded history; cache 1 s
+         so the 4 Hz tick snapshot stays allocation-light. */
+      var nowMs = Date.now();
+      if (cache9 && nowMs - cache9At < 1000) w9 = cache9;
+      else if (window.__NRWave9Missions &&
+          window.__NRWave9Missions.state) {
+        var st9 = window.__NRWave9Missions.state();
+        w9 = { counts: st9.counts, chainCounts: st9.chainCounts,
+          recent: (st9.recent || []).map(function (r) {
+            return { type: r && r.type };
+          }),
+          protected: st9.protected, objective: st9.objective };
+        cache9 = w9; cache9At = nowMs;
+      }
+      if (cache4 && nowMs - cache4At < 1000) w4 = cache4;
+      else if (window.__NRMissionEngine &&
+          window.__NRMissionEngine.state) {
+        var st4 = window.__NRMissionEngine.state();
+        w4 = { counts: st4.counts,
+          recent: (st4.recent || []).map(function (r) {
+            return r && r.type;
+          }),
+          protected: st4.protected, objective: st4.objective };
+        cache4 = w4; cache4At = nowMs;
+      }
+    } catch (e) {}
+    var areaId = null;
+    try {
+      if (typeof curArea !== 'undefined' && curArea)
+        areaId = str(curArea.id, 32);
+    } catch (e) {}
+    var stockUnits = 0;
+    try {
+      if (typeof totalUnits === 'function') stockUnits = totalUnits();
+    } catch (e) {}
+    var crewPresent = false;
+    try {
+      crewPresent = typeof crew !== 'undefined' &&
+        Array.isArray(crew) && crew.length > 0;
+    } catch (e) {}
+    return { day: num(s.day, 0), clock: num(s.clock, 300),
+      areaId: areaId, rep: num(s.rep, 0), heat: num(s.heat, 0),
+      tensionHere: areaId && isObj(s.tension) ?
+        num(s.tension[areaId], 0) : 0,
+      cash: num(s.cash, 0), stockUnits: stockUnits,
+      crewPresent: crewPresent,
+      sideDone: num(s.sideDone, 0), missed: num(s.missed, 0),
+      drops: num(s.drops, 0), phoneOn: s.phoneOn !== false,
+      boostPending: num(s.nextCallBoost, 0) > 1,
+      custody: (typeof custody !== 'undefined') && !!custody,
+      jobsToday: Array.isArray(s.jobsToday) ?
+        s.jobsToday.slice(-12) : [],
+      sideOffer: so ? { type: str(so.type, 20),
+        payout: num(so.payout, 0) } : null,
+      sideJob: sj ? { type: str(sj.type, 20), mi: !!sj.__mi }
+        : null,
+      ringing: ring ? { product: str(ring.product, 20),
+        qty: num(ring.qty, 0), payout: num(ring.payout, 0),
+        window: num(ring.window, 0),
+        areaId: ring.area ? str(ring.area.id, 32) : '',
+        extra: !!ring.extra } : null,
+      ringT: (typeof ringT !== 'undefined') ? num(ringT, 0) : 0,
+      job: drop ? { product: str(drop.product, 20),
+        qty: num(drop.qty, 0), payout: num(drop.payout, 0),
+        timeLeft: num(drop.timeLeft, 0),
+        areaId: drop.area ? str(drop.area.id, 32) : '',
+        extra: !!drop.extra, spot: pickPt(drop.spot) } : null,
+      nextCallT: (typeof nextCallT !== 'undefined') ?
+        num(nextCallT, 0) : 0,
+      nextJobT: (typeof nextJobT !== 'undefined') ?
+        num(nextJobT, 0) : 0,
+      chain: chain ? { on: !!chain.on, next: num(chain.next, 0),
+        metKuzzo: !!chain.metKuzzo, done: !!chain.done,
+        offer: chain.offer ? { id: num(chain.offer.id, 0),
+          name: str(chain.offer.name, 60),
+          pay: num(chain.offer.pay, 0) } : null,
+        job: chain.job ? { mid: num(chain.job.mid, 0),
+          kind: str(chain.job.kind, 20),
+          idx: num(chain.job.idx, 0),
+          timeLeft: chain.job.timeLeft } : null,
+        completions: num(chain.completions, 0),
+        fails: num(chain.fails, 0),
+        history: isObj(chain.history) ? chain.history : {} }
+        : null,
+      jobsTrust: jtState ? {
+        recentSide: Array.isArray(jtState.recentSide) ?
+          jtState.recentSide.slice(-8).map(function (r) {
+            return r && r.type;
+          }) : [],
+        recentCalls: Array.isArray(jtState.recentCalls) ?
+          jtState.recentCalls.slice(-4) : [],
+        passedOffers: num(jtState.passedOffers, 0),
+        abandonedSide: num(jtState.abandonedSide, 0),
+        abandonedDrops: num(jtState.abandonedDrops, 0),
+        declinedCalls: num(jtState.declinedCalls, 0) } : null,
+      wave9: w9, wave4: w4 };
+  }
+  var api = create({ enabled: true, snapshot: snapshot,
+    wave9: function () { return window.__NRWave9Missions || null; },
+    wave4: function () { return window.__NRMissionEngine || null; },
+    jobsTrust: function () {
+      return window.__NRJobsTrust || null;
+    },
+    declineLine: function () {
+      if (typeof declineCall === 'function') declineCall();
+    } });
+  var wrapState = {};
+  function wrapSeam(name, getFn, setFn, eventName, captureBefore) {
+    try {
+      var orig = getFn();
+      if (typeof orig !== 'function' || orig.__nrWave13Wrapped) {
+        wrapState[name] = false; return;
+      }
+      var wrapped = function () {
+        if (!api.isOn()) return orig.apply(this, arguments);
+        var before = captureBefore ? snapshot() : null;
+        var r = orig.apply(this, arguments);
+        try {
+          api._event(eventName,
+            eventName === 'tick' ? arguments[0] : before);
+        } catch (e) {}
+        return r;
+      };
+      wrapped.__nrWave13Wrapped = true;
+      setFn(wrapped);
+      wrapState[name] = true;
+    } catch (e) { wrapState[name] = false; }
+  }
+  /* Five seams, outermost, delegate-first. NOT wrapped: makeCall,
+     acceptCall, makeJobOffer, acceptJob, jobDone, jobFail,
+     renderPhone, resolveDebt, doInteract/findInteract (parley),
+     updateObjective, Tasks/Edit HUD surfaces. updateSideJobs is
+     the bounded tick; completeJob/failJob/declineCall are outcome
+     gates observed for settle-once lifecycle recording only. */
+  wrapSeam('updateSideJobs',
+    function () { return updateSideJobs; },
+    function (f) { updateSideJobs = f; }, 'tick', false);
+  wrapSeam('completeJob',
+    function () { return completeJob; },
+    function (f) { completeJob = f; }, 'completeJob', true);
+  wrapSeam('failJob',
+    function () { return failJob; },
+    function (f) { failJob = f; }, 'failJob', true);
+  wrapSeam('declineCall',
+    function () { return declineCall; },
+    function (f) { declineCall = f; }, 'declineCall', true);
+  wrapSeam('startDay',
+    function () { return startDay; },
+    function (f) { startDay = f; }, 'startDay', true);
+  api._setWraps(wrapState);
+  api.core = core;
+  api.enabled = true;
+  api.killed = false;
+  window.__NRWave13Missions = api;
+})();
+
+/* ================= BLOCK A — MATE RACES (main closure) ============== */
+(function () {
+  'use strict';
+  var VERSION = 'wave13-race-1';
+  var KILL_KEY = 'dale.wave13RaceEnabled.v1';
+
+  /* One pace card per named racer across all doors. Mate pace is the
+     Wave 12 card verbatim (owner-flagged proposal, preserved);
+     CR64 pace is shipped OPPS; Chiko/Ily have no in-world door yet —
+     their in-world pace is a flagged proposal recorded for registry
+     consistency, used by nothing until a door exists. Street Circuit
+     style pace/difficulty multipliers are shipped and unchanged.
+     Grip/brake shape corner limiting only. No rubber-banding: pace
+     never reads player position, gap, or progress. */
+  var PACE_CARD = {
+    daz:   { pace: 168, grip: 0.95, brake: 0.95, label: 'erratic',
+             door: 'mate', scStylePace: 0.93 },
+    mo:    { pace: 178, grip: 1.00, brake: 1.00, label: 'mid',
+             door: 'mate', scStylePace: null },
+    kyle:  { pace: 188, grip: 1.08, brake: 1.05, label: 'clean',
+             door: 'mate', scStylePace: 0.95 },
+    kat:   { pace: 172, grip: 1.15, brake: 1.10, label: 'clean',
+             door: 'character', scStylePace: 0.96 },
+    jam:   { pace: 186, grip: 0.90, brake: 0.92, label: 'reckless',
+             door: 'character', scStylePace: 0.94 },
+    sunny: { pace: 196, grip: 1.02, brake: 1.00, label: 'flat-out',
+             door: 'character', scStylePace: 1.00 },
+    chiko: { pace: 190, grip: 0.98, brake: 1.02, label: 'power',
+             door: 'circuit-only-proposal', scStylePace: 0.98 },
+    ily:   { pace: 180, grip: 1.10, brake: 1.14, label: 'tidy',
+             door: 'circuit-only-proposal', scStylePace: 0.97 }
+  };
+  var DEFAULT_CARD = { pace: 178, grip: 1.00, brake: 1.00 };
+  /* Shipped Street Circuit NR RACE numbers, applied in-world. */
+  var RULES = { lapCoverFrac: 0.85, creditOffMax: 120,
+                finishLatMax: 72, shortcutMinFrac: 0.20 };
+  /* In-world route registry (shipped ROUTES, stakes untouched).
+     MANNY RUN is the flagship point-to-point; it has no Street
+     Circuit door — its sparse checkpoint polyline is not an
+     on-road centreline course, so no SC course is faked from it. */
+  var ROUTE_REGISTRY = [
+    { name: 'Town Centre Ring', district: 'town-centre',
+      style: 'loop', closed: true, stake: 50 },
+    { name: 'Deeplish Grid Sprint', district: 'deeplish',
+      style: 'loop', closed: true, stake: 50 },
+    { name: 'Kingsway Run', district: 'kingsway',
+      style: 'point-to-point', closed: false, stake: 80 },
+    { name: 'Spotland Climb', district: 'spotland',
+      style: 'point-to-point', closed: false, stake: 60 },
+    { name: 'Newbold Run', district: 'newbold',
+      style: 'loop', closed: true, stake: 60 },
+    { name: 'MANNY RUN', district: 'intercity',
+      style: 'flagship-point-to-point', closed: false, stake: 120 }
+  ];
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+  /* ---- pure course tracker (same rules as Block CR) ---- */
+  function makeTracker(pts) {
+    var cum = [0], i;
+    for (i = 1; i < pts.length; i++) {
+      cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0],
+                                       pts[i][1] - pts[i - 1][1]));
+    }
+    var len = cum[cum.length - 1];
+    var closed = pts.length > 2 &&
+      Math.hypot(pts[0][0] - pts[pts.length - 1][0],
+                 pts[0][1] - pts[pts.length - 1][1]) < 1;
+    var corners = [];
+    function angleAt(prev, at, next) {
+      var ux = at[0] - prev[0], uz = at[1] - prev[1];
+      var vx = next[0] - at[0], vz = next[1] - at[1];
+      var ul = Math.hypot(ux, uz) || 1, vl = Math.hypot(vx, vz) || 1;
+      return Math.atan2((ux / ul) * (vz / vl) - (uz / ul) * (vx / vl),
+                        (ux / ul) * (vx / vl) + (uz / ul) * (vz / vl));
+    }
+    for (i = 1; i < pts.length - 1; i++) {
+      var a = angleAt(pts[i - 1], pts[i], pts[i + 1]);
+      if (Math.abs(a) > .27) corners.push({ d: cum[i], angle: a });
+    }
+    if (closed) {
+      var wa = angleAt(pts[pts.length - 2], pts[0], pts[1]);
+      if (Math.abs(wa) > .27) corners.push({ d: len, angle: wa });
+    }
+    var fPt = closed ? pts[0] : pts[pts.length - 1];
+    var fPrev = closed ? pts[0] : pts[pts.length - 2];
+    var fNext = closed ? pts[1] : pts[pts.length - 1];
+    var fdx = fNext[0] - fPrev[0], fdz = fNext[1] - fPrev[1];
+    var fl = Math.hypot(fdx, fdz) || 1;
+    return { pts: pts, cum: cum, len: len, closed: closed,
+      corners: corners, finish: { x: fPt[0], z: fPt[1],
+        dx: fdx / fl, dz: fdz / fl },
+      started: false, lastLocal: null, unwrapped: 0, covered: 0,
+      origin: 0, maxUnwrapped: 0, needReset: false,
+      prevS: null, prevLocal: null };
+  }
+  function project(tr, x, z) {
+    var best = Infinity, res = 0, i;
+    for (i = 1; i < tr.pts.length; i++) {
+      var a = tr.pts[i - 1], b = tr.pts[i];
+      var dx = b[0] - a[0], dz = b[1] - a[1];
+      var l = dx * dx + dz * dz;
+      var f = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / (l || 1),
+                    0, 1);
+      var dd = Math.hypot(x - a[0] - f * dx, z - a[1] - f * dz);
+      if (dd < best) { best = dd; res = tr.cum[i - 1] + Math.sqrt(l) * f; }
+    }
+    return { d: res, off: best };
+  }
+  function trackerUpdate(tr, x, z, heading, dt) {
+    var proj = project(tr, x, z);
+    var local = clamp(proj.d, 0, tr.len);
+    var f = tr.finish;
+    var s = (x - f.x) * f.dx + (z - f.z) * f.dz;
+    var lat = Math.hypot(x - f.x, z - f.z);
+    if (!tr.started) {
+      tr.started = true;
+      tr.lastLocal = local;
+      tr.unwrapped = (tr.closed && local > tr.len / 2)
+        ? local - tr.len : local;
+      tr.covered = 0;
+      tr.origin = tr.unwrapped;
+      tr.maxUnwrapped = tr.unwrapped;
+      tr.prevS = s; tr.prevLocal = local;
+      return { progress: tr.unwrapped, covered: 0, coveredFrac: 0,
+               off: proj.off, crossing: null };
+    }
+    var delta = local - tr.lastLocal;
+    if (tr.closed) {
+      if (delta < -tr.len / 2) delta += tr.len;
+      else if (delta > tr.len / 2) delta -= tr.len;
+    }
+    var speedCap = 520 * Math.max(dt || 0.016, 0.001) + 14;
+    if (proj.off <= RULES.creditOffMax && Math.abs(delta) <= speedCap) {
+      tr.unwrapped += delta;
+      if (tr.unwrapped > tr.maxUnwrapped) {
+        tr.maxUnwrapped = tr.unwrapped;
+      }
+      /* Coverage is new ground since the lap origin: re-driving
+         covered ground after a refused shortcut does not recount,
+         and a full re-cover after the reset counts in full. */
+      tr.covered = Math.max(0, tr.maxUnwrapped - tr.origin);
+    }
+    if (!tr.closed && tr.needReset && local < 60 &&
+        proj.off <= RULES.creditOffMax) {
+      /* Open route, shortcut refused at the finish: returning to
+         the start zone re-arms coverage for an honest re-run. */
+      tr.origin = tr.unwrapped;
+      tr.maxUnwrapped = tr.unwrapped;
+      tr.covered = 0;
+      tr.needReset = false;
+    }
+    tr.lastLocal = local;
+    /* Heading checked against the approach leg direction (shipped
+       Street Circuit rule), not the finish segment: on a loop whose
+       start corner is sharp, the approach heading is near-perpendi-
+       cular to the first segment and must still count. */
+    var approach = tr.prevLocal === null ? local : tr.prevLocal;
+    var seg = 1;
+    while (seg < tr.cum.length - 1 && tr.cum[seg] < approach) seg++;
+    var sdx = tr.pts[seg][0] - tr.pts[seg - 1][0];
+    var sdz = tr.pts[seg][1] - tr.pts[seg - 1][1];
+    var sl = Math.hypot(sdx, sdz) || 1;
+    var headingDot = Math.sin(heading || 0) * (sdx / sl) -
+                     Math.cos(heading || 0) * (sdz / sl);
+    var sCross = tr.prevS !== null && tr.prevS < 0 && s >= 0;
+    var crossed = tr.closed
+      ? ((tr.prevLocal !== null && tr.prevLocal > tr.len - 80 &&
+          local < 80 && delta > 0) || sCross)
+      : sCross;
+    var crossing = null;
+    if (crossed && lat <= RULES.finishLatMax && headingDot > 0.3) {
+      if (tr.covered >= RULES.lapCoverFrac * tr.len) {
+        crossing = 'finish';
+      } else if (tr.covered > RULES.shortcutMinFrac * tr.len) {
+        crossing = 'shortcut';
+        tr.origin = tr.unwrapped;
+        tr.maxUnwrapped = tr.unwrapped;
+        tr.covered = 0;
+        if (!tr.closed) tr.needReset = true;
+      } else if (tr.closed) {
+        /* Start-line crossing with little covered: lap origin
+           resets here (grid crossing / re-cover after a shortcut). */
+        tr.origin = tr.unwrapped;
+        tr.maxUnwrapped = tr.unwrapped;
+        tr.covered = 0;
+      }
+    }
+    tr.prevS = s; tr.prevLocal = local;
+    return { progress: tr.unwrapped, covered: tr.covered,
+      coveredFrac: tr.len ? clamp(tr.covered / tr.len, 0, 1) : 0,
+      off: proj.off, crossing: crossing };
+  }
+  /* Corner speed cap: shipped nr54Limit formula verbatim. */
+  function cornerCap(tr, dist, pace, grip, brake) {
+    var cap = pace;
+    var local = tr.closed
+      ? ((dist % tr.len) + tr.len) % tr.len
+      : clamp(dist, 0, tr.len);
+    var horizon = Math.max(135, pace * pace / (2 * 160) + 35);
+    tr.corners.forEach(function (c) {
+      var gap = c.d - local;
+      if (tr.closed && gap < -10) gap += tr.len;
+      if (gap < -10 || gap > horizon) return;
+      var corner = Math.min(pace, Math.max(48,
+        pace / (1 + Math.abs(c.angle) * 1.7 / Math.max(.65, grip || 1))));
+      var allowed = Math.sqrt(corner * corner +
+        2 * 160 * (brake || 1) * Math.max(0, gap - 18));
+      cap = Math.min(cap, allowed);
+    });
+    return cap;
+  }
+  function suppressCp(pts, x, z) {
+    var best = -1, bestD = -1, i;
+    for (i = 0; i < pts.length - 1; i++) {
+      var d = Math.hypot(x - pts[i + 1][0], z - pts[i + 1][1]);
+      if (d > bestD) { bestD = d; best = i; }
+    }
+    return bestD > 60 ? best : null;
+  }
+  function cpForProgress(frac, ptsLen) {
+    return clamp(Math.floor(frac * (ptsLen - 1)), 0, ptsLen - 2);
+  }
+
+  var pure = { PACE_CARD: PACE_CARD, RULES: RULES,
+    ROUTE_REGISTRY: ROUTE_REGISTRY, makeTracker: makeTracker,
+    trackerUpdate: trackerUpdate, cornerCap: cornerCap,
+    suppressCp: suppressCp, cpForProgress: cpForProgress };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports._pureA = pure;
+    module.exports.paceCard = PACE_CARD;
+  }
+  if (typeof window === 'undefined') return;
+
+  var killOff = false;
+  try { killOff = window.localStorage &&
+          window.localStorage.getItem(KILL_KEY) === '0'; } catch (e) {}
+  var enabled = !killOff;
+  var misplaced = false;
+  try {
+    misplaced = typeof trackList !== 'undefined' ||
+                typeof OPPS !== 'undefined';
+  } catch (e) {}
+  var hasSeams = false;
+  try {
+    hasSeams = typeof startRace === 'function' &&
+               typeof updateRace === 'function' &&
+               typeof finishRace === 'function';
+  } catch (e) { hasSeams = false; }
+
+  var counters = { errors: 0, starts: 0, playerFinishes: 0,
+    shortcutsRefused: 0, cornerClips: 0 };
+  var lastError = '';
+  function err(where, e) {
+    counters.errors++;
+    lastError = where + ': ' + ((e && e.message) || e);
+  }
+  var trackedRace = null, tracker = null, lastUpdate = null;
+  var lastResult = null;
+
+  function liveRace() {
+    try { return (typeof race !== 'undefined' && race) ? race : null; }
+    catch (e) { return null; }
+  }
+  function say(msg) {
+    try { if (typeof toast === 'function') toast(msg); } catch (e) {}
+  }
+  function cardFor(r) {
+    var id = r && r.mate && r.mate.id;
+    return PACE_CARD[id] || DEFAULT_CARD;
+  }
+  function adopt(r) {
+    if (r && r !== trackedRace) {
+      trackedRace = r;
+      tracker = makeTracker(r.route.pts);
+      lastUpdate = null;
+    }
+    return tracker;
+  }
+  function pinFinish(r) {
+    try {
+      var pts = r.route.pts;
+      var f = tracker && tracker.closed ? pts[0] : pts[pts.length - 1];
+      if (typeof setPin === 'function') setPin(f[0], f[1], 0xffffff);
+    } catch (e) {}
+  }
+  function part(name) {
+    try {
+      var parts = window.__NRWave13RaceParts;
+      return parts && parts[name] ? parts[name] : null;
+    } catch (e) { return null; }
+  }
+
+  var installed = { start: false, update: false, finish: false };
+  function install() {
+    if (!hasSeams || misplaced || installed.start) return;
+    try {
+      var origStart = startRace;
+      startRace = function (mateId, routeIdx, stake) {
+        var before = liveRace();
+        var r = origStart.apply(this, arguments);
+        try {
+          var now = liveRace();
+          if (enabled && now && now !== before) {
+            adopt(now);
+            counters.starts++;
+          }
+        } catch (e) { err('start-adopt', e); }
+        return r;
+      };
+      installed.start = true;
+    } catch (e) { err('install-start', e); }
+    try {
+      var origUpdate = updateRace;
+      updateRace = function (dt) {
+        var r = liveRace();
+        if (!enabled || !r) return origUpdate.apply(this, arguments);
+        adopt(r);
+        if (r.phase !== 'run') {
+          var r0 = origUpdate.apply(this, arguments);
+          var now0 = liveRace();
+          if (now0 === r && r.phase === 'run') pinFinish(r);
+          return r0;
+        }
+        var upd = trackerUpdate(tracker, player.x, player.z,
+                                player.h, dt);
+        lastUpdate = upd;
+        if (upd.crossing === 'finish') {
+          /* Player crossing decided before the opponent's frame
+             move: photo-finish tie goes to the player, the Wave 12
+             precedent. Settlement runs through Wave 12 cooldown +
+             Wave 9 econ + Wave 0 escrow exactly once. */
+          counters.playerFinishes++;
+          finishRace(true);
+          return undefined;
+        }
+        if (upd.crossing === 'shortcut') {
+          counters.shortcutsRefused++;
+          say('Finish not counted — cover the course, our kid');
+        }
+        var preOppT = r.oppT;
+        var sup = suppressCp(r.route.pts, player.x, player.z);
+        if (sup !== null) r.cp = sup;
+        var ret = origUpdate.apply(this, arguments);
+        var now = liveRace();
+        if (now === r && !r.done) {
+          r.cp = cpForProgress(upd.coveredFrac, r.route.pts.length);
+          /* Corner-limited opponent on top of the Wave 12 pace
+             rescale: straight-line pace is Wave 12 exactly (card x
+             shipped wobble), corners clip to the shipped cap. */
+          var card = cardFor(r);
+          if (dt > 0) {
+            var gainDist = (r.oppT - preOppT) * 9;
+            var speed = gainDist / dt;
+            var cap = cornerCap(tracker, preOppT * 9, card.pace,
+                                card.grip, card.brake);
+            if (speed > cap) {
+              r.oppT = preOppT + cap * dt / 9;
+              counters.cornerClips++;
+            }
+          }
+          pinFinish(r);
+        }
+        return ret;
+      };
+      installed.update = true;
+    } catch (e) { err('install-update', e); }
+    try {
+      var origFinish = finishRace;
+      finishRace = function (won) {
+        var r0 = liveRace();
+        var r = origFinish.apply(this, arguments);
+        try {
+          if (r0) {
+            lastResult = { mate: r0.mate && r0.mate.id,
+              route: r0.route && r0.route.name, won: !!won,
+              stake: r0.stake,
+              coveredFrac: lastUpdate
+                ? Math.round(lastUpdate.coveredFrac * 1000) / 1000
+                : null };
+          }
+          trackedRace = null; tracker = null; lastUpdate = null;
+        } catch (e) { err('finish-post', e); }
+        return r;
+      };
+      installed.finish = true;
+    } catch (e) { err('install-finish', e); }
+  }
+
+  function census() {
+    var sc = part('sc');
+    if (sc && sc.census) return sc.census();
+    return { available: false,
+      reason: 'Street Circuit block not spliced' };
+  }
+  var api = {
+    version: VERSION,
+    killKey: KILL_KEY,
+    paceCard: PACE_CARD,
+    routeRegistry: ROUTE_REGISTRY,
+    census: census,
+    setOwnerNumbers: function (v) {
+      var sc = part('sc');
+      if (sc && sc.setOwnerNumbers) return sc.setOwnerNumbers(v);
+      return null;
+    },
+    _mergePart: function (name, partApi) {
+      try {
+        window.__NRWave13RaceParts =
+          window.__NRWave13RaceParts || {};
+        window.__NRWave13RaceParts[name] = partApi;
+      } catch (e) {}
+    },
+    setEnabled: function (on) {
+      enabled = !!on;
+      if (enabled) install();
+      ['sc', 'cr'].forEach(function (name) {
+        var p = part(name);
+        if (p && p.setEnabled) {
+          try { p.setEnabled(enabled); } catch (e) {}
+        }
+      });
+      return enabled;
+    },
+    _pure: pure,
+    state: function () {
+      var r = liveRace();
+      var sc = part('sc'), cr = part('cr');
+      return {
+        version: VERSION, killKey: KILL_KEY, enabled: enabled,
+        killOff: killOff, misplaced: misplaced, hasSeams: hasSeams,
+        installed: installed, paceCard: PACE_CARD, rules: RULES,
+        routeRegistry: ROUTE_REGISTRY, counters: counters,
+        lastError: lastError, lastResult: lastResult,
+        race: r ? { mate: r.mate && r.mate.id,
+          route: r.route && r.route.name, phase: r.phase,
+          stake: r.stake, oppDist: Math.round(r.oppT * 9),
+          coveredFrac: lastUpdate
+            ? Math.round(lastUpdate.coveredFrac * 1000) / 1000
+            : null } : null,
+        sc: sc ? sc.state() : null,
+        cr: cr ? cr.state() : null
+      };
+    }
+  };
+  try { window.__NRWave13Race = api; } catch (e) {}
+  if (enabled) install();
+})();
+
+/* Northern Reign TEST-BUILD Wave 13 Lane A — business depth +
+   economy routing census closure (__NRWave13Business
+   'wave13-business-1'). Spec 13 (business/economy rebuild),
+   audit/13-economy.md, Wave 9 econ truth tiers, Wave 10 deferred
+   econ (homeCash/stock legs, unrouted-path seams).
+   Splice raw inside the main closure immediately before the last
+   gameReady line, AFTER Wave 4 econ (__NREconTx), Wave 9 econ,
+   Wave 12 race/vehicle/combat/cockpit, so every wrap here is
+   outermost and observes the NET delta the shipped path already
+   produced. This layer NEVER moves cash/homeCash/stock itself:
+   settlement is Wave 4's single __NREconTx.record (observed
+   mode) with a per-event idempotency id; homeCash/fines/stock
+   legs ride in that record's note (compact encoding, Wave 4's
+   entry shape is cash-only) and in a bounded in-memory journal
+   ring (32) that links each leg set to its ledger entry.
+   Zero economy numbers changed: no price, payout, stake, fee,
+   hours value or stock count is introduced or altered. Fuel is
+   OUT (owner decision, SPEC-LOG): petrol is kiosk-only, pumps
+   sell nothing. Every owner-number question is flagged in
+   OWNER_DECISIONS with the shipped default kept.
+   Kill switch: localStorage 'dale.wave13BusinessEnabled.v1'
+   === '0' (default ON) = exact-off inert stub: no wraps, no
+   listeners, no rebinds, no storage writes; state()/selfTest()/
+   businesses() read-only only. That kill key is the only
+   dale.* literal in this file. No new save keys/sections/ui
+   fields, no timers, no geometry/textures/DOM nodes created
+   (two document click listeners for the CR64 panel, removed by
+   off()), no per-frame work. */
+(function () {
+  'use strict';
+  var VERSION = 'wave13-business-1';
+  var KILL_KEY = 'dale.wave13BusinessEnabled.v1';
+  var CAPS = { businesses: 64, menuItems: 4, services: 8,
+    journal: 32, note: 64, id: 80 };
+  /* Snapshot legs: carried cash, home cash, fines liability and
+     the five stock lines. A wrap diffs before/after; the diff is
+     the whole truth (escrow, cuts, discounts, clamps included). */
+  var LEGS = ['cash', 'home', 'fines', 'crack', 'heroin', 'cigs',
+    'alcohol', 'vapes'];
+  var LEG_CODE = { home: 'h', fines: 'f', crack: 'cr',
+    heroin: 'he', cigs: 'ci', alcohol: 'al', vapes: 'va' };
+  /* Paths this lane routes. Kinds are Wave 4 TX_KINDS verbatim;
+     nothing new is minted. legOnly paths were already cash-routed
+     by Wave 4/9 — this lane adds only their home/stock legs and
+     the ledger-mark guard below stops any double cash record. */
+  var ROUTES = {
+    robbery: 'seizure', punter: 'shop-sell', threaten: 'gift',
+    bat: 'shop-buy', fightPay: 'fee', fightLoot: 'gift',
+    dodgyFine: 'fine', incidentStay: 'fee', nr13: 'shop-buy',
+    discovery: 'mission-reward', chapter: 'mission-reward',
+    storyGarage: 'shop-buy', truce: 'fee',
+    cr64Stake: 'race-stake', cr64Payout: 'race-payout',
+    cr64Quit: 'race-payout', cleanTip: 'gift',
+    robbedFight: 'seizure', nextDay: 'fee', startDay: 'gift',
+    onCrash: 'fine', completeJob: 'drop-pay', arrest: 'seizure',
+    fence: 'fence-sell', stash: 'stash', unstash: 'stash',
+    supplier: 'supplier-buy', stockIn: 'gift', stockOut: 'seizure'
+  };
+  var LEG_ONLY = { completeJob: 1, arrest: 1, fence: 1, stash: 1,
+    unstash: 1, supplier: 1 };
+  /* Honest residual census after this lane (see NOTES.md). */
+  var RESIDUAL = [
+    'swipe security haul stock loss (direct goods decrement inside ' +
+      'per-frame updateSideJobs; loot in is routed via addStock, ' +
+      'the haul out has no seam a splice layer can wrap)',
+    'crash-fight robbed stock legs unmeasured (cash recorded via ' +
+      'the shipped toast amount; stock split is inline per-frame)',
+    'fines/impound liability creation outside observed paths ' +
+      '(liability, not cash; paying it is Wave 4 routed)',
+    'rep-only chapter claim (no cash moves; rep is not ledger ' +
+      'settlement under CONTRACTS C3)',
+    'street-circuit race credits (separate profile economy, ' +
+      'never carried cash)',
+    'save restore / fresh-state seeding (not transactions)'
+  ];
+  /* Owner-number decisions: shipped default kept in every row.
+     Changing any row is an owner call, not a lane call. */
+  var OWNER_DECISIONS = [
+    { id: 'tier-a-hours', shipped: 'clothes/lot/Fareed/supplier ' +
+      'legacy always-open; venue kinds keep shipped hours',
+      question: 'give Tier-A menus opening hours?' },
+    { id: 'barber-service', shipped: 'enter/talk/discovery, no ' +
+      'transaction invented', question: 'haircut service + price?' },
+    { id: 'public-service', shipped: 'enter/talk/discovery, no ' +
+      'transaction invented', question: 'library/public service?' },
+    { id: 'retail-goods', shipped: 'venues sell shipped food ' +
+      'menus only; no cigs/vapes/alcohol retail',
+      question: 'legal retail route + prices?' },
+    { id: 'supplier-stock', shipped: 'infinite phone stock, any ' +
+      'hour, shipped buy prices', question: 'finite stock/hours/' +
+      'price movement?' },
+    { id: 'fence-scope', shipped: 'buys all cigs/alcohol/vapes ' +
+      'at shipped rates, all-or-nothing',
+      question: 'partial sales / hard product / rate memory?' },
+    { id: 'lot-mods', shipped: 'colour/tint/alloy/loud free; ' +
+      'parts at safe house at shipped costs',
+      question: 'price mods / trade-in / garage split?' },
+    { id: 'investment', shipped: 'corner-shop stake + daily ' +
+      'collect at shipped numbers, no place',
+      question: 'ownable visitable business instead?' },
+    { id: 'morning-topup', shipped: 'free Crack/Heroin top-up ' +
+      'to shipped level each non-first day',
+      question: 'keep / fronted debt / reduce?' },
+    { id: 'fuel', shipped: 'OUT (owner decision): petrol ' +
+      'kiosk-only, pumps sell nothing',
+      question: 'decided — reopen only on owner word' }
+  ];
+  var NO_DOOR = /school|fireground|police|church/i;
+  var VENUE_KINDS = ['market', 'shop', 'food', 'takeaway', 'pub',
+    'barber', 'public'];
+
+  function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
+  function str(v, n) {
+    return (typeof v === 'string' ? v : '').slice(0, n || 80);
+  }
+  function signed(n) { return (n > 0 ? '+' : '') + n; }
+
+  /* ---- business truth (pure; extends Wave 9 tiers) ----
+     commercial  shipped transaction exists (menu/catalogue)
+     kiosk-only  petrol forecourt: kiosk trades, pumps marker-only
+     service     enterable, staff talk + discovery in hours, NO
+                 transaction invented (barber/public)
+     marker-only no door (nr11Nearest exclusion) or no interaction
+     Hours/stock/services state only shipped truth: hours come
+     from the registry entry (venue-kind shipped table or legacy
+     always-open), prices pass through from the registry menu/
+     buys/prices/services, stock is never faked (stock:null plus
+     the real legacy stock model), customers are presentational
+     occupants — no till is claimed where none exists. */
+  function classify(entry) {
+    var e = (entry && typeof entry === 'object') ? entry : {};
+    var kind = str(e.kind, 32);
+    var name = str(e.name, 80);
+    var hasPlace = typeof e.placeKey === 'string' && !!e.placeKey;
+    var enterable = hasPlace && VENUE_KINDS.indexOf(kind) >= 0 &&
+      !NO_DOOR.test(name);
+    var tier, services = [], stockModel, closedBehaviour, customers;
+    if (kind === 'petrol-services') {
+      tier = 'kiosk-only';
+      services = ['kiosk-menu'];
+      stockModel = 'menu-unlimited (kiosk); pumps sell nothing';
+      closedBehaviour = 'kiosk counter closed outside market hours';
+      customers = 'forecourt dressing; till is the kiosk sale only';
+    } else if (kind === 'barber' || kind === 'public') {
+      if (enterable) {
+        tier = 'service';
+        services = ['enter-interior', 'talk-staff', 'discovery'];
+        stockModel = 'no stock; no transaction exists';
+        closedBehaviour = 'explore-only; staff talk refused';
+        customers = 'staff/customer talk in hours; no till';
+      } else {
+        tier = 'marker-only';
+        stockModel = 'none';
+        closedBehaviour = 'no door; street dressing only';
+        customers = 'none modelled';
+      }
+    } else if (e.functional) {
+      tier = 'commercial';
+      services = Array.isArray(e.services)
+        ? e.services.slice(0, CAPS.services).map(function (s) {
+            if (s && typeof s === 'object') {
+              var o = { id: str(s.id, 40) };
+              if (s.price !== undefined) o.price = s.price;
+              if (s.repGate !== undefined) o.repGate = s.repGate;
+              return o;
+            }
+            return str(s, 40);
+          }).filter(function (s) {
+            return typeof s === 'string' ? !!s : !!s.id;
+          })
+        : [];
+      stockModel = kind === 'supplier'
+        ? 'infinite phone stock (legacy)'
+        : kind === 'fence'
+          ? 'buys all cigs/alcohol/vapes (legacy)'
+          : hasPlace
+            ? 'menu-unlimited, cash/HP gated (legacy)'
+            : 'catalogue table (legacy)';
+      closedBehaviour = e.hours
+        ? 'explore-only; counter closed, no sale'
+        : 'legacy always-open; no shipped hours to close by';
+      customers = hasPlace
+        ? 'occupants presentational; till is the player sale only'
+        : 'no staff/customers modelled (menu)';
+    } else {
+      tier = 'marker-only';
+      stockModel = 'none';
+      closedBehaviour = 'no interaction';
+      customers = 'none modelled';
+    }
+    return { tier: tier, functional: tier !== 'marker-only',
+      commercial: tier === 'commercial' || tier === 'kiosk-only',
+      enterable: enterable, services: services,
+      stockModel: stockModel, closedBehaviour: closedBehaviour,
+      customers: customers };
+  }
+
+  function enrich(entry, hour, snap) {
+    var e = (entry && typeof entry === 'object') ? entry : {};
+    var c = classify(e);
+    var hours = (Array.isArray(e.hours) && e.hours.length === 2)
+      ? [num(e.hours[0], 0), num(e.hours[1], 24)] : null;
+    var h = (typeof hour === 'number' && isFinite(hour)) ? hour : null;
+    var openNow = !hours ? true
+      : h === null ? null : (h >= hours[0] && h < hours[1]);
+    var out = {
+      id: str(e.id, 80), name: str(e.name, 80), kind: str(e.kind, 32),
+      placeKey: str(e.placeKey, 64) || null,
+      tier: c.tier, functional: c.functional,
+      commercial: c.commercial, enterable: c.enterable,
+      markerOnly: c.tier === 'marker-only',
+      hours: hours, alwaysOpen: !hours, openNow: openNow,
+      hoursSource: hours
+        ? 'shipped venue-kind hours'
+        : 'legacy always-open (no shipped hours)',
+      closesInH: (hours && openNow && h !== null)
+        ? Math.round((hours[1] - h) * 10) / 10 : null,
+      opensInH: (hours && openNow === false && h !== null)
+        ? Math.round(((h < hours[0] ? hours[0] - h
+            : 24 - h + hours[0])) * 10) / 10 : null,
+      services: c.services, stock: null, stockModel: c.stockModel,
+      closedBehaviour: c.closedBehaviour, customers: c.customers,
+      wave4Functional: !!e.functional
+    };
+    if (Array.isArray(e.menu)) {
+      out.menu = e.menu.slice(0, CAPS.menuItems).map(function (m) {
+        return Array.isArray(m) ? m.slice(0, 3) : m;
+      });
+    }
+    if (e.buys && typeof e.buys === 'object') {
+      out.buys = Object.assign({}, e.buys);
+      /* Player-side truth at shipped fence rates: what Fareed
+         would pay for the goods in the boot right now. Derived
+         from shipped prices only; no business stock claimed. */
+      if (snap) {
+        var units = 0, value = 0;
+        ['cigs', 'alcohol', 'vapes'].forEach(function (g) {
+          var n = Math.max(0, Math.floor(num(snap[g], 0)));
+          units += n;
+          value += n * num(out.buys[g], 0);
+        });
+        out.playerSide = { fenceableUnits: units,
+          fenceValueNow: value };
+      }
+    }
+    if (e.prices && typeof e.prices === 'object') {
+      out.prices = Object.assign({}, e.prices);
+      if (snap) {
+        out.playerSide = { bootUnits: LEGS.slice(3).reduce(
+          function (t, g) {
+            return t + Math.max(0, Math.floor(num(snap[g], 0)));
+          }, 0) };
+      }
+    }
+    if (e.fuel !== undefined) {
+      out.fuel = false; out.pumps = 'marker-only';
+    }
+    if (e.note) out.note = str(e.note, CAPS.note + 64);
+    return out;
+  }
+
+  function summary(list) {
+    var s = { total: 0, functional: 0, wave4Functional: 0,
+      commercial: 0, service: 0, kioskOnly: 0, markerOnly: 0,
+      raised: 0, openNow: 0, alwaysOpen: 0 };
+    (Array.isArray(list) ? list : []).slice(0, CAPS.businesses)
+      .forEach(function (e) {
+        s.total++;
+        if (e.functional) s.functional++;
+        if (e.wave4Functional) s.wave4Functional++;
+        if (e.functional && !e.wave4Functional) s.raised++;
+        if (e.openNow) s.openNow++;
+        if (e.alwaysOpen) s.alwaysOpen++;
+        if (e.tier === 'commercial') s.commercial++;
+        else if (e.tier === 'service') s.service++;
+        else if (e.tier === 'kiosk-only') s.kioskOnly++;
+        else s.markerOnly++;
+      });
+    return s;
+  }
+
+  function diffLegs(before, after) {
+    var d = {}, any = false;
+    LEGS.forEach(function (k) {
+      var v = num(after && after[k], 0) - num(before && before[k], 0);
+      if (v !== 0) { d[k] = v; any = true; }
+    });
+    return any ? d : null;
+  }
+  function encodeLegs(d) {
+    if (!d) return '';
+    var parts = [];
+    LEGS.slice(1).forEach(function (k) {
+      if (d[k]) parts.push(LEG_CODE[k] + signed(d[k]));
+    });
+    return parts.join(' ').slice(0, CAPS.note);
+  }
+
+  function create(host) {
+    host = host || {};
+    var enabled = host.enabled !== false;
+    var seq = 0, errors = 0, lastError = null, depth = 0;
+    var wraps = {};
+    var counts = { recorded: 0, legOnly: 0, innerRecorded: 0,
+      zeroDelta: 0, nestedSuppressed: 0, noEcon: 0, rejected: 0,
+      duplicate: 0, derived: 0, unarmed: 0 };
+    var byPath = {};
+    Object.keys(ROUTES).forEach(function (k) { byPath[k] = 0; });
+    var journal = [];
+    var pendingCr64 = null;
+
+    function err(e) {
+      errors++; lastError = str(e && e.message || e, 120);
+    }
+    function snap() {
+      try {
+        var s = host.snapshot ? host.snapshot() : null;
+        if (!s || typeof s !== 'object') return null;
+        var o = {};
+        LEGS.forEach(function (k) { o[k] = num(s[k], 0); });
+        return o;
+      } catch (e) { return null; }
+    }
+    function econ() {
+      try { return host.econ ? host.econ() : null; }
+      catch (e) { return null; }
+    }
+    /* Ledger mark: entry count + last id. If it moves during a
+       shipped call, an inner layer (Wave 4/9) already recorded
+       the cash — this lane then journals legs only, linked to
+       that entry, and never double-records. Cheaper than
+       econ.state(), which rebuilds the business registry. */
+    function ledgerMark() {
+      var ec = econ();
+      if (!ec) return null;
+      try {
+        if (typeof ec.ledger === 'function') {
+          var l = ec.ledger();
+          if (Array.isArray(l)) {
+            return l.length + ':' +
+              (l.length ? str(l[l.length - 1].id, 40) : '');
+          }
+        }
+        if (typeof ec.state === 'function') {
+          return 'seq:' + Math.floor(num(ec.state().seq, 0));
+        }
+      } catch (e) { /* fall through */ }
+      return null;
+    }
+    function nextId(path, mark) {
+      seq++;
+      var m = str(mark, 80), h = 0;
+      for (var i = 0; i < m.length; i++) {
+        h = ((h * 31) + m.charCodeAt(i)) >>> 0;
+      }
+      return ('w13:' + h.toString(36) + ':' + seq + ':' + path)
+        .slice(0, CAPS.id);
+    }
+    function pushJournal(path, kind, d, ledgerId, note) {
+      var entry = { path: path, kind: kind,
+        cash: d && d.cash ? d.cash : 0, legs: encodeLegs(d),
+        ledgerId: ledgerId || null };
+      if (note) entry.note = str(note, CAPS.note);
+      journal.push(entry);
+      if (journal.length > CAPS.journal) {
+        journal.splice(0, journal.length - CAPS.journal);
+      }
+      if (byPath[path] !== undefined) byPath[path]++;
+      return entry;
+    }
+    /* Mirror one already-settled path. before/after are leg
+       snapshots around the shipped call. Cash records through
+       the single Wave 4 settlement; stock/home/fines legs ride
+       in its note. Cash-zero leg moves (threaten vape, top-up,
+       stash is cash-paired, custody stock with no cash) cannot
+       enter the cash-only Wave 4 entry (amount 0 is rejected
+       there), so they live in the journal ring — stated, not
+       faked with a invented pound. Never throws. */
+    function observe(path, before, after, opts) {
+      opts = opts || {};
+      if (!enabled) return { ok: false, off: true };
+      var kind = opts.kind || ROUTES[path];
+      if (!kind || !before || !after) {
+        counts.rejected++;
+        return { ok: false, errors: ['bad observe args'] };
+      }
+      var d = diffLegs(before, after);
+      if (!d) { counts.zeroDelta++; return { ok: true, zero: true }; }
+      var legs = encodeLegs(d);
+      if (!d.cash) {
+        counts.legOnly++;
+        pushJournal(path, kind, d, null, opts.note);
+        return { ok: true, legOnly: true, legs: legs };
+      }
+      var markAfter = ledgerMark();
+      if (opts.markBefore !== undefined && opts.markBefore !== null &&
+          markAfter !== null && markAfter !== opts.markBefore &&
+          !opts.forceRecord) {
+        counts.innerRecorded++;
+        pushJournal(path, kind, d,
+          markAfter.split(':').slice(1).join(':') || null, opts.note);
+        return { ok: true, innerRecorded: true, legs: legs };
+      }
+      var ec = econ();
+      if (!ec || typeof ec.record !== 'function') {
+        counts.noEcon++;
+        pushJournal(path, kind, d, null, opts.note);
+        return { ok: false, errors: ['__NREconTx.record unavailable'] };
+      }
+      var id = nextId(path, opts.markBefore || markAfter);
+      var res;
+      try {
+        res = ec.record(kind, d.cash, {
+          id: id, decidedBy: 'wave13-business', src: path,
+          note: (legs || str(opts.note, CAPS.note)) || undefined
+        });
+      } catch (e) {
+        err(e); counts.rejected++;
+        pushJournal(path, kind, d, null, opts.note);
+        return { ok: false, errors: [lastError] };
+      }
+      if (res && res.ok) {
+        counts.recorded++;
+        pushJournal(path, kind, d, id, opts.note);
+      } else if (res && res.duplicate) {
+        counts.duplicate++;
+        pushJournal(path, kind, d, id, opts.note);
+      } else {
+        counts.rejected++;
+        pushJournal(path, kind, d, null, opts.note);
+      }
+      return res || { ok: false, errors: ['empty record result'] };
+    }
+    /* Derived settlement for toast-observed cash (CR64 pot/void,
+       clean-run tip, crash-fight robbed): the shipped code has
+       already moved the cash and announced the exact amount;
+       parse-truth amount is recorded once. Guarded by depth so
+       a toast inside an observed wrap never double-records. */
+    function observeDerived(path, amount, note) {
+      if (!enabled || depth > 0) return { ok: false, nested: depth > 0 };
+      amount = num(amount, 0);
+      if (!amount) { counts.zeroDelta++; return { ok: true, zero: true }; }
+      counts.derived++;
+      var s = snap() || {};
+      var before = Object.assign({}, s);
+      before.cash = num(s.cash, 0) - amount;
+      return observe(path, before, s,
+        { note: note, forceRecord: true });
+    }
+    /* Wrap one shipped function/handler outermost: snapshot,
+       run untouched, mirror net delta. Nested observed wraps
+       pass through (outermost diff is the complete truth; the
+       Wave 10 fingerprint lesson — suppression only inside the
+       same stack, genuine repeats at the same balance record).
+       Exceptions pass through exactly, but a throw AFTER cash
+       moved still mirrors the delta first. */
+    function observed(path, fn, kindOf) {
+      if (typeof fn !== 'function' || fn.__nrW13Wrapped) return fn;
+      var wrapped = function () {
+        if (!enabled || depth > 0) {
+          if (enabled && depth > 0) counts.nestedSuppressed++;
+          return fn.apply(this, arguments);
+        }
+        var before = snap();
+        var markBefore = ledgerMark();
+        var ret, threw = null;
+        depth++;
+        try { ret = fn.apply(this, arguments); }
+        catch (e) { threw = e; }
+        depth--;
+        try {
+          var after = snap();
+          if (before && after) {
+            var kind = kindOf
+              ? kindOf(arguments, ret, diffLegs(before, after))
+              : ROUTES[path];
+            if (kind) {
+              observe(path, before, after,
+                { kind: kind, markBefore: markBefore });
+            }
+          }
+        } catch (e) { err(e); }
+        if (threw) throw threw;
+        return ret;
+      };
+      wrapped.__nrW13Wrapped = true;
+      wrapped.__nrW13Path = path;
+      return wrapped;
+    }
+    function businesses() {
+      var ec = econ();
+      if (!ec || typeof ec.businesses !== 'function') return [];
+      var hour = null;
+      try { hour = host.hour ? host.hour() : null; } catch (e) {}
+      var list;
+      try { list = ec.businesses(); } catch (e) { err(e); return []; }
+      var s = snap();
+      return (Array.isArray(list) ? list : [])
+        .slice(0, CAPS.businesses)
+        .map(function (e) { return enrich(e, hour, s); });
+    }
+    function business(id) {
+      var list = businesses();
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === id || list[i].placeKey === id) return list[i];
+      }
+      return null;
+    }
+    function state() {
+      var list = businesses();
+      return { version: VERSION, enabled: enabled, errors: errors,
+        error: lastError, wraps: Object.assign({}, wraps),
+        counts: Object.assign({}, counts),
+        byPath: Object.assign({}, byPath),
+        journal: journal.slice(),
+        pendingCr64: pendingCr64
+          ? Object.assign({}, pendingCr64) : null,
+        econPresent: !!(econ() && typeof econ().record === 'function'),
+        businesses: summary(list),
+        residual: RESIDUAL.slice(),
+        ownerDecisions: OWNER_DECISIONS.map(function (o) {
+          return Object.assign({}, o);
+        }) };
+    }
+    function selfTest() {
+      var checks = [];
+      function ok(name, cond) { checks.push({ name: name, ok: !!cond }); }
+      var entries = [], recorded = [];
+      var bal = { cash: 500, home: 0, fines: 0, crack: 4, heroin: 4,
+        cigs: 6, alcohol: 2, vapes: 3 };
+      var stub = create({
+        enabled: true,
+        snapshot: function () { return Object.assign({}, bal); },
+        hour: function () { return 10; },
+        econ: function () {
+          return {
+            record: function (kind, amount, meta) {
+              if (recorded.some(function (r) { return r.id === meta.id; })) {
+                return { ok: false, duplicate: true };
+              }
+              recorded.push({ kind: kind, cash: amount, id: meta.id,
+                note: meta.note || '', src: meta.src });
+              return { ok: true, id: meta.id };
+            },
+            ledger: function () {
+              return recorded.map(function (r) { return { id: r.id }; });
+            },
+            businesses: function () { return entries; },
+            state: function () { return { seq: recorded.length }; }
+          };
+        }
+      });
+      /* business truth */
+      var barber = enrich({ id: 'place:h-barbers', name: "H's Barbers",
+        kind: 'barber', placeKey: 'barber', hours: [9, 19],
+        functional: false }, 10, bal);
+      ok('barber service tier, open, closes-in derived',
+        barber.tier === 'service' && barber.openNow === true &&
+        barber.closesInH === 9 && barber.stock === null);
+      ok('barber closed honest', enrich(barber, 20, bal).openNow === false);
+      var petrol = enrich({ id: 'place:asda-petrol',
+        name: 'Asda petrol station', kind: 'petrol-services',
+        placeKey: 'asda', hours: [7, 22], functional: 'kiosk-only',
+        fuel: false, pumps: 'marker-only',
+        menu: [['Refreshment', 12, 8]] }, 10, bal);
+      ok('petrol kiosk-only, fuel out',
+        petrol.tier === 'kiosk-only' && petrol.fuel === false &&
+        petrol.pumps === 'marker-only');
+      var fence = enrich({ id: 'place:fareeds', name: "Fareed's",
+        kind: 'fence', hours: null, functional: true,
+        buys: { cigs: 3, alcohol: 8, vapes: 4 } }, 3, bal);
+      ok('fence always-open, player-side value at shipped rates',
+        fence.alwaysOpen && fence.playerSide.fenceableUnits === 11 &&
+        fence.playerSide.fenceValueNow === 6 * 3 + 2 * 8 + 3 * 4);
+      var school = enrich({ id: 'place:x-school', name: 'X School',
+        kind: 'public', placeKey: 'x_school', hours: [9, 17],
+        functional: false }, 10, bal);
+      ok('school marker-only (no door)',
+        school.tier === 'marker-only' && !school.functional);
+      entries = [barber, petrol, fence, school].map(function (e) {
+        return { id: e.id, name: e.name, kind: e.kind,
+          placeKey: e.placeKey, hours: e.hours,
+          functional: e.wave4Functional,
+          buys: e.buys, fuel: e.fuel };
+      });
+      var sum = summary(stub.businesses());
+      ok('summary tiers', sum.total === 4 && sum.functional === 3 &&
+        sum.service === 1 && sum.kioskOnly === 1 &&
+        sum.markerOnly === 1);
+      /* routing: cash + legs in one settlement */
+      var stash = stub.observed('stash', function () {
+        bal.cash -= 200; bal.home += 200; return true;
+      });
+      ok('stash records cash with home leg in note',
+        stash() === true && recorded.length === 1 &&
+        recorded[0].kind === 'stash' && recorded[0].cash === -200 &&
+        recorded[0].note === 'h+200');
+      var unstash = stub.observed('unstash', function () {
+        bal.home -= 200; bal.cash += 200;
+      });
+      unstash();
+      ok('unstash mirrors back', recorded.length === 2 &&
+        recorded[1].cash === 200 && recorded[1].note === 'h-200' &&
+        bal.cash === 500 && bal.home === 0);
+      var threaten = stub.observed('threaten', function () {
+        bal.vapes += 1;
+      });
+      threaten();
+      ok('stock-only leg journals, no fake cash record',
+        recorded.length === 2 &&
+        stub.state().counts.legOnly === 1 &&
+        stub.state().journal.some(function (j) {
+          return j.path === 'threaten' && j.legs === 'va+1' &&
+            j.ledgerId === null;
+        }));
+      var punter = stub.observed('punter', function () {
+        bal.vapes -= 1; bal.cash += 18;
+      });
+      punter();
+      var punter2 = stub.observed('punter', function () {
+        bal.cash -= 18; /* unrouted restore, Wave 10 F2 shape */
+      });
+      /* restore via direct mutation, then genuine repeat buy */
+      bal.cash += 18;
+      var punter3 = stub.observed('punter', function () {
+        bal.vapes -= 1; bal.cash += 18;
+      });
+      punter3();
+      ok('genuine repeat at same balance records again',
+        recorded.filter(function (r) {
+          return r.src === 'punter';
+        }).length === 2);
+      void punter2;
+      /* inner-recorded guard: inner layer records, we journal legs */
+      var drop = stub.observed('completeJob', function () {
+        bal.crack -= 2; bal.cash += 90;
+        recorded.push({ kind: 'drop-pay', cash: 90,
+          id: 'inner:1', note: '', src: 'completeJob' });
+      });
+      var recBefore = recorded.length;
+      drop();
+      ok('inner-recorded cash not doubled, legs linked',
+        recorded.length === recBefore + 1 &&
+        stub.state().counts.innerRecorded === 1 &&
+        stub.state().journal.some(function (j) {
+          return j.path === 'completeJob' && j.legs === 'cr-2' &&
+            j.ledgerId === 'inner:1';
+        }));
+      /* nested suppression: outermost diff is complete truth */
+      var inner = stub.observed('dodgyFine', function () {
+        bal.cash = Math.max(0, bal.cash - 400);
+      });
+      var outer = stub.observed('onCrash', function () {
+        bal.cigs -= 1; inner();
+      });
+      var cashBefore = bal.cash;
+      outer();
+      ok('nested path suppressed, outer records once with legs',
+        recorded[recorded.length - 1].src === 'onCrash' &&
+        recorded[recorded.length - 1].cash === bal.cash - cashBefore &&
+        /ci-1/.test(recorded[recorded.length - 1].note));
+      /* throw after cash moved still mirrors, exception passes */
+      var boom = stub.observed('robbery', function () {
+        bal.cash -= 50; bal.crack -= 1; throw new Error('shipped boom');
+      });
+      var threw = false;
+      try { boom(); } catch (e) { threw = /boom/.test(e.message); }
+      ok('throw-after-move mirrors then rethrows', threw &&
+        recorded[recorded.length - 1].src === 'robbery' &&
+        recorded[recorded.length - 1].cash === -50);
+      var refused = stub.observed('bat', function () { return false; });
+      var recN = recorded.length;
+      ok('zero delta records nothing',
+        refused() === false && recorded.length === recN);
+      stub.observeDerived('cr64Payout', 100, 'cr64:pot');
+      ok('derived pot records once',
+        recorded[recorded.length - 1].kind === 'race-payout' &&
+        recorded[recorded.length - 1].cash === 100);
+      var offStub = create({ enabled: false,
+        snapshot: function () { return Object.assign({}, bal); },
+        econ: function () { return null; } });
+      var offFn = offStub.observed('fence', function () {
+        bal.cash += 10; return 'legacy';
+      });
+      ok('flag-off exact legacy', offFn() === 'legacy' &&
+        offStub.state().counts.recorded === 0);
+      ok('journal bounded + census present',
+        stub.state().journal.length <= CAPS.journal &&
+        RESIDUAL.length >= 4 && OWNER_DECISIONS.length >= 8);
+      var failed = checks.filter(function (c) { return !c.ok; });
+      return { ok: failed.length === 0, checks: checks,
+        passed: checks.length - failed.length, failed: failed.length };
+    }
+    return {
+      version: VERSION, killKey: KILL_KEY,
+      routes: Object.assign({}, ROUTES),
+      legOnly: Object.assign({}, LEG_ONLY),
+      residual: RESIDUAL.slice(),
+      ownerDecisions: OWNER_DECISIONS,
+      observe: observe, observeDerived: observeDerived,
+      observed: observed,
+      businesses: businesses, business: business,
+      summary: function () { return summary(businesses()); },
+      classify: classify, enrich: enrich,
+      markWrap: function (name, on) { wraps[name] = !!on; },
+      setEnabled: function (on) { enabled = !!on; return enabled; },
+      armCr64: function (p) { pendingCr64 = p || null; },
+      pendingCr64: function () { return pendingCr64; },
+      countUnarmed: function () { counts.unarmed++; },
+      depth: function () { return depth; },
+      state: state, selfTest: selfTest
+    };
+  }
+
+  var core = { create: create, classify: classify, enrich: enrich,
+    summary: summary, diffLegs: diffLegs, encodeLegs: encodeLegs,
+    version: VERSION, killKey: KILL_KEY, routes: ROUTES,
+    legOnly: LEG_ONLY, residual: RESIDUAL,
+    ownerDecisions: OWNER_DECISIONS, caps: CAPS };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { core: core };
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave13Business) return;
+
+  var killed = false;
+  try {
+    killed = typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killed = false; }
+
+  function hostSnap() {
+    try {
+      if (typeof S === 'undefined' || !S) return null;
+      var st = S.stock || {}, gd = S.goods || {};
+      return { cash: num(S.cash, 0), home: num(S.homeCash, 0),
+        fines: num(S.fines, 0), crack: num(st.crack, 0),
+        heroin: num(st.heroin, 0), cigs: num(gd.cigs, 0),
+        alcohol: num(gd.alcohol, 0), vapes: num(gd.vapes, 0) };
+    } catch (e) { return null; }
+  }
+  function hostHour() {
+    try {
+      if (typeof nr15WorldHour === 'function' &&
+          typeof S !== 'undefined' && S) return nr15WorldHour(S.clock);
+    } catch (e) {}
+    return null;
+  }
+  var api = create({ enabled: !killed, snapshot: hostSnap,
+    hour: hostHour,
+    econ: function () { return window.__NREconTx || null; } });
+  window.__NRWave13Business = api;
+  if (killed) return; /* exact-off: stub only, nothing installed */
+
+  var restores = [];
+  function wrapBinding(name, get, set, path, kindOf) {
+    try {
+      var orig = get();
+      if (typeof orig !== 'function' || orig.__nrW13Wrapped) {
+        api.markWrap(name, typeof orig === 'function');
+        return;
+      }
+      var wrapped = api.observed(path, orig, kindOf);
+      set(wrapped);
+      restores.push({ get: get, set: set, orig: orig,
+        wrapped: wrapped });
+      api.markWrap(name, true);
+    } catch (e) { api.markWrap(name, false); }
+  }
+  function wrapHandler(obj, prop, path, label, kindOf) {
+    try {
+      if (!obj || typeof obj[prop] !== 'function' ||
+          obj[prop].__nrW13Wrapped) {
+        api.markWrap(label, !!(obj && obj[prop]));
+        return;
+      }
+      var orig = obj[prop];
+      var wrapped = api.observed(path, orig, kindOf);
+      obj[prop] = wrapped;
+      restores.push({ obj: obj, prop: prop, orig: orig,
+        wrapped: wrapped });
+      api.markWrap(label, true);
+    } catch (e) { api.markWrap(label, false); }
+  }
+  function byId(id) {
+    try { return document.getElementById(id); } catch (e) { return null; }
+  }
+
+  /* --- previously unrouted cash paths --- */
+  wrapBinding('robbery',
+    function () { return robbery; },
+    function (v) { robbery = v; }, 'robbery');
+  /* Punter quick-deal / threaten vape live inside doInteract
+     parley outcomes; gate to those two kinds so ordinary talk
+     pays no snapshot cost. Parley gate itself untouched. */
+  try {
+    var origInteract = doInteract;
+    if (typeof origInteract === 'function' &&
+        !origInteract.__nrW13Wrapped) {
+      var gatedInteract = function (kind) {
+        if (kind !== 'ctx' && kind !== 'threaten') {
+          return origInteract.apply(this, arguments);
+        }
+        return api.observed(kind === 'ctx' ? 'punter' : 'threaten',
+          origInteract).apply(this, arguments);
+      };
+      gatedInteract.__nrW13Wrapped = true;
+      doInteract = gatedInteract;
+      restores.push({ get: function () { return doInteract; },
+        set: function (v) { doInteract = v; },
+        orig: origInteract, wrapped: gatedInteract });
+      api.markWrap('doInteract', true);
+    } else api.markWrap('doInteract', typeof origInteract === 'function');
+  } catch (e) { api.markWrap('doInteract', false); }
+  wrapHandler(byId('shopBtn'), 'onclick', 'bat', 'batBtn');
+  wrapHandler(byId('fightPay'), 'onclick', 'fightPay', 'fightPayBtn');
+  wrapBinding('fightersDown',
+    function () { return fightersDown; },
+    function (v) { fightersDown = v; }, 'fightLoot');
+  wrapBinding('exposeDodgy',
+    function () { return exposeDodgy; },
+    function (v) { exposeDodgy = v; }, 'dodgyFine');
+  wrapBinding('resolveIncidentStay',
+    function () { return resolveIncidentStay; },
+    function (v) { resolveIncidentStay = v; }, 'incidentStay',
+    function (args, ret, d) {
+      return d && d.fines && !d.cash ? 'fine' : 'fee';
+    });
+  wrapBinding('nr13Transact',
+    function () { return nr13Transact; },
+    function (v) { nr13Transact = v; }, 'nr13',
+    function (args) {
+      return (args[0] === 'stake' || args[0] === 'collect')
+        ? 'investment' : 'shop-buy';
+    });
+  wrapBinding('nr17ClaimLive',
+    function () { return nr17ClaimLive; },
+    function (v) { nr17ClaimLive = v; }, 'discovery');
+  wrapBinding('nr19StoryFinish',
+    function () { return nr19StoryFinish; },
+    function (v) { nr19StoryFinish = v; }, 'chapter');
+  if (window.__NRSocial) {
+    wrapHandler(window.__NRSocial, 'attemptParley', 'truce',
+      'attemptParley');
+  }
+  /* Story-garage part buttons are recreated per render; rebind
+     outermost after each shipped render (Wave 4/9 precedent). */
+  function bindGarageButtons() {
+    try {
+      var root = byId('nr74StoryGarage');
+      if (!root || !root.querySelectorAll) return;
+      root.querySelectorAll('[data-nr74]').forEach(function (el) {
+        if (typeof el.onclick !== 'function' ||
+            el.onclick.__nrW13Wrapped) return;
+        el.onclick = api.observed('storyGarage', el.onclick);
+        api.markWrap('storyGarageButtons', true);
+      });
+    } catch (e) { /* fail-safe: legacy buy untouched */ }
+  }
+  try {
+    var origGarage = nr74StoryGarage;
+    if (typeof origGarage === 'function' && !origGarage.__nrW13Wrapped) {
+      var wrappedGarage = function () {
+        var ret = origGarage.apply(this, arguments);
+        bindGarageButtons();
+        return ret;
+      };
+      wrappedGarage.__nrW13Wrapped = true;
+      nr74StoryGarage = wrappedGarage;
+      restores.push({ get: function () { return nr74StoryGarage; },
+        set: function (v) { nr74StoryGarage = v; },
+        orig: origGarage, wrapped: wrappedGarage });
+      api.markWrap('nr74StoryGarage', true);
+    }
+  } catch (e) { api.markWrap('nr74StoryGarage', false); }
+  bindGarageButtons();
+
+  /* --- day-boundary + crash stock legs --- */
+  wrapHandler(byId('nextDayBtn'), 'onclick', 'nextDay',
+    'nextDayBtn',
+    function (args, ret, d) {
+      return d && d.cash < 0 ? 'fee' : 'gift';
+    });
+  wrapBinding('startDay',
+    function () { return startDay; },
+    function (v) { startDay = v; }, 'startDay');
+  wrapBinding('onCrash',
+    function () { return onCrash; },
+    function (v) { onCrash = v; }, 'onCrash',
+    function (args, ret, d) {
+      return d && d.cash ? 'fine' : 'seizure';
+    });
+
+  /* --- leg-only wraps on Wave 4/9 cash-routed paths --- */
+  wrapBinding('completeJob',
+    function () { return completeJob; },
+    function (v) { completeJob = v; }, 'completeJob');
+  wrapBinding('arrest',
+    function () { return arrest; },
+    function (v) { arrest = v; }, 'arrest');
+  try {
+    if (typeof fenceBtn !== 'undefined' && fenceBtn) {
+      wrapHandler(fenceBtn, 'onclick', 'fence', 'fenceBtn');
+    } else api.markWrap('fenceBtn', false);
+  } catch (e) { api.markWrap('fenceBtn', false); }
+  wrapHandler(byId('stashBtn'), 'onclick', 'stash', 'stashBtn');
+  wrapHandler(byId('unstashBtn'), 'onclick', 'unstash', 'unstashBtn');
+  /* Supplier: API verb plus phone STOCK buttons recreated per
+     renderPhone (Wave 9 rebinds inside; this layer rebinds
+     outermost so the stock leg is captured; ledger-mark guard
+     stops double cash). */
+  if (window.__NREconomy) {
+    wrapHandler(window.__NREconomy, 'buy', 'supplier', 'economyBuy');
+  }
+  function bindSupplierButtons() {
+    try {
+      var main = byId('bigMain');
+      if (!main || !main.querySelectorAll) return;
+      main.querySelectorAll('[data-ec-buy]').forEach(function (el) {
+        if (typeof el.onclick !== 'function' ||
+            el.onclick.__nrW13Wrapped) return;
+        el.onclick = api.observed('supplier', el.onclick);
+        api.markWrap('supplierButtons', true);
+      });
+    } catch (e) { /* fail-safe: legacy buy untouched */ }
+  }
+  try {
+    var origRenderPhone = renderPhone;
+    if (typeof origRenderPhone === 'function' &&
+        !origRenderPhone.__nrW13Wrapped) {
+      var wrappedRenderPhone = function () {
+        var ret = origRenderPhone.apply(this, arguments);
+        try {
+          if (typeof phoneView !== 'undefined' &&
+              phoneView === 'stock') bindSupplierButtons();
+        } catch (e) {}
+        return ret;
+      };
+      wrappedRenderPhone.__nrW13Wrapped = true;
+      renderPhone = wrappedRenderPhone;
+      restores.push({ get: function () { return renderPhone; },
+        set: function (v) { renderPhone = v; },
+        orig: origRenderPhone, wrapped: wrappedRenderPhone });
+      api.markWrap('renderPhone', true);
+    }
+  } catch (e) { api.markWrap('renderPhone', false); }
+  bindSupplierButtons();
+
+  /* Stock verbs: swipe loot in (and any future add/sub outside
+     an observed wrap) journals its leg; inside an observed wrap
+     the outer diff already carries it, so pass through. */
+  function wrapStockVerb(name, get, set, path) {
+    try {
+      var orig = get();
+      if (typeof orig !== 'function' || orig.__nrW13Wrapped) {
+        api.markWrap(name, typeof orig === 'function');
+        return;
+      }
+      var wrapped = function (product, n) {
+        if (api.depth() > 0) return orig.apply(this, arguments);
+        return api.observed(path, orig).apply(this, arguments);
+      };
+      wrapped.__nrW13Wrapped = true;
+      set(wrapped);
+      restores.push({ get: get, set: set, orig: orig,
+        wrapped: wrapped });
+      api.markWrap(name, true);
+    } catch (e) { api.markWrap(name, false); }
+  }
+  wrapStockVerb('addStock',
+    function () { return addStock; },
+    function (v) { addStock = v; }, 'stockIn');
+  wrapStockVerb('subStock',
+    function () { return subStock; },
+    function (v) { subStock = v; }, 'stockOut');
+
+  /* --- CR64 panel/tick closure ---
+     Panel start/rematch and HUD quit are DOM clicks on internal
+     handlers: a capture listener snapshots, the shipped handler
+     runs, a bubble listener mirrors the net delta. Tick pot/
+     void/lose settle inside CR64's own rAF with no function
+     seam; the shipped toast announces the exact amount after
+     the cash moves, so a toast wrap records that derived
+     settlement once (pending race armed at start). No timers,
+     no polling, no DOM created. */
+  function cr64Arm() {
+    try {
+      var st = window.__CR64 && window.__CR64.state
+        ? window.__CR64.state() : null;
+      if (st && st.race) {
+        api.armCr64({ opp: st.race.opp, stake: st.race.stake,
+          pot: st.race.pot });
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  if (window.__CR64) {
+    try {
+      var origCrStart = window.__CR64.startRace;
+      if (typeof origCrStart === 'function' &&
+          !origCrStart.__nrW13Wrapped) {
+        var wrappedCrStart = function () {
+          var ret = api.observed('cr64Stake', origCrStart)
+            .apply(this, arguments);
+          if (ret) cr64Arm();
+          return ret;
+        };
+        wrappedCrStart.__nrW13Wrapped = true;
+        window.__CR64.startRace = wrappedCrStart;
+        restores.push({ obj: window.__CR64, prop: 'startRace',
+          orig: origCrStart, wrapped: wrappedCrStart });
+        api.markWrap('cr64StartRace', true);
+      }
+      var origCrQuit = window.__CR64.quitRace;
+      if (typeof origCrQuit === 'function' &&
+          !origCrQuit.__nrW13Wrapped) {
+        var wrappedCrQuit = function () {
+          var ret = api.observed('cr64Quit', origCrQuit)
+            .apply(this, arguments);
+          api.armCr64(null);
+          return ret;
+        };
+        wrappedCrQuit.__nrW13Wrapped = true;
+        window.__CR64.quitRace = wrappedCrQuit;
+        restores.push({ obj: window.__CR64, prop: 'quitRace',
+          orig: origCrQuit, wrapped: wrappedCrQuit });
+        api.markWrap('cr64QuitRace', true);
+      }
+    } catch (e) { api.markWrap('cr64Api', false); }
+  }
+  var cr64ClickSnap = null;
+  function cr64ClickTarget(e) {
+    try {
+      var t = e && e.target;
+      if (!t || !t.getAttribute) return null;
+      if (t.id === 'cr64Quit') return 'quit';
+      var k = t.getAttribute('data-cr');
+      if ((k === 'start' || k === 'rematch') &&
+          t.closest && t.closest('#cr64Panel')) return 'start';
+    } catch (err) {}
+    return null;
+  }
+  function cr64Capture(e) {
+    var what = cr64ClickTarget(e);
+    cr64ClickSnap = what ? { what: what, before: hostSnap() } : null;
+  }
+  function cr64Bubble(e) {
+    if (!cr64ClickSnap) return;
+    var what = cr64ClickTarget(e);
+    var pending = cr64ClickSnap;
+    cr64ClickSnap = null;
+    if (!what || what !== pending.what || !pending.before) return;
+    var after = hostSnap();
+    if (!after) return;
+    if (what === 'start') {
+      api.observe('cr64Stake', pending.before, after,
+        { note: 'cr64:panel-stake' });
+      if (after.cash < pending.before.cash) cr64Arm();
+    } else {
+      api.observe('cr64Quit', pending.before, after,
+        { note: 'cr64:quit' });
+      api.armCr64(null);
+    }
+  }
+  try {
+    document.addEventListener('click', cr64Capture, true);
+    document.addEventListener('click', cr64Bubble, false);
+    api.markWrap('cr64PanelClick', true);
+  } catch (e) { api.markWrap('cr64PanelClick', false); }
+
+  /* Toast-observed settlements (exact shipped copy anchors).
+     Pattern check is O(1) string work per toast; no snapshot
+     or ledger read unless a pattern matches. */
+  try {
+    var origToast = toast;
+    if (typeof origToast === 'function' && !origToast.__nrW13Wrapped) {
+      var wrappedToast = function (msg) {
+        var ret = origToast.apply(this, arguments);
+        try {
+          if (typeof msg === 'string' && api.depth() === 0) {
+            var m;
+            if ((m = msg.match(/YOU WIN vs .* Pot \u00A3(\d+) is yours/))) {
+              if (!api.pendingCr64()) api.countUnarmed();
+              api.observeDerived('cr64Payout', Number(m[1]),
+                'cr64:pot');
+              api.armCr64(null);
+            } else if ((m = msg.match(
+                /Race void \u2014 your \u00A3(\d+) stake/))) {
+              if (!api.pendingCr64()) api.countUnarmed();
+              api.observeDerived('cr64Payout', Number(m[1]),
+                'cr64:void-refund');
+              api.armCr64(null);
+            } else if (/wins\. Your \u00A3\d+ stake/.test(msg)) {
+              api.armCr64(null); /* loss: stake already recorded */
+            } else if ((m = msg.match(
+                /clean run \u2014 customer tipped \+\u00A3(\d+)/))) {
+              api.observeDerived('cleanTip', Number(m[1]),
+                'drop:clean-tip');
+            } else if ((m = msg.match(
+                /You wake up robbed \(\u2212\u00A3(\d+)\)/))) {
+              api.observeDerived('robbedFight', -Number(m[1]),
+                'crash-fight:robbed stock-unmeasured');
+            }
+          }
+        } catch (e) { /* toast truth never blocks play */ }
+        return ret;
+      };
+      wrappedToast.__nrW13Wrapped = true;
+      toast = wrappedToast;
+      restores.push({ get: function () { return toast; },
+        set: function (v) { toast = v; },
+        orig: origToast, wrapped: wrappedToast });
+      api.markWrap('toast', true);
+    } else api.markWrap('toast', typeof origToast === 'function');
+  } catch (e) { api.markWrap('toast', false); }
+
+  api.off = function () {
+    api.setEnabled(false);
+    try {
+      document.removeEventListener('click', cr64Capture, true);
+      document.removeEventListener('click', cr64Bubble, false);
+    } catch (e) {}
+    restores.slice().reverse().forEach(function (r) {
+      try {
+        if (r.get && r.set) {
+          if (r.get() === r.wrapped) r.set(r.orig);
+        } else if (r.obj && r.obj[r.prop] === r.wrapped) {
+          r.obj[r.prop] = r.orig;
+        }
+      } catch (e) { /* a later wrap owns the seam; leave chain */ }
+    });
+    restores = [];
+    api.armCr64(null);
+    return true;
+  };
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -91024,7 +95190,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave12-contracts-9';
+  var VERSION = 'wave13-contracts-10';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -91147,7 +95313,10 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave12VehicleEnabled.v1': 'flag-on',
     'dale.wave12CockpitEnabled.v1': 'flag-on',
     'dale.wave12CombatEnabled.v1': 'flag-on',
-    'dale.wave12RaceEnabled.v1': 'flag-on'
+    'dale.wave12RaceEnabled.v1': 'flag-on',
+    'dale.wave13BusinessEnabled.v1': 'flag-on',
+    'dale.wave13MissionsEnabled.v1': 'flag-on',
+    'dale.wave13RaceEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -91238,19 +95407,19 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
       'parley-gate L21908', 'tl85-target-lock L34154', 'wave6-bughunt-reconcile'],
     doInteract: ['base L10120', 'cv36 L18162', 'en37 L18824',
       'nm39 L19797', 'r74-standing L31131', 'r76-relationships L32282',
-      'wave0-economy', 'wave3-social-wrap', 'wave3-social-restore', 'wave8-gossip', 'wave8-gossip-restore'],
+      'wave0-economy', 'wave3-social-wrap', 'wave3-social-restore', 'wave8-gossip', 'wave8-gossip-restore', 'wave13-business', 'wave13-business-restore'],
     updatePolice: ['base L11384', 'p51-timing L23105', 'fix-police L41939', 'wave0-arrest-routing', 'wave3-police-knowledge'],
-    completeJob: ['base L8892', 'r74 L31043', 't75 L31684', 'economy-completion L43975'],
+    completeJob: ['base L8892', 'r74 L31043', 't75 L31684', 'economy-completion L43975', 'wave13-missions', 'wave13-business'],
     makeCall: ['base L8859', 'mi94 L35949', 'v2 L38508', 'economy-completion L43910', 'wave0-jobs-trust', 'wave0-economy'],
     updateOcclusion: ['base', 'wave1-fade', 'wave2-kit', 'wave7-kit', 'wave11-kitstreet-outermost'],
     updateMarkers: ['base', 'mission', 'labels-gate', 'crashfix-bursts-pin', 'crashfix-hud-wrap', 'crashfix-hud-restore'],
     makeFigure: ['base', 'wave3-descriptor', 'wave3-descriptor-restore', 'wave8-charanim', 'wave8-charanim-restore'],
-    startDay: ['base', 'leader-car', 'mi94', 'wave0-jobs-trust', 'wave3-social', 'wave3-social-restore', 'wave3-police-setter', 'wave4-events', 'wave5-gossip', 'wave5-gossip-restore', 'wave9-missions-setter'],
+    startDay: ['base', 'leader-car', 'mi94', 'wave0-jobs-trust', 'wave3-social', 'wave3-social-restore', 'wave3-police-setter', 'wave4-events', 'wave5-gossip', 'wave5-gossip-restore', 'wave9-missions-setter', 'wave13-missions', 'wave13-business'],
     nr36NextRoad: ['base', 'wave4-traffic', 'wave4-traffic-restore', 'wave9-traffic', 'wave9-traffic-restore'],
     nr48TrafficCap: ['base', 'wave4-events', 'wave9-traffic', 'wave9-traffic-restore'],
     nr44Move: ['base', 'wave3-pednav', 'wave3-pednav-restore'],
     showBanner: ['base', 'wave4-factions', 'wave4-factions-restore'],
-    toast: ['wave0-weather', 'wave0-weather-restore', 'base', 'wave3-social', 'wave3-social-restore', 'wave12-combat'],
+    toast: ['wave0-weather', 'wave0-weather-restore', 'base', 'wave3-social', 'wave3-social-restore', 'wave12-combat', 'wave13-business', 'wave13-business-restore'],
     addHeat: ['base', 'v2ht', 'wave3-police-setter'],
     drawFullMap: ['base', 't75-territory'],
     applyOutfitToFigure: ['base', 'hero-model', 'nr13-outfit'],
@@ -91260,12 +95429,12 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     complain: ['base', 'wave3-police-setter'],
     makeJobOffer: ['base', 'mi94', 'wave0-jobs-trust', 'wave4-missions', 'wave9-missions-setter'],
     acceptJob: ['base', 'mi94', 'wave0-jobs-trust', 'wave4-missions', 'crashfix-comment-false-positive', 'crashfix-bursts', 'wave9-missions-setter'],
-    updateSideJobs: ['base', 'wave0-jobs-trust', 'wave4-missions', 'wave9-missions-setter'],
+    updateSideJobs: ['base', 'wave0-jobs-trust', 'wave4-missions', 'wave9-missions-setter', 'wave13-missions'],
     jobDone: ['base', 'r74', 'mi94', 'economy-completion', 'wave0-jobs-trust', 'wave4-missions', 'wave9-missions-setter'],
     jobFail: ['base', 'mi94', 'wave4-missions', 'wave9-missions-setter'],
     jobDoneDebt: ['base', 'mi94', 'economy-completion', 'wave9-missions-setter'],
-    arrest: ['base', 'r76', 'mi94', 'wave0-arrest-routing', 'wave3-police-setter'],
-    renderPhone: ['base', 'mandem', 'r74', 'mi94', 'v2', 'economy', 'wave0-jobs-trust', 'wave9-econ'],
+    arrest: ['base', 'r76', 'mi94', 'wave0-arrest-routing', 'wave3-police-setter', 'wave13-business'],
+    renderPhone: ['base', 'mandem', 'r74', 'mi94', 'v2', 'economy', 'wave0-jobs-trust', 'wave9-econ', 'wave13-business'],
     combatBrain: ['base', 'c46-brain', 'wave12-combat'],
     combatAITokens: ['base', 'wave12-combat'],
     updateCombatF1: ['base', 'c29-update', 'tl-update', 'wave12-combat'],
@@ -91280,17 +95449,33 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     nr66Yaw: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
     nr59Mass: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
     nr61Contact: ['base', 'wave12-vehicle', 'wave12-vehicle-restore'],
-    onCrash: ['base', 'd50-settle', 'wave12-vehicle', 'wave12-vehicle-restore'],
-    startRace: ['base', 'wave0-escrow', 'wave12-race-outermost'],
-    updateRace: ['base', 'wave12-race-outermost'],
-    finishRace: ['base', 'shipped-wrap', 'cr64-closure-def', 'shipped-wrap-2', 'wave0-escrow', 'wave12-race-outermost'],
+    onCrash: ['base', 'd50-settle', 'wave12-vehicle', 'wave12-vehicle-restore', 'wave13-business'],
+    startRace: ['base', 'wave0-escrow', 'wave12-race-outermost', 'wave13-race'],
+    updateRace: ['base', 'wave12-race-outermost', 'wave13-race'],
+    finishRace: ['base', 'shipped-wrap', 'cr64-closure-def', 'shipped-wrap-2', 'wave0-escrow', 'wave12-race-outermost', 'wave13-race', 'wave13-race-restore'],
     nr81GateCheck: ['base', 'nr-race-stub', 'wave12-dispatcher'],
     nr58Batch: ['base', 'wave12-tag-suppress'],
     nr43SAT: ['base', 'wave12-barricade-solid-guard'],
     '__CR64.startRace': ['cr64', 'wave9-econ', 'wave12-guard'],
     '__NRRace.setEnabled': ['nr-race', 'wave12-restore'],
-    '__NRRace.state': ['nr-race', 'wave12-census'],
-    streetCircuitStart: ['base', 'nr-race', 'wave12-bookkeeping']
+    '__NRRace.state': ['nr-race', 'wave12-census', 'wave13-registry'],
+    streetCircuitStart: ['base', 'nr-race', 'wave12-bookkeeping'],
+    failJob: ['base', 'shipped-wrap', 'wave13-missions'],
+    declineCall: ['base', 'wave13-missions'],
+    robbery: ['base', 'wave13-business'],
+    fightersDown: ['base', 'wave13-business'],
+    exposeDodgy: ['base', 'wave13-business'],
+    resolveIncidentStay: ['base', 'wave13-business'],
+    nr13Transact: ['base', 'wave13-business'],
+    nr17ClaimLive: ['base', 'wave13-business'],
+    nr19StoryFinish: ['base', 'wave13-business'],
+    nr74StoryGarage: ['base', 'wave13-business'],
+    addStock: ['base', 'wave13-business'],
+    subStock: ['base', 'wave13-business'],
+    '__NREconomy.buy': ['economy', 'wave13-business'],
+    '__NRSocial.attemptParley': ['social', 'wave13-business'],
+    '__CR64.quitRace': ['cr64', 'wave13-business'],
+    'cr64-internal': ['base', 'wave13-race']
   });
 
   /* ---- C7: prefs (dale.hudPrefs.v1 fields, CONTRACTS.md §7) ---- */
@@ -91472,7 +95657,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 98,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 101,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
@@ -91489,7 +95674,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     check('police-transitions-valid', POLICE_STATES.every(function (s) {
       return (POLICE_TRANSITIONS[s] || []).every(function (t) { return has(POLICE_STATES, t); });
     }), 'all targets are real states');
-    check('wrap-order-seams-pinned', Object.keys(WRAP_ORDER).length === 56,
+    check('wrap-order-seams-pinned', Object.keys(WRAP_ORDER).length === 72,
       Object.keys(WRAP_ORDER).length + ' wrap seams registered');
     check('sections-pinned', SAVE_SECTIONS.length === 17,
       SAVE_SECTIONS.length + ' sections (16 collected + npcMemory)');
