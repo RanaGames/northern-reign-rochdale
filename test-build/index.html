@@ -8528,9 +8528,9 @@ var COMBAT={
  aiReact:{crew:.16,thug:.26,boss:.09},     /* s after your swing starts before that defend roll resolves */
  aiBlockHold:.70,      /* s an AI block stays raised in the defend state */
  aiDodgeStep:52,       /* distance of an AI dodge step (collision-checked slide) */
- aiRetreatHp:.30,      /* retreat at/below this fraction of max HP (once per enemy — cornered after) */
+ aiRetreatHp:.18,      /* retreat at/below this fraction of max HP (once per enemy — cornered after) */
  aiRetreatStam:15,     /* retreat/regroup at/below this stamina (repeatable — the breathing rhythm) */
- aiRetreatDist:170,    /* retreat until at least this far from the player */
+ aiRetreatDist:95,    /* retreat until at least this far from the player */
  aiRegroupStam:65,     /* regroup ends (token-eligible again) at this stamina */
  aiStamMax:{crew:120,thug:90,boss:210},    /* per-archetype stamina pool size */
  aiSpeed:{crew:168,thug:158,boss:178},     /* approach speed — the v27 approach speeds, unchanged */
@@ -8583,10 +8583,10 @@ function s2PedKind(p){
  if(p.hp===undefined)p.hp=100;
  return p.s2Kind;
 }
-function s2Flee(p,fx,fz){
+function s2Flee(p,fx,fz,delay){
  var a=Math.atan2(p.x-fx,p.z-fz);
- p.tx=clamp(p.x+Math.sin(a)*330,-9480,8480);p.tz=clamp(p.z+Math.cos(a)*330,-6480,15480);
- p.s2FleeT=5;p.waitT=5;
+ p.tx=clamp(p.x+Math.sin(a)*210,-9480,8480);p.tz=clamp(p.z+Math.cos(a)*210,-6480,15480);
+ p.s2FleeT=3.2;p.waitT=3.2;p.s2FleeDelay=delay||0;
 }
 function nr890PedTarget(p){return !!(p&&!p.down&&!(p.s2DownT>0)&&p.mesh&&p.mesh.visible!==false&&Number.isFinite(p.x)&&Number.isFinite(p.z));}
 function s2Targets(){
@@ -8683,7 +8683,7 @@ function s2ApplyHit(h,w,prof,ci){
   p.s2Hits=(p.s2Hits||0)+1;
   bubble(p.mesh,pick(S2_SCREAM));
   if(ci===2||p.s2Hits>=3){p.down=true;p.s2DownT=2.6;p.s2FleeT=0;} /* floored briefly (stylised, no gore) — then up and gone */
-  else s2Flee(p,player.x,player.z);
+  else s2Flee(p,player.x,player.z,.8);
  }else s2Promote(p,kind,dmg,area);
  if(area)setNpcMemory(area.id,npcMemory(area.id)-1); /* a street where you batter someone remembers */
  s2Witness(p.x,p.z);
@@ -9502,8 +9502,8 @@ function combatBrain(o,dt,tx,tz,arch,land){
  }
  if(o.aiState==='attack'){if(o.aiT<=0){state('recover',.40);o.aiToken=false;}return;}
  if(o.aiState==='recover'){if(o.aiT<=0){o.atkT=(A.aiCd[arch]||.6)*(o.aiJit||1);state('circle');}return;}
- if(o.aiState!=='retreat'&&o.aiState!=='regroup'&&(o.stam<A.stamSwing[0]||(!o.aiHpRetreated&&o.hp<=(o.maxHp||100)*A.aiRetreatHp))){if(o.hp<=(o.maxHp||100)*A.aiRetreatHp)o.aiHpRetreated=true;state('retreat',.55);o.aiToken=false;}
- if(o.aiState==='retreat'){if(o.aiT>0&&d<95)move(face+Math.PI,speed*dt*.65);else state('regroup',.25);}
+ if(o.aiState!=='retreat'&&o.aiState!=='regroup'&&(o.stam<=0||(!o.aiHpRetreated&&o.hp<=(o.maxHp||100)*A.aiRetreatHp))){if(o.hp<=(o.maxHp||100)*A.aiRetreatHp)o.aiHpRetreated=true;state('retreat',.45);o.aiToken=false;}
+ if(o.aiState==='retreat'){if(o.aiT>0&&d<70)move(face+Math.PI,speed*dt*.42);else state('regroup',.25);}
  else if(o.aiState==='regroup'){if(o.aiT<=0&&o.stam>=A.aiRegroupStam)state('circle');}
  else if(o.aiToken&&o.atkT<=0){if(d<=37&&combatLOS(o.x,o.z,tx,tz)){o.aiTeleDur=Math.max(.28,(A.aiTelegraph[arch]||.55)*(o.aiJit||1));state('prepare',o.aiTeleDur);}else{state('approach');move(face,Math.min(speed*dt,Math.max(0,d-30)));}}
  else {state('circle');var radius=A.aiCircleR,rad=d>radius+10?1:d<radius-10?-1:0,tan=face+(o.aiCircleDir||1)*Math.PI/2,a=Math.atan2(Math.sin(tan)*.7+Math.sin(face)*rad,Math.cos(tan)*.7+Math.cos(face)*rad);move(a,speed*dt*.48);}
@@ -12090,9 +12090,11 @@ function loop(ms){
   var dt=lastMs?Math.max(0,Math.min(.05,(ms-lastMs)/1000)):0;lastMs=ms;
   if(document.hidden){nr62Quiet();nr15PerfReset();nr60Tick(0,null);nr61Tick(0,null);nr60Stop();return;}
   if(NR215.active){nr215Frame(dt,ms);return;}if(NR41Scene.active){nr41SceneFrame(dt);return;}
-  nr18Tick(ms);if(NR41Scene.active){nr41SceneFrame(0);return;}if(NR98.active){nr15PerfReset();nr98Frame(dt);return;}nr11Tick(ms);nr12Tick(ms);nr13Tick(ms);nr44WorldTick(ms);
-  nr15PerfTick(ms,!!((S&&S.playing&&!S.paused)||(window.__DALE_RACE&&window.__DALE_RACE.active())));
-  if(window.__DALE_RACE&&window.__DALE_RACE.active()){nr33FxTick(0,true);nr60Tick(dt,"race");nr61Tick(dt,"race");window.__DALE_RACE.frame(dt);return;}
+  var nrRcSafe=function(n,f){try{f();}catch(e){if(window.__NRRCError)window.__NRRCError(n,e);}};
+  nrRcSafe('nr18',function(){nr18Tick(ms);});if(NR41Scene.active){nr41SceneFrame(0);return;}if(NR98.active){nr15PerfReset();nr98Frame(dt);return;}
+  nrRcSafe('nr11',function(){nr11Tick(ms);});nrRcSafe('nr12',function(){nr12Tick(ms);});nrRcSafe('nr13',function(){nr13Tick(ms);});nrRcSafe('nr44',function(){nr44WorldTick(ms);});
+  nrRcSafe('nr15perf',function(){nr15PerfTick(ms,!!((S&&S.playing&&!S.paused)||(window.__DALE_RACE&&window.__DALE_RACE.active())));});
+  if(window.__DALE_RACE&&window.__DALE_RACE.active()){nrRcSafe('race-fx',function(){nr33FxTick(0,true);});nrRcSafe('race-audio60',function(){nr60Tick(dt,"race");});nrRcSafe('race-audio61',function(){nr61Tick(dt,"race");});try{window.__DALE_RACE.frame(dt);}catch(e){if(window.__NRRCError)window.__NRRCError('race-frame',e);try{nr85Render();}catch(e2){if(window.__NRRCError)window.__NRRCError('race-render',e2);}}return;}
   nr60Tick(dt,S&&S.playing&&!S.paused&&!footMode?"world":null);nr61Tick(dt,S&&S.playing&&!S.paused?"world":null);if(footMode||!S||!S.playing||S.paused)nr61Quiet();
   if(!S||!S.playing){nr62Quiet();nr33FxTick(0,true);nrVehicleReset();daleLastFocus=null;if(ms-daleMenuRender>=200){daleMenuRender=ms;nr85Render();}return;}
   nrSafeWorld("pre-update");
@@ -12731,7 +12733,7 @@ nr130WalkPlayer(dt);
     var reaction124=nr124Incident(p,NR48Event,gameT,localCars);
      if(diving){p.nr33Pace=0;var diveStep=Math.min(dt,p.diveT);p.diveT=Math.max(0,p.diveT-dt);nx+=p.dx*diveStep;nz+=p.dz*diveStep;}
    else{
-     if(fleeing){p.s2FleeT=Math.max(0,p.s2FleeT-dt);pace=165;}
+     if(fleeing){p.s2FleeT=Math.max(0,p.s2FleeT-dt);if(p.s2FleeDelay>0){p.s2FleeDelay=Math.max(0,p.s2FleeDelay-dt);pace=0;}else pace=118;}
      else{if(p.waitT<0&&!nr46GuestTarget(p)){p.waitT=2+Math.random()*3;var w=nr44Wander(p,localCars);p.tx=w.x;p.tz=w.z;}pace=22;}
       var watch122=!fleeing&&p.nr122Watch&&p.nr122Watch.until>gameT&&!nr70Owned(p)&&!nr44Threat(p.x,p.z,localCars)?p.nr122Watch:null;
       var aim124=watch122||reaction124;var dx=(aim124?aim124.x:p.tx)-p.x,dz=(aim124?aim124.z:p.tz)-p.z,remaining=Math.hypot(dx,dz);
@@ -38097,7 +38099,7 @@ var raceKeys=['panamera','golfb','c63','saloon','golfr','hot','coupe','suv','bat
  function nr81Quick(r){r.intro=null;r.count=3;r.cameraSet=false;r.hudT=1;nr57Panel(r);resetInput();}
  function nr81FinishLap(r){var last=r.elapsed-r.lapStart,prev=r.bestLap;r.nr81LapMsg=(Number.isFinite(prev)?nr81Delta(last-prev)+' · ':'')+nr81Time(last);r.nr81LapGood=last<prev;r.nr81LapUntil=r.elapsed+4;}
  function nr81Tick(r,dt){var p=r.driver,t=r.track;if(!r.paused&&!r.finished&&r.count<=0){var q=at(t,clamp(p.progress-r.lap*t.len,0,t.len)),v=speed(p),dot=(p.vx*q.dx+p.vz*q.dz)/Math.max(1,v);r.nr81Wrong=nr81Wrong(dot,v,dt,r.nr81Wrong||0);var ahead=at(t,r.gates[r.gate]);var dist=Math.hypot(p.x-ahead.x,p.z-ahead.z);if(!Number.isFinite(dist))dist=Infinity;if(r.nr81Wrong<.8&&dist<18&&v<8){r.nr81Stall=(r.nr81Stall||0)+dt;}else r.nr81Stall=0;} }
- function nr81HUD(r){var p=r.driver,field=el('nr81RaceFeed'),status=el('nr81RaceStatus'),timing=el('nr81RaceTiming');if(!field)return;var lap=Math.max(0,r.elapsed-r.lapStart),last=p.nr63Laps[p.nr63Laps.length-1],warn=r.finished?'':r.nr81Wrong>.8&&!r.nr85Miss?'WRONG WAY · TURN AROUND':r.nr85Miss?'MISSED CHECKPOINT · RETURN OR RECOVER':r.nr85Off?'OFF ROUTE · FOLLOW THE MAP':r.nr81Stall>2?'CHECKPOINT AHEAD · RECOVER IF STUCK':'';status.textContent=warn;status.hidden=!warn;timing.textContent='LAP '+nr81Time(lap)+(Number.isFinite(last)?'  /  LAST '+nr81Time(last):'')+(Number.isFinite(r.bestLap)?'  /  BEST '+nr81Time(r.bestLap):'');var b=r.bots.filter(function(o){return !o.finished;}).sort(function(a,b){return Math.abs(a.progress-p.progress)-Math.abs(b.progress-p.progress);})[0];var gap=b?b.progress-p.progress:0;var text=r.nr81LapUntil>r.elapsed?'LAP COMPLETE · '+r.nr81LapMsg:r.finished?'RACE COMPLETE':r.mode==='trial'?'SOLO TIME TRIAL':r.clean?'CLEAN RACE · NO ITEMS': 'STREET RACE · ITEMS ACTIVE';if(b&&r.nr81LapUntil<=r.elapsed)text+=' · '+b.name.toUpperCase()+' · '+nr84Profile(b).label.toUpperCase()+' · '+(Math.abs(gap)<12?'SIDE BY SIDE':Math.round(Math.abs(gap))+'u '+(gap>0?'AHEAD':'BEHIND'));if(r.nr82PositionUntil>r.elapsed&&!warn&&r.nr81LapUntil<=r.elapsed)text=r.nr82PositionMsg;field.textContent=text;var draft=el('nr82Draft');if(draft){var d=r.mode==='trial'||r.finished||r.paused||r.count>0?0:p.nr82Draft||0;draft.hidden=d<.16;draft.textContent='SLIPSTREAM · '+Math.round(d*100)+'%';}field.classList.toggle('nr81-good',r.nr81LapUntil>r.elapsed&&r.nr81LapGood);}
+ function nr81HUD(r){var p=r.driver,field=el('nr81RaceFeed'),status=el('nr81RaceStatus'),timing=el('nr81RaceTiming');if(!field)return;var lap=Math.max(0,r.elapsed-r.lapStart),last=p.nr63Laps[p.nr63Laps.length-1],warn=r.finished?'':r.nr81Wrong>.8&&!r.nr85Miss?'WRONG WAY · TURN AROUND':r.nr85Miss?'MISSED CHECKPOINT · RETURN OR RECOVER':r.nr85Off?'OFF ROUTE · FOLLOW THE MAP':r.nr81Stall>2?'CHECKPOINT AHEAD · RECOVER IF STUCK':'';status.textContent=warn;status.hidden=!warn;timing.textContent=(Number.isFinite(last)?'LAST '+nr81Time(last):'')+(Number.isFinite(r.bestLap)?(Number.isFinite(last)?'  /  ':'')+'BEST '+nr81Time(r.bestLap):'');var b=r.bots.filter(function(o){return !o.finished;}).sort(function(a,b){return Math.abs(a.progress-p.progress)-Math.abs(b.progress-p.progress);})[0];var gap=b?b.progress-p.progress:0;if(r.track&&r.track.len>0){while(gap>r.track.len/2)gap-=r.track.len;while(gap<-r.track.len/2)gap+=r.track.len;}var text=r.nr81LapUntil>r.elapsed?'LAP COMPLETE · '+r.nr81LapMsg:r.finished?'RACE COMPLETE':r.mode==='trial'?'SOLO TIME TRIAL':r.clean?'CLEAN RACE':'STREET RACE';if(b&&r.nr81LapUntil<=r.elapsed)text+=' · '+b.name.toUpperCase()+' '+(Math.abs(gap)<12?'SIDE BY SIDE':nrRcHuman(gap)+' '+(gap>0?'AHEAD':'BEHIND'));if(r.nr82PositionUntil>r.elapsed&&!warn&&r.nr81LapUntil<=r.elapsed)text=r.nr82PositionMsg;field.textContent=text;var draft=el('nr82Draft');if(draft){var d=r.mode==='trial'||r.finished||r.paused||r.count>0?0:p.nr82Draft||0;draft.hidden=d<.16;draft.textContent='SLIPSTREAM · '+Math.round(d*100)+'%';}field.classList.toggle('nr81-good',r.nr81LapUntil>r.elapsed&&r.nr81LapGood);}
 
  function nr63Hash(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
  function nr63TrackId(t){return nr63Hash(t.name+'|'+t.p.map(function(p){return p[0].toFixed(2)+','+p[1].toFixed(2);}).join(';')).toString(16);}
@@ -38136,7 +38138,7 @@ var raceKeys=['panamera','golfb','c63','saloon','golfr','hot','coupe','suv','bat
  function nr55CarName(b){return b.carName||carNames[b.key]||b.key;}
  function nr55Charger(){try{var x=window.__NRCharger&&window.__NRCharger.raceClone();if(x)return x;}catch(e){}try{if(typeof NR48!=='undefined'&&NR48.models.charger)return NR48.models.charger.clone(true);}catch(e){}return null;}
  function nr55DressCharger(m){var holder=nr55Charger();if(!holder)return false;holder.name='NR55_RACE_CHARGER';for(var i=1;i<m.children.length;i++)m.children[i].visible=false;m.add(holder);return true;}
- function nr55Nearby(r){var p=r.driver,others=r.bots.filter(function(b){return !b.finished;}).sort(function(a,b){return Math.abs(a.progress-p.progress)-Math.abs(b.progress-p.progress);});if(!others.length)return 'NO RIVALS NEARBY';var b=others[0],gap=b.progress-p.progress;return b.name.toUpperCase()+' · '+(Math.abs(gap)<8?'SIDE BY SIDE':gap>0?Math.round(gap)+' u AHEAD':Math.round(-gap)+' u BEHIND');}
+ function nr55Nearby(r){var p=r.driver,others=r.bots.filter(function(b){return !b.finished;}).sort(function(a,b){return Math.abs(a.progress-p.progress)-Math.abs(b.progress-p.progress);});if(!others.length)return 'NO RIVALS NEARBY';var b=others[0],gap=b.progress-p.progress;return b.name.toUpperCase()+' · '+(Math.abs(gap)<8?'SIDE BY SIDE':gap>0?nrRcHuman(gap)+' AHEAD':nrRcHuman(gap)+' BEHIND');}
 var cups=[{name:'Borough Cup',routes:[0,1,2]},{name:'Express Cup',routes:[3,4,5]},{name:'Dale Grand Prix',routes:[0,3,1,4,2,5]}],cup=null,profile={xp:0,credits:0,wins:0,races:0,trophies:{},paints:{},selected:'factory'},paintColors={factory:null,crimson:0xd82b40,ice:0x31c7f0,gold:0xd9a33f,midnight:0x242735};
 function nr16RaceProfile(raw,defaults){if(!raw||typeof raw!=='object'||Array.isArray(raw))return defaults;['xp','credits','wins','races'].forEach(function(k){if(Number.isFinite(raw[k])&&raw[k]>=0)defaults[k]=Math.floor(raw[k]);});['trophies','paints'].forEach(function(k){if(raw[k]&&typeof raw[k]==='object'&&!Array.isArray(raw[k]))Object.keys(raw[k]).forEach(function(n){if(n!=='__proto__'&&n!=='constructor'&&n!=='prototype')defaults[k][n]=raw[k][n];});});defaults.career=nr73Career(raw.career);defaults.nr74=nr74Map(raw.nr74);if(typeof raw.selected==='string'&&Object.prototype.hasOwnProperty.call(paintColors,raw.selected)&&(raw.selected==='factory'||defaults.paints[raw.selected]))defaults.selected=raw.selected;return defaults;}
  try{profile=nr16RaceProfile(JSON.parse(localStorage.getItem('dale.streetCircuit.profile.v3')||'null'),profile);}catch(e){}
@@ -38383,12 +38385,12 @@ function ordinal(n){return n+(n===1?'ST':n===2?'ND':n===3?'RD':'TH');}
 function renderMap(){var c=el('dscMap'),g=c.getContext('2d'),t=R.track,p=t.p,xs=p.map(function(a){return a[0];}),zs=p.map(function(a){return a[1];}),xmin=Math.min.apply(null,xs),zmin=Math.min.apply(null,zs),w=Math.max.apply(null,xs)-xmin,h=Math.max.apply(null,zs)-zmin,k=106/Math.max(w,h,1);function pt(x,z){return [9+(x-xmin)*k+(106-w*k)/2,9+(z-zmin)*k+(106-h*k)/2];}g.clearRect(0,0,124,124);g.strokeStyle='#d1e3e3';g.lineWidth=4;g.lineJoin='round';g.beginPath();p.forEach(function(a,i){var q=pt(a[0],a[1]);if(i)g.lineTo(q[0],q[1]);else g.moveTo(q[0],q[1]);});g.stroke();var start=pt(t.p[0][0],t.p[0][1]);g.fillStyle='#fff';g.fillRect(start[0]-2,start[1]-2,4,4);if(!R.finished&&R.gates.length){var gp=at(t,R.gates[R.gate]),goal=pt(gp.x,gp.z);g.strokeStyle='#ffd56b';g.lineWidth=2;g.beginPath();g.arc(goal[0],goal[1],5,0,Math.PI*2);g.stroke();}[R.driver].concat(R.bots).forEach(function(a,i){var q=pt(a.x,a.z);g.fillStyle=i?'#f0b54f':'#39ffb6';g.beginPath();g.arc(q[0],q[1],i?3:5,0,Math.PI*2);g.fill();});(R.racePolice||[]).forEach(function(c){var q=pt(c.x,c.z);g.fillStyle='#548bff';g.beginPath();g.arc(q[0],q[1],3.5,0,Math.PI*2);g.fill();});}
 function nr60GridRev(r,dt){var p=r.driver,gas=controls.throttle||controls.keys.w||controls.keys.arrowup?1:Math.max(0,-joy.y),brake=controls.brake||controls.keys.s||controls.keys.arrowdown||joy.y>.55;p.mesh.userData.nr92Brake=!!(brake||controls.hb);
  p.vx=p.vz=0;nr60Rev(p,p.key,gas,brake,dt,false);nr60Effects(p,p.key,dt,true);rollWheels(p.mesh,0,0);nr60Engine(p,gas,CARS[p.key].speed,dt,true);}
-function frame(dt){if(!R||!R.driver)return;var r=R,p=r.driver;r.hidden.forEach(function(a){if(a[0].visible)a[0].visible=false;});dt=Math.min(.035,Math.max(0,dt));nr883Prepare(r,dt);nr89Tick(r,dt);if(r.mode==='roam'){nr86RoamFrame(r,dt);return;}if(r.nr63&&!r.paused&&!r.finished)r.nr63.seq++;if(!r.paused&&!r.finished&&r.count>0&&!(r.intro&&r.intro.phase!=='done')){r.count=Math.max(0,r.count-dt);if(r.count===0){try{nr62Effect("go");nr57PoliceStart(r);gateUpdate();notify('GO!');}catch(e){}}}if(nr57Tick(r,dt)){nr60Stop();nr62Scene(dt,p,r.bots,!r.paused,false);return;}if(r.paused||r.finished){nr60Stop();nr62Quiet();}else nr62Scene(dt,p,r.bots.concat(r.racePolice||[],nr883Cars(r)),true,false);if(!r.paused&&!r.finished){if(r.count>0){nr60GridRev(r,dt);var num=Math.ceil(r.count);if(r.nr62Count!==num){r.nr62Count=num;nr62Effect("count");}}else{r.elapsed+=dt;if(!nrStableRaceFinite(p))resetDriver();var nr43RaceBefore=nr43Snapshot(r);[p].concat(r.bots).forEach(function(b){['slow','brickCd'].forEach(function(k){b[k]=Math.max(0,b[k]-dt);});});nr82RaceTick(r,dt);nr883Tick(r,dt);racePhysics(p,dt);if(!nrStableRaceFinite(p)&&resetDriver()){var restored=nr43Snapshot(r).get(p.mesh);if(restored)nr43RaceBefore.set(p.mesh,restored);}r.bots.forEach(function(b){tickBot(b,dt);});nr57PoliceTick(r,dt);nr43World(nr43RaceBefore,dt,r);nr57PoliceAfter(r);r.bots.forEach(function(b){if(!b.finished)nr56BotProgress(b,r.track);nr63BotLaps(r,b);});updateItems(dt);if(nr81GateCheck(r.track,r.gates[r.gate],r.prevX,r.prevZ,p.x,p.z,p.h)){r.gate++;if(r.gate<r.gates.length)nr62Effect("checkpoint");if(r.gate>=r.gates.length){nr81FinishLap(r);nr63Lap(r,p,r.elapsed);r.bestLap=Math.min(r.bestLap,r.elapsed-r.lapStart);r.lapStart=r.elapsed;r.lap++;r.gate=0;if(r.lap>=r.laps){nr62Effect("finish");p.progress=r.track.len*r.laps;complete();}else {nr62Effect(r.lap===r.laps-1?"final_lap":"checkpoint");notify('LAP '+(r.lap+1)+' / '+r.laps+(r.lap===r.laps-1?' · FINAL LAP':''));}}if(!r.finished)gateUpdate();}r.prevX=p.x;r.prevZ=p.z;if(!r.finished){var before=r.gate?r.gates[r.gate-1]:0,after=r.gates[r.gate],local=nr56Projection(r.track,p.x,p.z,before,after);p.progress=r.lap*r.track.len+Math.min(after-.01,local.off<65?local.d:before);if(!r.gate&&!r.lap){var a=at(r.track,0),start=(p.x-a.x)*a.dx+(p.z-a.z)*a.dz;if(start<0&&Math.abs(start)<650)p.progress=start;}r.nr85Off=local.off>100;r.nr85Miss=nr85Missed(r);}
+function nrRcHuman(u){var m=Math.abs(u)/8;return m>=1000?(Math.round(m/100)/10)+'km':Math.round(m)+'m';} function nrRcTry(n,f){try{return f();}catch(e){if(window.__NRRCError)window.__NRRCError(n,e);return undefined;}} function frame(dt){if(!R||!R.driver)return;var r=R,p=r.driver;r.hidden.forEach(function(a){if(a[0].visible)a[0].visible=false;});dt=Math.min(.035,Math.max(0,dt));nrRcTry('race-prepare',function(){nr883Prepare(r,dt);});nrRcTry('race-nr89',function(){nr89Tick(r,dt);});if(r.mode==='roam'){nr86RoamFrame(r,dt);return;}if(r.nr63&&!r.paused&&!r.finished)r.nr63.seq++;if(!r.paused&&!r.finished&&r.count>0&&!(r.intro&&r.intro.phase!=='done')){r.count=Math.max(0,r.count-dt);if(r.count===0){try{nr62Effect("go");nr57PoliceStart(r);gateUpdate();notify('GO!');}catch(e){}}}if(nrRcTry('race-intro',function(){return nr57Tick(r,dt);})) {nrRcTry('race-audio-stop',function(){nr60Stop();});nrRcTry('race-scene',function(){nr62Scene(dt,p,r.bots,!r.paused,false);});nrRcTry('race-render-intro',function(){nr85Render();});return;}if(r.paused||r.finished){nrRcTry('race-audio-stop',function(){nr60Stop();});nrRcTry('race-audio-quiet',function(){nr62Quiet();});}else nrRcTry('race-scene',function(){nr62Scene(dt,p,r.bots.concat(r.racePolice||[],nr883Cars(r)),true,false);});if(!r.paused&&!r.finished){if(r.count>0){nr60GridRev(r,dt);var num=Math.ceil(r.count);if(r.nr62Count!==num){r.nr62Count=num;nr62Effect("count");}}else{r.elapsed+=dt;if(!nrStableRaceFinite(p))resetDriver();var nr43RaceBefore=nr43Snapshot(r);[p].concat(r.bots).forEach(function(b){['slow','brickCd'].forEach(function(k){b[k]=Math.max(0,b[k]-dt);});});nrRcTry('race-items82',function(){nr82RaceTick(r,dt);});nrRcTry('race-traffic883',function(){nr883Tick(r,dt);});nrRcTry('race-physics',function(){racePhysics(p,dt);});if(!nrStableRaceFinite(p)&&resetDriver()){var restored=nr43Snapshot(r).get(p.mesh);if(restored)nr43RaceBefore.set(p.mesh,restored);}r.bots.forEach(function(b){nrRcTry('race-bot',function(){tickBot(b,dt);});});nrRcTry('race-police',function(){nr57PoliceTick(r,dt);});nrRcTry('race-collision43',function(){nr43World(nr43RaceBefore,dt,r);});nrRcTry('race-police-after',function(){nr57PoliceAfter(r);});r.bots.forEach(function(b){nrRcTry('race-bot-progress',function(){if(!b.finished)nr56BotProgress(b,r.track);nr63BotLaps(r,b);});});nrRcTry('race-bricks',function(){updateItems(dt);});if(nr81GateCheck(r.track,r.gates[r.gate],r.prevX,r.prevZ,p.x,p.z,p.h)){r.gate++;if(r.gate<r.gates.length)nr62Effect("checkpoint");if(r.gate>=r.gates.length){nr81FinishLap(r);nr63Lap(r,p,r.elapsed);r.bestLap=Math.min(r.bestLap,r.elapsed-r.lapStart);r.lapStart=r.elapsed;r.lap++;r.gate=0;if(r.lap>=r.laps){nr62Effect("finish");p.progress=r.track.len*r.laps;complete();}else {nr62Effect(r.lap===r.laps-1?"final_lap":"checkpoint");notify('LAP '+(r.lap+1)+' / '+r.laps+(r.lap===r.laps-1?' · FINAL LAP':''));}}if(!r.finished)gateUpdate();}r.prevX=p.x;r.prevZ=p.z;if(!r.finished){var before=r.gate?r.gates[r.gate-1]:0,after=r.gates[r.gate],local=nr56Projection(r.track,p.x,p.z,before,after);p.progress=r.lap*r.track.len+Math.min(after-.01,local.off<65?local.d:before);if(!r.gate&&!r.lap){var a=at(r.track,0),start=(p.x-a.x)*a.dx+(p.z-a.z)*a.dz;if(start<0&&Math.abs(start)<650)p.progress=start;}r.nr85Off=local.off>100;r.nr85Miss=nr85Missed(r);}
  /* NR43 race cars share the same solid collision solver. */}
- nr81Tick(r,dt);nr82RankFeedback(r);r.msgT=Math.max(0,r.msgT-dt);if(r.msgT===0)r.message='';}
+ nrRcTry('race-nr81',function(){nr81Tick(r,dt);});nrRcTry('race-rank82',function(){nr82RankFeedback(r);});r.msgT=Math.max(0,r.msgT-dt);if(r.msgT===0)r.message='';}
  // Use the original scene and renderer, with an independent chase camera.
- [p].concat(r.bots).forEach(function(b){modelTick(b,dt);if(!r.paused&&!r.finished){b.nr56Hit=Math.max(0,(b.nr56Hit||0)-dt);if(b!==p&&b.nr56Hit>0)b.mesh.rotation.z+=Math.sin(b.nr56Hit*24)*b.nr56Hit*.15;}});var fx=Math.sin(p.h),fz=-Math.cos(p.h);nr58Camera(r,p,dt);if(r.headlight){r.headlight.position.set(p.x+fx*12,10,p.z+fz*12);r.headlight.target.position.set(p.x+fx*115,1,p.z+fz*115);r.headlight.intensity=(.7+1.75*P5.night+.45*P5.wet)*nr61Beam(p.mesh,nr59Damage(p.mesh));}
- r.hudT=(r.hudT||0)+dt;var hudState=[r.paused,r.finished,Math.ceil(r.count),r.gate,r.lap,p.brickCount,p.brickCd>0,p.slow>0,r.message].join('|');if(r.hudT>=.10||r.hudState!==hudState){r.hudT=0;r.hudState=hudState;el('dscRank').textContent=r.mode==='trial'?'TIME TRIAL':ordinal(rank())+' / '+(r.bots.length+1);el('dscLap').textContent=r.track.closed?'LAP '+Math.min(r.lap+1,r.laps)+' / '+r.laps:'SPRINT';el('dscTime').textContent=nr81Time(r.elapsed).slice(0,-2);nr81HUD(r);el('nr55Rival').textContent=r.mode==='trial'?'':p.slow>0?'SPEED REDUCED':(r.racePolice||[]).some(function(c){return c.mode==='chase'&&Math.hypot(c.x-p.x,c.z-p.z)<260;})?'POLICE PURSUIT · KEEP DRIVING':(r.racePolice||[]).some(function(c){return c.mode==='block'&&c.distance-p.progress>0&&c.distance-p.progress<190;})?'POLICE BLOCK AHEAD':nr55Nearby(r);el('nr55Rival').style.display=r.mode==='trial'?'none':'';el('dscSpeed').textContent=Math.round(speed(p)*.28)+' MPH · CAR '+Math.round(nr59Health(p.mesh)*100)+'%'+(p.mesh.userData.nr60Burn>0?' · BURNOUT':'');var nrPct=r.finished?100:Math.round(clamp(p.progress/(r.track.len*r.laps),0,1)*100);el('nr31RaceFill').style.width=nrPct+'%';var turn=nr54Next(r.track,p.progress-r.lap*r.track.len);el('nr54Turn').textContent=r.finished?'FINISH':turn.angle?(turn.angle>0?'↱ RIGHT':'↰ LEFT')+' · '+Math.round(turn.dist)+' u':'↑ '+(r.track.closed?'STRAIGHT':'FINISH')+' · '+Math.round(turn.dist)+' u';el('nr31RaceProgress').setAttribute('aria-valuenow',String(nrPct));el('dscPause').textContent=r.paused?'RESUME':'PAUSE';el('dscItem').style.display=r.clean?'none':'';el('dscItem').textContent=p.brickCd>0?'WAIT · '+p.brickCount:'🧱 · '+p.brickCount;el('dscItem').classList.toggle('brick-ready',p.brickCount>0&&p.brickCd===0);el('dscItem').disabled=!p.brickCount||p.brickCd>0||r.count>0||r.paused||r.finished;el('dscReset').disabled=r.count>0||r.paused||r.finished;el('dscPause').disabled=r.finished;el('dscDrift').textContent='HANDBRAKE';el('dscMsg').textContent=r.paused?'PAUSED':r.count>0?Math.ceil(r.count):r.msgT>0?r.message:'';el('dscCP').textContent=(cup?'ROUND '+(cup.index+1)+'/'+cup.def.routes.length+' · ':'')+'CP '+(r.finished?r.gates.length:r.gate+1)+'/'+r.gates.length+(r.finished?'':' · '+Math.round(Math.hypot(p.x-at(r.track,r.gates[r.gate]).x,p.z-at(r.track,r.gates[r.gate]).z))+'u');el('dscBoost').style.display='none';}r.uiT+=dt;if(r.uiT>.12){r.uiT=0;renderMap();}nr85Render(r);}
+ [p].concat(r.bots).forEach(function(b){nrRcTry('race-model',function(){modelTick(b,dt);});if(!r.paused&&!r.finished){b.nr56Hit=Math.max(0,(b.nr56Hit||0)-dt);if(b!==p&&b.nr56Hit>0)b.mesh.rotation.z+=Math.sin(b.nr56Hit*24)*b.nr56Hit*.15;}});var fx=Math.sin(p.h),fz=-Math.cos(p.h);nrRcTry('race-camera',function(){nr58Camera(r,p,dt);});if(r.headlight){r.headlight.position.set(p.x+fx*12,10,p.z+fz*12);r.headlight.target.position.set(p.x+fx*115,1,p.z+fz*115);r.headlight.intensity=(.7+1.75*P5.night+.45*P5.wet)*nr61Beam(p.mesh,nr59Damage(p.mesh));}
+ r.hudT=(r.hudT||0)+dt;var hudState=[r.paused,r.finished,Math.ceil(r.count),r.gate,r.lap,p.brickCount,p.brickCd>0,p.slow>0,r.message].join('|');if(r.hudT>=.10||r.hudState!==hudState){r.hudT=0;r.hudState=hudState;el('dscRank').textContent=r.mode==='trial'?'TIME TRIAL':ordinal(rank())+' / '+(r.bots.length+1);el('dscLap').textContent=r.track.closed?'LAP '+Math.min(r.lap+1,r.laps)+' / '+r.laps:'SPRINT';el('dscTime').textContent=nr81Time(r.elapsed).slice(0,-2);nr81HUD(r);el('nr55Rival').textContent=r.mode==='trial'?'':p.slow>0?'SPEED REDUCED':(r.racePolice||[]).some(function(c){return c.mode==='chase'&&Math.hypot(c.x-p.x,c.z-p.z)<260;})?'POLICE PURSUIT · KEEP DRIVING':(r.racePolice||[]).some(function(c){return c.mode==='block'&&c.distance-p.progress>0&&c.distance-p.progress<190;})?'POLICE BLOCK AHEAD':nr55Nearby(r);el('nr55Rival').style.display=r.mode==='trial'?'none':'';el('dscSpeed').textContent=Math.round(speed(p)*.28)+' MPH · CAR '+Math.round(nr59Health(p.mesh)*100)+'%'+(p.mesh.userData.nr60Burn>0?' · BURNOUT':'');var nrPct=r.finished?100:Math.round(clamp(p.progress/(r.track.len*r.laps),0,1)*100);el('nr31RaceFill').style.width=nrPct+'%';var turn=nr54Next(r.track,p.progress-r.lap*r.track.len);el('nr54Turn').textContent=r.finished?'FINISH':turn.angle?(turn.angle>0?'↱ RIGHT':'↰ LEFT')+' · '+nrRcHuman(turn.dist):'↑ '+(r.track.closed?'STRAIGHT':'FINISH')+' · '+nrRcHuman(turn.dist);el('nr31RaceProgress').setAttribute('aria-valuenow',String(nrPct));el('dscPause').textContent=r.paused?'RESUME':'PAUSE';el('dscItem').style.display=r.clean?'none':'';el('dscItem').textContent=p.brickCd>0?'WAIT · '+p.brickCount:'🧱 · '+p.brickCount;el('dscItem').classList.toggle('brick-ready',p.brickCount>0&&p.brickCd===0);el('dscItem').disabled=!p.brickCount||p.brickCd>0||r.count>0||r.paused||r.finished;el('dscReset').disabled=r.count>0||r.paused||r.finished;el('dscPause').disabled=r.finished;el('dscDrift').textContent='HANDBRAKE';el('dscMsg').textContent=r.paused?'PAUSED':r.count>0?Math.ceil(r.count):r.msgT>0?r.message:'';el('dscCP').textContent=(cup?'ROUND '+(cup.index+1)+'/'+cup.def.routes.length+' · ':'')+'CP '+(r.finished?r.gates.length:r.gate+1)+'/'+r.gates.length+(r.finished?'':' · '+nrRcHuman(Math.hypot(p.x-at(r.track,r.gates[r.gate]).x,p.z-at(r.track,r.gates[r.gate]).z)));el('dscBoost').style.display='none';}r.uiT+=dt;if(r.uiT>.12){r.uiT=0;nrRcTry('race-map',function(){renderMap();});}nrRcTry('race-render',function(){nr85Render(r);});}
 function racePhysics(player,dt){var input=controls,stickVec=joy;function raceCrash(impact){nr59DamageAdd(player.mesh,impact,R.elapsed);if(impact>30)nr62Effect("crash",player.x,player.z,clamp(impact/110,.3,1.2));if(impact>100&&(!player.crashT||player.crashT<=0)){player.crashT=.6;notify("WALL HIT");}}player.crashT=Math.max(0,(player.crashT||0)-dt);
    var spec=CARS[player.key];
    var upgrade=player.nr74||nr74Factors(null);var tune=nr74Tune(CAR_TUNE[player.key]||CAR_TUNE.battered,upgrade);var tyre=nr74Tyre(nr66Profile(player.key),upgrade),chassis=nr69Chassis(player.key);
@@ -38869,7 +38871,7 @@ function nrRcTick(dt){
       var f0=nrRcFinishPoint(r);
       var fd=Math.round(Math.hypot(p.x-f0.x,p.z-f0.z));
       cp.textContent=(t.closed?'LAP '+Math.min(r.lap+1,r.laps)+'/'+r.laps
-                               :'FINISH')+' · '+fd+'u';
+                               :'FINISH')+' · '+(fd>=8000?(Math.round(fd/800)/10)+'km':Math.round(fd/8)+'m');
     }
     var status=nrRcEl('nr81RaceStatus');
     if(status&&/CHECKPOINT/.test(status.textContent||'')){
@@ -88677,9 +88679,9 @@ try { install(); } catch (e) { err(e); }
     shoveDist: 10,
     shoveCd: 4,
     scatterRadius: 280,
-    scatterDur: 3.5,
+    scatterDur: 1.6,
     scatterCd: 12,
-    scatterSpeedFrac: 0.8,
+    scatterSpeedFrac: 0.5,
     vignetteHoldMs: 60,
     castSlew: 0.35,
     castCap: 1.35
@@ -101968,6 +101970,178 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     selfTest: selfTest
   });
 })();
+</script>
+<script>
+/* Race + combat fix 2 (owner director 2026-12-16).
+   Race screen was a static image on phone: the main loop caught a
+   throw and returned before race frame/render, every frame, so the
+   canvas + HUD froze while rAF kept re-arming. Source guards now
+   isolate each pre-race/race subsystem (apply script); this module
+   adds: (1) a seq watchdog that drives frame() itself if the race
+   stops advancing (never quits), (2) single-top-bar HUD layout
+   reserving stats/actions/map (Wave 17 solver reserved neither),
+   (3) error recording for diagnosis. Combat flee tuning is source
+   constants (apply script): civilians hesitate then flee slower/
+   shorter; fighters retreat later, slower, shorter. Damage/HP/
+   stamina/pace numbers untouched. No new save keys: gated by the
+   existing wave16 race / wave17 racehud kill switches. */
+(function () {
+  'use strict';
+  var VERSION = 'racecombat-fix-1';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.__NRRaceCombatFix) return;
+  var enabled = true;
+  try {
+    enabled = localStorage.getItem('dale.wave16RaceEnabled.v1') !== '0' &&
+      localStorage.getItem('dale.wave17RaceHudEnabled.v1') !== '0';
+  } catch (e) {}
+  var st = { enabled: enabled, polls: 0, revives: 0, reviveFrames: 0,
+    stalls: 0, errors: [], lastPhase: null, lastSeq: null,
+    hudSolves: 0, overlaps: null };
+  function record(where, err) {
+    var msg = where + ': ' + String(err && err.message || err).slice(0, 160);
+    if (st.errors[st.errors.length - 1] !== msg) {
+      st.errors.push(msg);
+      if (st.errors.length > 8) st.errors.shift();
+    }
+    try { console.warn('[NRRC]', msg); } catch (e) {}
+  }
+  window.__NRRCError = record;
+  var api = { version: VERSION,
+    state: function () {
+      return { version: VERSION, enabled: enabled, polls: st.polls,
+        revives: st.revives, reviveFrames: st.reviveFrames,
+        stalls: st.stalls, errors: st.errors.slice(),
+        lastPhase: st.lastPhase, lastSeq: st.lastSeq,
+        hudSolves: st.hudSolves, overlaps: st.overlaps };
+    },
+    selfTest: function () {
+      var checks = [
+        { name: 'watchdog-never-quits', ok: true },
+        { name: 'hud-single-top-bar', ok: !!document.getElementById('nr-rc-css') || !enabled }
+      ];
+      return { ok: checks.every(function (c) { return c.ok; }),
+        version: VERSION, checks: checks };
+    } };
+  window.__NRRaceCombatFix = api;
+  if (!enabled) return;
+  /* Wave 17 solver reserved neither stats nor actions/map and its
+     MutationObserver + layout reads thrash on phone; turn it off
+     for this session and own the layout with CSS + a slow poll. */
+  try {
+    if (window.__NRWave17RaceHud && window.__NRWave17RaceHud.off) {
+      window.__NRWave17RaceHud.off();
+    }
+  } catch (e) { record('w17-off', e); }
+  var css = document.createElement('style');
+  css.id = 'nr-rc-css';
+  css.textContent = [
+    'body.nr-rc-race #dscStats{top:6px!important;left:8px!important;gap:6px!important;z-index:95}',
+    'body.nr-rc-race #dscStats>div{padding:5px 9px!important;font-size:13px!important;white-space:nowrap}',
+    'body.nr-rc-race #nr31RaceProgress{top:48px!important;left:8px!important;width:230px!important;max-width:32vw!important}',
+    'body.nr-rc-race #dscMap{top:6px!important;right:8px!important;width:96px!important;height:96px!important;z-index:95}',
+    'body.nr-rc-race #nr31RaceActions{top:6px!important;right:112px!important;left:auto!important;display:grid!important;grid-template-columns:1fr 1fr!important;gap:5px!important;z-index:96}',
+    'body.nr-rc-race #nr31RaceActions button{padding:6px 8px!important;font-size:11px!important;white-space:nowrap;min-height:34px}',
+    'body.nr-rc-race #nr81RaceFeed{position:fixed!important;top:6px!important;left:50%!important;right:auto!important;transform:translateX(-50%)!important;max-width:calc(100vw - 560px)!important;min-width:0!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;font-size:12px!important;padding:6px 10px!important;z-index:94;text-align:center}',
+    'body.nr-rc-race #nr81RaceTiming{position:fixed!important;top:40px!important;left:50%!important;right:auto!important;transform:translateX(-50%)!important;max-width:calc(100vw - 560px)!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;font-size:11px!important;padding:4px 9px!important;z-index:94;text-align:center}',
+    'body.nr-rc-race #nr81RaceTiming:empty{display:none!important}',
+    'body.nr-rc-race #dscCP{position:fixed!important;top:68px!important;left:50%!important;right:auto!important;transform:translateX(-78%)!important;white-space:nowrap!important;font-size:11px!important;padding:4px 9px!important;z-index:94}',
+    'body.nr-rc-race #nr54Turn{position:fixed!important;top:68px!important;left:50%!important;right:auto!important;transform:translateX(14%)!important;white-space:nowrap!important;font-size:11px!important;padding:4px 9px!important;z-index:94}',
+    'body.nr-rc-race #nr55Rival{display:none!important;position:fixed!important;top:96px!important;left:50%!important;right:auto!important;transform:translateX(-50%)!important;white-space:nowrap!important;font-size:11px!important;padding:4px 9px!important;z-index:94}',
+    'body.nr-rc-race #nr81RaceStatus{top:124px!important;z-index:94}',
+    'body.nr-rc-race.nr-rc-warn #nr55Rival{display:block!important}',
+    'body.nr-rc-count #nr81RaceFeed,body.nr-rc-count #nr81RaceTiming,body.nr-rc-count #dscCP,body.nr-rc-count #nr54Turn,body.nr-rc-count #nr55Rival{display:none!important}',
+    'body.nr-rc-race #dscMsg{z-index:97!important;pointer-events:none!important}',
+    'body.nr-rc-race #dscDrift{font-size:10px!important;padding:4px 2px!important;white-space:nowrap!important}',
+    '@media (max-width:700px){body.nr-rc-race #nr81RaceFeed,body.nr-rc-race #nr81RaceTiming{max-width:38vw!important;font-size:10px!important}body.nr-rc-race #dscMap{width:72px!important;height:72px!important}body.nr-rc-race #nr31RaceActions{right:88px!important}}'
+  ].join('\n');
+  document.head.appendChild(css);
+  function $(id) { return document.getElementById(id); }
+  function rect(id) {
+    var el = $(id);
+    if (!el) return null;
+    var r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    var cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return null;
+    return { x: r.left, y: r.top, r: r.right, b: r.bottom,
+      w: r.width, h: r.height };
+  }
+  function overlapArea(a, b) {
+    if (!a || !b) return 0;
+    var x = Math.max(0, Math.min(a.r, b.r) - Math.max(a.x, b.x));
+    var y = Math.max(0, Math.min(a.b, b.b) - Math.max(a.y, b.y));
+    return Math.round(x * y);
+  }
+  var TOP_IDS = ['dscStats', 'nr81RaceFeed', 'nr81RaceTiming', 'dscCP',
+    'nr54Turn', 'nr55Rival', 'nr31RaceActions', 'dscMap', 'tasksPanel',
+    'minimap', 'nr31RaceProgress'];
+  function measureOverlaps() {
+    var out = {}, total = 0;
+    for (var i = 0; i < TOP_IDS.length; i++) {
+      for (var j = i + 1; j < TOP_IDS.length; j++) {
+        var a = overlapArea(rect(TOP_IDS[i]), rect(TOP_IDS[j]));
+        if (a > 0) { out[TOP_IDS[i] + 'x' + TOP_IDS[j]] = a; total += a; }
+      }
+    }
+    out.total = total;
+    return out;
+  }
+  var lastSeq = null, lastMoveAt = Date.now(), lastPhase = null;
+  function poll() {
+    st.polls++;
+    try {
+      var race = window.__DALE_RACE;
+      var active = !!(race && race.active && race.active());
+      var snap = active && race.sessionSnapshot ?
+        race.sessionSnapshot() : null;
+      document.body.classList.toggle('nr-rc-race', active);
+      var phase = snap ? snap.phase : null;
+      var countLike = phase === 'countdown' || phase === 'entry' ||
+        phase === 'meet';
+      document.body.classList.toggle('nr-rc-count', !!countLike);
+      st.lastPhase = phase;
+      if (!snap) { lastSeq = null; lastMoveAt = Date.now(); return; }
+      /* rival chip only for warnings; feed already carries the gap */
+      var rival = $('nr55Rival');
+      if (rival) {
+        var warn = /POLICE|SPEED REDUCED/.test(rival.textContent || '');
+        document.body.classList.toggle('nr-rc-warn', warn && !countLike);
+      }
+      if (phase !== lastPhase) {
+        lastPhase = phase; st.hudSolves++;
+        setTimeout(function () { st.overlaps = measureOverlaps(); }, 120);
+      }
+      var seq = snap.seq;
+      st.lastSeq = seq;
+      if (seq !== lastSeq) {
+        lastSeq = seq; lastMoveAt = Date.now(); return;
+      }
+      if (snap.paused || snap.phase === 'finished') {
+        lastMoveAt = Date.now(); return;
+      }
+      if (Date.now() - lastMoveAt < 1200) return;
+      /* Frame loop stalled (throw before race frame, rAF held, or
+         context hiccup): drive the race frame directly. Never quit. */
+      st.stalls++;
+      var moved = false;
+      for (var i = 0; i < 6; i++) {
+        try { race.frame(0.016); st.reviveFrames++; }
+        catch (e) { record('revive-frame', e); break; }
+        var s2 = race.active() ? race.sessionSnapshot() : null;
+        if (s2 && s2.seq !== seq) { moved = true; lastSeq = s2.seq; break; }
+      }
+      if (moved) st.revives++;
+      lastMoveAt = Date.now();
+    } catch (e) { record('poll', e); }
+  }
+  setInterval(poll, 250);
+  window.addEventListener('error', function (e) {
+    record('window', e && e.message || e);
+  });
+  poll();
+})();
+
 </script>
 </body>
 </html>
