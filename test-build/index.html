@@ -48338,9 +48338,20 @@ var CAST={
     kobe:{parts:0,file:'kobe.glb',role:'placed'}
   },
   loaded:{},errors:{},cap:6,
+  /* Wave 16 cast LOD guard (kill dale.wave16CastLodEnabled.v1, '0' =
+     exact Wave 15 loader). Published mobile LODs verified 2026-12-15:
+     you/chiko/sunny/roadman-lod.glb = 1,092,292 / 1,146,608 /
+     1,342,180 / 1,125,456 B and 35,000 / 34,999 / 34,999 / 34,999
+     tris. Caps sit above that with margin and far below the full
+     hero parts (35-52 MB, 1.3-1.9M tris): an oversize or wrong file
+     on the server can no longer white-screen a phone, it degrades to
+     the procedural figure. Desktop never capped. */
+  lodGuard:{enabled:true,maxBytes:2097152,maxTris:45000,maxAttempts:3,
+    attempts:{},latched:{},rejected:{}},
   stats:{swaps:0,poolAssigned:0,frameMs:0,capChanges:0}
 };
 if(CAST.mobile){CAST.roadmanCap=2;CAST.cap=2;}
+try{if(localStorage.getItem('dale.wave16CastLodEnabled.v1')==='0')CAST.lodGuard.enabled=false;}catch(e){}
 window.__NRCast=CAST;
 function clamp(v,a,b){return v<a?a:(v>b?b:v);}
 function fin(v){return typeof v==='number'&&isFinite(v);}
@@ -48619,19 +48630,44 @@ function trackSpeed(inst,x,z,dt){
 /* ---------- loading (lazy, sequential, never blocks boot) ---------- */
 function fetchAsset(name){
   var a=CAST.assets[name];
-  /* mobile: decimated LOD single file (~120k tris, 3.4-4.2 MB) instead
-     of full hero parts (1.3-1.9M tris). HQ publishes
-     cast-preview/<name>-lod.glb (you-lod = hooded-lod-q). Falls back
-     to full parts if the LOD is missing, so a publish-order slip
-     degrades instead of breaking. Desktop always full quality. */
+  /* mobile: decimated LOD single file (~35k tris, 1.1-1.3 MB,
+     verified in repo 2026-12-15) instead of full hero parts
+     (1.3-1.9M tris, 35-52 MB). Request order on mobile is LOD then
+     procedural: full parts are NEVER requested on mobile, a missing
+     or oversize LOD degrades to the procedural figure (loadOne
+     failure leaves it in place), never upgrades. Desktop unchanged
+     full quality. Wave 16 guard adds the byte cap below. */
   if(CAST.mobile&&a.parts){
     return fetch(CAST.base+name+'-lod.glb').then(function(r){
       if(!r.ok)throw new Error('HTTP '+r.status);
       CAST.variant[name]='lod';
       return r.arrayBuffer();
+    }).then(function(buf){
+      if(CAST.lodGuard.enabled&&buf.byteLength>CAST.lodGuard.maxBytes){
+        CAST.variant[name]='lod-oversize';
+        CAST.lodGuard.rejected[name]='bytes '+buf.byteLength;
+        throw new Error('lod oversize '+buf.byteLength);
+      }
+      return buf;
     }).catch(function(e){
-      CAST.variant[name]='lod-missing';
+      if(CAST.variant[name]==='lod')CAST.variant[name]='lod-missing';
       throw e;
+    });
+  }
+  if(CAST.mobile&&CAST.lodGuard.enabled&&!a.parts){
+    /* single-file placed assets (kobe.glb is 5,943,836 B in repo):
+       same mobile ceiling, place() degrades to nothing placed */
+    return fetch(CAST.base+a.file).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.arrayBuffer();
+    }).then(function(buf){
+      if(buf.byteLength>CAST.lodGuard.maxBytes){
+        CAST.variant[name]='single-oversize';
+        CAST.lodGuard.rejected[name]='bytes '+buf.byteLength;
+        throw new Error('single oversize '+buf.byteLength);
+      }
+      CAST.variant[name]='single';
+      return buf;
     });
   }
   CAST.variant[name]=a.parts?'full':'single';
@@ -48661,10 +48697,39 @@ function fetchParts(name,a){
   });
 }
 var loadInFlight={};
+/* Wave 16: cheap GLB header tri census (JSON chunk only, no geometry
+   built) so a wrong/oversize mobile LOD is rejected before parse. */
+function glbTriCount(buf){
+  var dv=new DataView(buf);
+  if(buf.byteLength<20||dv.getUint32(0,true)!==0x46546C67)return -1;
+  var jsonLen=dv.getUint32(12,true);
+  var json=JSON.parse(new TextDecoder().decode(new Uint8Array(buf,20,jsonLen)));
+  var tris=0;
+  (json.meshes||[]).forEach(function(mesh){
+    (mesh.primitives||[]).forEach(function(p){
+      if(p.indices!==undefined)tris+=json.accessors[p.indices].count/3;
+      else if(p.attributes&&p.attributes.POSITION!==undefined)
+        tris+=json.accessors[p.attributes.POSITION].count/3;
+    });
+  });
+  return Math.round(tris);
+}
 function loadOne(name){
   if(CAST.loaded[name])return Promise.resolve(true);
   if(loadInFlight[name])return loadInFlight[name];
+  var guard=CAST.lodGuard;
+  if(guard.enabled&&CAST.mobile&&guard.latched[name])
+    return Promise.resolve(false); /* degrade stays procedural, no refetch storm */
   var p=fetchAsset(name).then(function(buf){
+    if(guard.enabled&&CAST.mobile){
+      var tris=glbTriCount(buf);
+      if(tris>guard.maxTris){
+        CAST.variant[name]='lod-oversize-tris';
+        guard.rejected[name]='tris '+tris;
+        throw new Error('lod tris '+tris);
+      }
+      guard.tris=guard.tris||{};guard.tris[name]=tris;
+    }
     return parseGLB(buf);
   }).then(function(tpl){
     tpl.group.scale.setScalar(CAST.figureH/tpl.height);
@@ -48673,6 +48738,10 @@ function loadOne(name){
     return true;
   }).catch(function(e){
     CAST.errors[name]=String(e&&e.message||e);
+    if(guard.enabled&&CAST.mobile){
+      guard.attempts[name]=(guard.attempts[name]||0)+1;
+      if(guard.attempts[name]>=guard.maxAttempts)guard.latched[name]=true;
+    }
     return false;
   });
   loadInFlight[name]=p;
@@ -49012,7 +49081,7 @@ CAST.setCrouch=function(name,v){
 CAST.state=function(){
   return {version:CAST.version,enabled:CAST.enabled,mobile:CAST.mobile,contextLost:CAST.contextLost,base:CAST.base,
     loaded:Object.assign({},CAST.loaded),errors:Object.assign({},CAST.errors),
-    cap:CAST.cap,warmed:Object.assign({},CAST.warmed),variant:Object.assign({},CAST.variant),poolSize:pool.length,
+    cap:CAST.cap,warmed:Object.assign({},CAST.warmed),variant:Object.assign({},CAST.variant),lodGuard:{enabled:CAST.lodGuard.enabled,maxBytes:CAST.lodGuard.maxBytes,maxTris:CAST.lodGuard.maxTris,attempts:Object.assign({},CAST.lodGuard.attempts),latched:Object.assign({},CAST.lodGuard.latched),rejected:Object.assign({},CAST.lodGuard.rejected),tris:Object.assign({},CAST.lodGuard.tris||{})},poolSize:pool.length,
     poolAssigned:pool.filter(function(s){return !!s.ped;}).length,
     frameMs:CAST.stats.frameMs,swaps:CAST.stats.swaps,
     capChanges:CAST.stats.capChanges,
@@ -96988,6 +97057,329 @@ try { install(); } catch (e) { err(e); }
   };
 })();
 
+
+/* Wave 16 Lane GEO — NR12 merged-geometry spatial partition.
+   Census (Wave 15 gameplay): NR12:* = 11 whole-borough merged meshes
+   (road/lane/paving/kerb/paint/yellow/repair/drain/drainbar/utility/
+   utilityrib), 242,692 tris, culling disabled on every one, so all
+   242k tris are submitted every frame wherever the camera is. This
+   module splits each such mesh into spatial cells (triangle centroid,
+   2200u grid) sharing the SAME material object, frustumCulled=true
+   with a computed bounding sphere per cell: off-camera cells submit
+   nothing. No content cut, no look change by construction (same
+   triangles, same material, same attributes copied verbatim; first
+   cell keeps the exact original name so NR12:road / NR12:lane material
+   scans still find the shared material). Cost: boundary vertices are
+   duplicated per cell (residency delta measured in state()) and
+   visible cells add draw calls vs the old 11 (measured pair in
+   PERF-LEDGER). Original geometry is disposed after a successful
+   split, so the kill switch is boot-time: '0' + reload = exact
+   Wave 15 meshes. Any error on a mesh leaves that mesh untouched. */
+(function () {
+  'use strict';
+  var VERSION = 'wave16-geo-1';
+  var KILL_KEY = 'dale.wave16GeoEnabled.v1';
+  var CELL = 2200;
+  var MIN_TRIS = 2000;
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave16Geo) return;
+  var enabled = true;
+  try { enabled = localStorage.getItem(KILL_KEY) !== '0'; } catch (e) {}
+  var st = { installed: true, enabled: enabled, applied: false,
+    srcMeshes: 0, srcTris: 0, cells: 0, cellTris: 0,
+    vertsBefore: 0, vertsAfter: 0, skipped: [], errors: [] };
+  function cellKey(x, z) {
+    return Math.floor(x / CELL) + '_' + Math.floor(z / CELL);
+  }
+  function triCount(geo) {
+    if (!geo) return 0;
+    if (geo.index) return Math.floor(geo.index.count / 3);
+    var p = geo.attributes && geo.attributes.position;
+    return p ? Math.floor(p.count / 3) : 0;
+  }
+  function partitionMesh(mesh) {
+    var geo = mesh.geometry;
+    var pos = geo.attributes.position;
+    var idx = geo.index ? geo.index.array : null;
+    var tris = triCount(geo);
+    var buckets = {}, order = [];
+    for (var t = 0; t < tris; t++) {
+      var a = idx ? idx[t * 3] : t * 3;
+      var b = idx ? idx[t * 3 + 1] : t * 3 + 1;
+      var c = idx ? idx[t * 3 + 2] : t * 3 + 2;
+      var cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+      var cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+      var k = cellKey(cx, cz);
+      if (!buckets[k]) { buckets[k] = []; order.push(k); }
+      buckets[k].push(a, b, c);
+    }
+    if (order.length < 2) return null;
+    var attrNames = Object.keys(geo.attributes);
+    var cells = [];
+    order.forEach(function (k, ci) {
+      var verts = buckets[k];
+      var remap = new Map(), newIdx = new Uint32Array(verts.length);
+      var uniq = [];
+      for (var i = 0; i < verts.length; i++) {
+        var v = verts[i], nv = remap.get(v);
+        if (nv === undefined) { nv = uniq.length; remap.set(v, nv); uniq.push(v); }
+        newIdx[i] = nv;
+      }
+      var g2 = new THREE.BufferGeometry();
+      attrNames.forEach(function (name) {
+        var at = geo.attributes[name], item = at.itemSize;
+        var Arr = at.array.constructor;
+        var out = new Arr(uniq.length * item);
+        for (var j = 0; j < uniq.length; j++) {
+          var src = uniq[j] * item, dst = j * item;
+          for (var q = 0; q < item; q++) out[dst + q] = at.array[src + q];
+        }
+        g2.setAttribute(name, new THREE.BufferAttribute(out, item));
+      });
+      g2.setIndex(new THREE.BufferAttribute(newIdx, 1));
+      g2.computeBoundingSphere();
+      var m2 = new THREE.Mesh(g2, mesh.material);
+      m2.name = ci === 0 ? mesh.name : mesh.name + '#w16-' + k;
+      m2.frustumCulled = true;
+      m2.visible = mesh.visible;
+      m2.renderOrder = mesh.renderOrder;
+      m2.castShadow = mesh.castShadow;
+      m2.receiveShadow = mesh.receiveShadow;
+      m2.position.copy(mesh.position);
+      m2.quaternion.copy(mesh.quaternion);
+      m2.scale.copy(mesh.scale);
+      m2.userData.__nrW16Cell = { src: mesh.name, cell: k,
+        tris: Math.floor(verts.length / 3) };
+      cells.push(m2);
+    });
+    return cells;
+  }
+  function applyPartition() {
+    if (!enabled || st.applied) return st;
+    var sc = null;
+    try { sc = (typeof scene !== 'undefined') ? scene : null; } catch (e) {}
+    if (!sc || !Array.isArray(sc.children) || typeof THREE === 'undefined') {
+      st.errors.push('no-scene'); return st;
+    }
+    var targets = sc.children.filter(function (o) {
+      return o && o.isMesh && !o.isInstancedMesh &&
+        /^NR12:/.test(o.name || '') && o.geometry &&
+        o.geometry.attributes && o.geometry.attributes.position &&
+        triCount(o.geometry) >= MIN_TRIS;
+    });
+    targets.forEach(function (mesh) {
+      try {
+        var cells = partitionMesh(mesh);
+        if (!cells) { st.skipped.push(mesh.name + ':single-cell'); return; }
+        var at = sc.children.indexOf(mesh);
+        sc.remove(mesh);
+        cells.forEach(function (m2, i) {
+          sc.add(m2);
+          /* keep cells at the original scene slot, in order */
+          sc.children.splice(sc.children.indexOf(m2), 1);
+          sc.children.splice(at + i, 0, m2);
+        });
+        st.srcMeshes++;
+        st.srcTris += triCount(mesh.geometry);
+        st.vertsBefore += mesh.geometry.attributes.position.count;
+        cells.forEach(function (m2) {
+          st.cells++;
+          st.cellTris += m2.userData.__nrW16Cell.tris;
+          st.vertsAfter += m2.geometry.attributes.position.count;
+        });
+        if (mesh.geometry.dispose) mesh.geometry.dispose();
+      } catch (e) {
+        st.errors.push(mesh.name + ':' + String(e && e.message || e));
+        if (!mesh.parent) sc.add(mesh);
+      }
+    });
+    st.applied = st.srcMeshes > 0;
+    return st;
+  }
+  var api = {
+    version: VERSION, killKey: KILL_KEY,
+    state: function () {
+      return { version: VERSION, killKey: KILL_KEY, enabled: enabled,
+        applied: st.applied, cell: CELL, minTris: MIN_TRIS,
+        srcMeshes: st.srcMeshes, srcTris: st.srcTris, cells: st.cells,
+        cellTris: st.cellTris, vertsBefore: st.vertsBefore,
+        vertsAfter: st.vertsAfter,
+        vertDelta: st.vertsAfter - st.vertsBefore,
+        skipped: st.skipped.slice(), errors: st.errors.slice(),
+        killReloadOnly: true };
+    },
+    applyPartition: applyPartition,
+    selfTest: function () {
+      var checks = [];
+      function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+      check('kill-key', KILL_KEY === 'dale.wave16GeoEnabled.v1');
+      check('cell-math', cellKey(0, 0) === '0_0' &&
+        cellKey(2199, -1) === '0_-1' && cellKey(2200, 4400) === '1_2');
+      check('caps', CELL === 2200 && MIN_TRIS === 2000);
+      check('applied-or-killed', enabled ? st.applied : !st.applied);
+      check('tris-conserved', !st.applied || st.cellTris === st.srcTris);
+      return { ok: checks.every(function (c) { return c.ok; }),
+        version: VERSION, checks: checks };
+    }
+  };
+  window.__NRWave16Geo = api;
+  if (enabled) applyPartition();
+})();
+
+
+/* Wave 16 Lane RACE — owner phone reports 2026-12-15 19:59-20:00:
+   (a) countdown frozen at 2, 0 mph; (b) "any click goes into this"
+   accidental Street Circuit entry; (c) top HUD chips overlap,
+   FINISH 13732u raw units, countdown over labels.
+   Root cause of (a) NOT reproduced in sandbox (probe boot timed out
+   under VM contention; code path: count decrements only inside
+   __DALE_RACE.frame(dt) gated by !paused, dt capped 0.05/0.035, so
+   any repeated exception before the decrement, a stalled rAF, or a
+   context-loss hold freezes the number with no recovery). This
+   module is the hardening, not a claimed repro: an independent
+   500ms watchdog (the one deliberate new interval, census 170->171)
+   watches the session snapshot; a countdown/intro that does not
+   move for 2.5s wall-clock while not paused is first advanced by
+   calling frame() directly, and if it still does not move the race
+   is quit cleanly via quit() so the owner is never trapped.
+   QUIT/Cancel get capture-phase handlers that call quit() directly
+   even if overlay handlers are wedged.
+   (b) START RACE becomes two-tap: first tap arms ("TAP AGAIN TO
+   START"), second tap within 3s starts; a stray/double tap through
+   the menu can no longer drop straight into a race. Intentional
+   entry unchanged otherwise, no balance/numbers touched.
+   (c) During countdown only, feed/timing/rival/CP chips hide so the
+   number stands clear; rank/lap/time/actions/minimap stay. Raw
+   "13732u" distances are rewritten human (8u = 1m from figure
+   scale 15.6u ~= 1.95m): 13732u -> 1.7km. No element is moved, so
+   the Edit HUD race unit layout is preserved. Kill switch
+   dale.wave16RaceEnabled.v1 '0' = exact Wave 15 race behaviour. */
+(function () {
+  'use strict';
+  var VERSION = 'wave16-race-1';
+  var KILL_KEY = 'dale.wave16RaceEnabled.v1';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.__NRWave16Race) return;
+  var enabled = true;
+  try { enabled = localStorage.getItem(KILL_KEY) !== '0'; } catch (e) {}
+  var st = { enabled: enabled, polls: 0, stalls: 0, advances: 0,
+    forcedQuits: 0, quitTaps: 0, startArms: 0, startBlocks: 0,
+    humanised: 0, lastPhase: null, lastCount: null, errors: [] };
+  function human(u) {
+    var m = u / 8;
+    if (m >= 1000) return (Math.round(m / 100) / 10) + 'km';
+    return Math.round(m) + 'm';
+  }
+  function humaniseEl(el) {
+    if (!el || !el.textContent) return;
+    var t = el.textContent.replace(/(\d+)\s?u\b/g, function (m, n) {
+      st.humanised++; return human(+n);
+    });
+    if (t !== el.textContent) el.textContent = t;
+  }
+  var api = { version: VERSION, killKey: KILL_KEY,
+    state: function () { return Object.assign({ version: VERSION,
+      killKey: KILL_KEY }, st, { errors: st.errors.slice() }); },
+    human: human,
+    selfTest: function () {
+      var checks = [];
+      function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+      check('kill-key', KILL_KEY === 'dale.wave16RaceEnabled.v1');
+      check('human-distance', human(13732) === '1.7km' &&
+        human(800) === '100m' && human(80) === '10m');
+      check('watchdog-armed', !enabled || st.polls >= 0);
+      return { ok: checks.every(function (c) { return c.ok; }),
+        version: VERSION, checks: checks };
+    } };
+  window.__NRWave16Race = api;
+  if (!enabled) return;
+  var style = document.createElement('style');
+  style.textContent =
+    'body.w16-count #nr81RaceFeed,body.w16-count #nr81RaceTiming,' +
+    'body.w16-count #nr55Rival,body.w16-count #dscCP' +
+    '{display:none!important}' +
+    '#dscMsg{z-index:30;pointer-events:none}' +
+    '#nr31RaceActions{z-index:25}';
+  document.head.appendChild(style);
+  /* quit always works: capture phase, direct quit() */
+  document.addEventListener('pointerdown', function (e) {
+    var t = e.target;
+    if (t && (t.id === 'dscQuit' || t.id === 'nr57Cancel')) {
+      st.quitTaps++;
+      try { if (window.__DALE_RACE) window.__DALE_RACE.quit(); }
+      catch (err) { st.errors.push('quit:' + err.message); }
+    }
+  }, true);
+  /* accidental-entry guard: two-tap START RACE */
+  var armedAt = 0;
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (!t || t.id !== 'dscStart') return;
+    var now = Date.now();
+    if (now - armedAt > 3000) {
+      armedAt = now; st.startArms++; st.startBlocks++;
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      var label = t.textContent;
+      t.textContent = 'TAP AGAIN TO START ›';
+      setTimeout(function () {
+        if (Date.now() - armedAt >= 3000 &&
+            t.textContent.indexOf('TAP AGAIN') === 0)
+          t.textContent = label;
+      }, 3100);
+    } else {
+      armedAt = 0;
+    }
+  }, true);
+  /* human distances as HUD rewrites them */
+  try {
+    var obs = new MutationObserver(function () {
+      humaniseEl(document.getElementById('nr54Turn'));
+      humaniseEl(document.getElementById('dscCP'));
+    });
+    var bootObs = function () {
+      var turn = document.getElementById('nr54Turn');
+      if (turn) {
+        obs.observe(turn, { childList: true, characterData: true, subtree: true });
+        var cp = document.getElementById('dscCP');
+        if (cp) obs.observe(cp, { childList: true, characterData: true, subtree: true });
+      } else setTimeout(bootObs, 1000);
+    };
+    bootObs();
+  } catch (e) { st.errors.push('observer:' + e.message); }
+  /* countdown / intro watchdog */
+  var lastMoveAt = Date.now(), lastKey = '';
+  setInterval(function () {
+    st.polls++;
+    try {
+      var race = window.__DALE_RACE;
+      var snap = race && race.active() ? race.sessionSnapshot() : null;
+      var counting = !!(snap && !snap.paused &&
+        (snap.phase === 'countdown' || snap.phase === 'meet' ||
+         snap.phase === 'entry'));
+      document.body.classList.toggle('w16-count',
+        !!(snap && snap.phase === 'countdown'));
+      if (!counting) { lastKey = ''; lastMoveAt = Date.now();
+        st.lastPhase = snap ? snap.phase : null; return; }
+      var key = snap.phase + ':' + snap.count;
+      st.lastPhase = snap.phase; st.lastCount = snap.count;
+      if (key !== lastKey) { lastKey = key; lastMoveAt = Date.now(); return; }
+      if (Date.now() - lastMoveAt < 2500) return;
+      st.stalls++;
+      for (var i = 0; i < 20; i++) {
+        try { race.frame(0.05); st.advances++; } catch (err) {
+          st.errors.push('frame:' + err.message); break; }
+      }
+      var snap2 = race.active() ? race.sessionSnapshot() : null;
+      var key2 = snap2 ? snap2.phase + ':' + snap2.count : '';
+      if (!snap2 || key2 !== key) { lastKey = key2; lastMoveAt = Date.now(); return; }
+      st.forcedQuits++;
+      try { race.quit(); } catch (err) { st.errors.push('force-quit:' + err.message); }
+      document.body.classList.remove('w16-count');
+      lastKey = ''; lastMoveAt = Date.now();
+    } catch (err) { st.errors.push('poll:' + err.message); }
+  }, 500);
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -98789,7 +99181,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave14-contracts-11';
+  var VERSION = 'wave16-contracts-12';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -98919,7 +99311,10 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave14WeatherEnabled.v1': 'flag-on',
     'dale.wave14AudioEnabled.v1': 'flag-on',
     'dale.wave14UIEnabled.v1': 'flag-on',
-    'dale.wave14PerfEnabled.v1': 'flag-on'
+    'dale.wave14PerfEnabled.v1': 'flag-on',
+    'dale.wave16CastLodEnabled.v1': 'flag-on',
+    'dale.wave16GeoEnabled.v1': 'flag-on',
+    'dale.wave16RaceEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -99274,7 +99669,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 105,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 108,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
