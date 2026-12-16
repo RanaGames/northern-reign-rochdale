@@ -18975,6 +18975,11 @@ if(typeof SEATS!=='undefined'&&SEATS.panamera==null){SEATS.panamera=2;}
  var saveSystemEnabled=true;
  var SV_KEY='dale.save.v1',SV_BACKUP='dale.save.v1.backup';
  function svParse(raw){try{var p=JSON.parse(raw);return p&&p.version===1&&svIsObj(p.state)&&typeof p.state.day==='number'&&isFinite(p.state.day)&&p.state.day>=1?p:null;}catch(e){return null;}}
+ /* Wave 20 save lane kill: default ON, '0' = exact Wave 19. */
+ function svWave20On(){try{return localStorage.getItem('dale.wave20SaveEnabled.v1')!=='0';}catch(e){return true;}}
+ /* Wave 20 F4: envelope version of a stored primary when it is
+    from a NEWER build (>1); 0 for v1/absent/corrupt/non-numeric. */
+ function svFutureVersion(raw){try{var p=JSON.parse(raw);return (p&&typeof p.version==='number'&&isFinite(p.version)&&p.version>1)?p.version:0;}catch(e){return 0;}}
  function svWipeStorage(){localStorage.removeItem(SV_BACKUP);localStorage.removeItem(SV_KEY);}
  /* wave11-saves F2: the payload section owners should read — primary when
     it is a valid v1 envelope, else the backup when that is valid, else
@@ -18990,7 +18995,8 @@ if(typeof SEATS!=='undefined'&&SEATS.panamera==null){SEATS.panamera=2;}
  }
  var SV={alive:false,restored:false,wipedFresh:false,hasSave:false,saveDay:0,
          saves:0,lastSaveAt:0,lastReason:'',saveBytes:0,err:null,
-         recoveredBackup:false,healedPrimary:false,recoveryPending:false};
+         recoveredBackup:false,healedPrimary:false,recoveryPending:false,
+         futureGuarded:0,futureWarned:false,npcDualWrites:0};
  function svIsObj(o){return !!o&&typeof o==='object'&&!Array.isArray(o);}
  function svClone(o){try{return JSON.parse(JSON.stringify(o));}catch(e){return undefined;}}
  function svNum(v){return (typeof v==='number'&&isFinite(v))?v:undefined;}
@@ -19068,6 +19074,14 @@ if(typeof SEATS!=='undefined'&&SEATS.panamera==null){SEATS.panamera=2;}
   try{if(window.__MI94&&__MI94.saveSection){var mi94d=__MI94.saveSection();if(mi94d)sec.missions={version:1,data:mi94d};}}catch(e){}
   try{if(window.__NRPoliceKnow&&__NRPoliceKnow.saveSection){var pkd=__NRPoliceKnow.saveSection();if(pkd)sec.police={version:1,data:pkd};}}catch(e){}
   try{if(window.__NRMissionEngine&&__NRMissionEngine.saveSection){var med=__NRMissionEngine.saveSection();if(med)sec.missionEngine={version:2,data:med};}}catch(e){}
+  /* Wave 20 dual-write step: collect npcMemory here too (the
+     NM39 interceptor still rewrites the identical section at
+     write time). Gated on NM ready so a pre-restore collect
+     can never blank the stored section; when skipped, the
+     carry-over below preserves it verbatim as shipped. This
+     also puts npcMemory inside the identical-save compare,
+     so a memory-only change now persists (F8). */
+  try{if(svWave20On()&&window.__NM39&&__NM39.state&&__NM39.state().ready&&__NM39.serialize){var nmd20=__NM39.serialize();if(nmd20){sec.npcMemory={version:1,data:nmd20};SV.npcDualWrites++;}}}catch(e){}
   /* carry over sections this build does not manage (forward compatibility:
      a later stage's section survives this build's re-saves verbatim) */
   try{
@@ -19104,6 +19118,17 @@ if(typeof SEATS!=='undefined'&&SEATS.panamera==null){SEATS.panamera=2;}
   if(!saveSystemEnabled)return false;
   if(typeof S==='undefined'||!S||!S.playing)return false; /* a menu-only visit never overwrites a real save */
   try{
+   /* Wave 20 F4 future-envelope guard: a primary written by a
+      newer build (envelope version >1) is never overwritten
+      by this build's first save. Refuse, count it, warn once;
+      the future save stays byte-identical until the owner
+      updates, imports, or explicitly wipes/#fresh. Kill '0'
+      restores the Wave 19 overwrite exactly. */
+   if(svWave20On()){var fv20=0;try{fv20=svFutureVersion(localStorage.getItem(SV_KEY));}catch(e){}
+    if(fv20>1){SV.futureGuarded++;SV.err='future-save-version-'+fv20;
+     if(!SV.futureWarned){SV.futureWarned=true;
+      try{if(typeof toast==='function')toast('Save is from a newer version — not overwritten. Update to keep playing this save.');}catch(e){}}
+     return false;}}
    var st=svCollect();if(!st)return false;
    var txt=JSON.stringify({version:1,savedAt:Date.now(),state:st});
    // NR76: no disk/cloud churn on identical checkpoint; retain valid backup.
@@ -19307,7 +19332,10 @@ if(typeof SEATS!=='undefined'&&SEATS.panamera==null){SEATS.panamera=2;}
    var stored=-1;try{var r=localStorage.getItem(SV_KEY);stored=r?r.length:0;}catch(e){}
    return {alive:SV.alive,enabled:saveSystemEnabled,hasSave:SV.hasSave,restored:SV.restored,
     restoredDay:SV.restoredDay||0,recoveredBackup:!!SV.recoveredBackup,healedPrimary:!!SV.healedPrimary,recoveryPending:!!SV.recoveryPending,wipedFresh:SV.wipedFresh,saves:SV.saves,lastSaveAt:SV.lastSaveAt,
-    lastReason:SV.lastReason,saveBytes:SV.saveBytes,storedBytes:stored,err:SV.err};
+    lastReason:SV.lastReason,saveBytes:SV.saveBytes,storedBytes:stored,err:SV.err,
+    wave20SaveEnabled:svWave20On(),futureGuarded:SV.futureGuarded,
+    npcDualWrites:SV.npcDualWrites,
+    futureVersion:(function(){try{return svFutureVersion(localStorage.getItem(SV_KEY));}catch(e){return 0;}})()};
   },
   saveNow:function(){return svSave('debug');},
   payloadRaw:function(){return svPayloadRaw();}, /* wave11-saves F2: section-owner read source (primary, else valid backup) */
@@ -21549,7 +21577,7 @@ var npcMemoryEnabled=true; /* spec S3 feature flag (default ON) */
    for(var k in NM.store){var d=nmDisposition(k);npcs[k]={count:NM.store[k].length,disposition:d.label,score:d.score};}
    if(typeof peds!=='undefined')for(i=0;i<peds.length;i++)if(peds[i].__nm39&&peds[i].__nm39.recs.length){ambNpcs++;amb+=peds[i].__nm39.recs.length;}
    var stored=-1;try{var raw=localStorage.getItem('dale.save.v1');stored=raw?raw.length:0;}catch(e){}
-   return {initialised:true,enabled:npcMemoryEnabled,version:'v30.39',restored:NM.restored,
+   return {initialised:true,ready:!!NM.ready,enabled:npcMemoryEnabled,version:'v30.39',restored:NM.restored,
     counts:NM.counts,npcs:npcs,ambient:{npcs:ambNpcs,records:amb},
     lastRecognition:NM.lastRecognition,sectionBytes:NM.sectionBytes,storedSaveBytes:stored,
     seq:NM.seq,avgTickMs:Math.round(NM.avgTickMs*100)/100,
@@ -99368,6 +99396,154 @@ try { install(); } catch (e) { err(e); }
   window.__NRWave19 = live;
 })();
 
+/* Wave 20 Lane QA-FREEZE2 — audit consumer only.
+   Plain words: Wave 20 is the QA/integration freeze for Waves
+   16-20. The two deferred safe fixes live in place where the
+   shipped save code already was (future-envelope guard +
+   npcMemory dual-write inside __SAVE35). This module adds no
+   behaviour of its own: it reads contracts/save/wave state back
+   and reports the freeze truth in one place — save guard
+   counters, dual-write count, kill census, invariants — so a
+   probe or the owner can verify the freeze without guessing.
+   No timer, no geometry, no texture, no save data of its own.
+   Faction hooks stay applied:false, patrol weighting is NOT
+   restored, Heat/pace/owner numbers untouched, fuel stays out,
+   parley stays tap-only, Sunny stays the labelled placeholder,
+   Panda excluded, Tinder held. */
+(function () {
+  'use strict';
+  var VERSION = 'wave20-qa-freeze2-1';
+  var KILL_KEY = 'dale.wave20SaveEnabled.v1';
+  var OWNER_DECISIONS = [
+    'promotion: full to regular / stay test-only / partial ' +
+      '(freeze2 is not promotion; regular def6f153 untouched)',
+    'faction ranges: price/pay settlement, presence spawn ' +
+      'counts, patrol weighting, witness delta, patrol-' +
+      'threshold second consumer (hooks applied:false)',
+    'police feel: heat-at-source witness gating, wanted-tier ' +
+      'derivation, race-police/pullover homing, balaclava ' +
+      'through walls (perception redesign, flagged not faked)',
+    'cast: Sunny full-body model supply, Ily/Zara/Salina ' +
+      'integration + owner closeup verdicts, cast combat ' +
+      'deltas gate (default OFF until verdict)',
+    'numbers: race mate pace, combat bite, gossip caps, ' +
+      'vehicle per-car profiles, business hours/prices, ' +
+      'barber/library service+price, legal retail prices',
+    'future save: envelope v2 migration design before any ' +
+      'v2 exists (guard now refuses to overwrite a future ' +
+      'primary instead of destroying it)'
+  ];
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  /* Pure mirror of the in-place future-envelope guard rule,
+     for node self-test. Shipped svSave is the authority. */
+  function futureVersionOf(raw) {
+    try {
+      var p = JSON.parse(raw);
+      return (p && fin(p.version) && p.version > 1) ? p.version : 0;
+    } catch (e) { return 0; }
+  }
+  function guardDecision(raw, laneOn) {
+    var fv = futureVersionOf(raw);
+    if (!laneOn) return { action: 'write', futureVersion: fv,
+      reason: 'kill-off exact Wave 19' };
+    if (fv > 1) return { action: 'refuse-preserve',
+      futureVersion: fv,
+      reason: 'save is from a newer version' };
+    return { action: 'write', futureVersion: 0, reason: 'v1/absent/corrupt' };
+  }
+  function create(host) {
+    host = host || {};
+    function kill() {
+      try {
+        if (typeof host.kill === 'function') return host.kill();
+        return window.localStorage.getItem(KILL_KEY);
+      } catch (e) { return null; }
+    }
+    function enabled() { return kill() !== '0'; }
+    function readSave() {
+      try {
+        if (typeof host.saveStatus === 'function') return host.saveStatus();
+        return (typeof window !== 'undefined' && window.__SAVE35)
+          ? window.__SAVE35.status() : null;
+      } catch (e) { return null; }
+    }
+    function readContracts() {
+      try {
+        if (typeof host.contractsState === 'function') return host.contractsState();
+        return (typeof window !== 'undefined' && window.__NRContracts)
+          ? window.__NRContracts.state() : null;
+      } catch (e) { return null; }
+    }
+    function w20State() {
+      var sv = readSave(), ct = readContracts();
+      return {
+        version: VERSION,
+        enabled: enabled(),
+        killKey: KILL_KEY,
+        freeze: 'wave20-freeze2',
+        contractsVersion: ct ? ct.version : null,
+        saveKeys: ct ? ct.saveKeys : null,
+        wrapSeams: ct ? ct.wrapSeams : null,
+        saveSections: ct ? ct.saveSections : null,
+        futureVersion: sv && fin(sv.futureVersion) ? sv.futureVersion : 0,
+        futureGuarded: sv && fin(sv.futureGuarded) ? sv.futureGuarded : 0,
+        npcDualWrites: sv && fin(sv.npcDualWrites) ? sv.npcDualWrites : 0,
+        recoveryPending: sv ? !!sv.recoveryPending : null,
+        applied: false, readOnly: true,
+        patrolWeightingRestored: false,
+        heatRetuned: false, paceRetuned: false,
+        fuel: false, parleyTapOnly: true,
+        sunny: 'labelled placeholder - full-body pending',
+        panda: 'excluded',
+        tinder: 'held by owner - not in current build, no stand-in',
+        noTimer: true, noTexture: true,
+        noSaveData: true, noGeometry: true,
+        ownerDecisions: OWNER_DECISIONS.slice()
+      };
+    }
+    function selfTest() {
+      var checks = [];
+      function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+      check('version', VERSION === 'wave20-qa-freeze2-1');
+      check('kill-key', KILL_KEY === 'dale.wave20SaveEnabled.v1');
+      check('future-v2-refused',
+        guardDecision('{"version":2,"state":{"day":9}}', true).action ===
+          'refuse-preserve');
+      check('future-v3-refused',
+        guardDecision('{"version":3,"state":{}}', true).futureVersion === 3);
+      check('v1-writes',
+        guardDecision('{"version":1,"state":{"day":3}}', true).action === 'write');
+      check('corrupt-writes-as-shipped',
+        guardDecision('{{corrupt', true).action === 'write');
+      check('absent-writes', guardDecision(null, true).action === 'write');
+      check('kill-off-exact-wave19',
+        guardDecision('{"version":2,"state":{}}', false).action === 'write');
+      check('string-version-not-future',
+        futureVersionOf('{"version":"2","state":{}}') === 0);
+      var st = w20State();
+      check('applied-false', st.applied === false && st.readOnly === true);
+      check('patrol-not-restored', st.patrolWeightingRestored === false);
+      check('fuel-out-parley-tap', st.fuel === false && st.parleyTapOnly);
+      check('owner-decisions-named', st.ownerDecisions.length === 6);
+      return { ok: checks.every(function (c) { return c.ok; }),
+        version: VERSION, checks: checks };
+    }
+    return { version: VERSION, killKey: KILL_KEY, enabled: enabled,
+      state: w20State, selfTest: selfTest,
+      guardDecision: guardDecision, futureVersionOf: futureVersionOf,
+      ownerDecisions: OWNER_DECISIONS.slice() };
+  }
+  var api = { version: VERSION, killKey: KILL_KEY, create: create,
+    ownerDecisions: OWNER_DECISIONS.slice() };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  } else if (typeof window !== 'undefined') {
+    var live = create({});
+    live.noSaveData = true;
+    window.__NRWave20 = live;
+  }
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -101169,7 +101345,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave19-contracts-15';
+  var VERSION = 'wave20-contracts-16';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -101312,7 +101488,8 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave19PoliceEnabled.v1': 'flag-on',
     'dale.wave19EventsEnabled.v1': 'flag-on',
     'dale.wave19TrafficEnabled.v1': 'flag-on',
-    'dale.wave19FactionEnabled.v1': 'flag-on'
+    'dale.wave19FactionEnabled.v1': 'flag-on',
+    'dale.wave20SaveEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -101667,7 +101844,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 118,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 119,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
