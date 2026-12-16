@@ -975,7 +975,8 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
       'html.nrba-booting #cineBg,html.nrba-booting #menuScreen{visibility:hidden!important;}' +
       'html.nrba-booting #startScreen{display:none!important;}' +
       /* atomic swap: no boot fade overlapping the menu */
-      'html.nrba-menu-ready #bootScreen{display:none!important;transition:none!important;}';
+      'html.nrba-menu-ready #bootScreen{display:none!important;transition:none!important;}' +
+      'html:not(.nr-world-live) #game,html:not(.nr-world-live) #hud,html:not(.nr-world-live) #interactBar{visibility:hidden!important;}';
     (document.head || document.documentElement).appendChild(st);
     /* Failsafe: never trap the player behind the gate. If SECTION 1 never
        runs (splice error, boot failure), release after 12 s so the boot
@@ -984,6 +985,7 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
       try {
         if (!document.documentElement.classList.contains('nrba-menu-ready')) {
           document.documentElement.classList.remove('nrba-booting');
+          document.documentElement.classList.add('nr-world-live');
         }
       } catch (e) {}
     }, 12000);
@@ -41588,7 +41590,8 @@ window.__NRPeoplePolish={version:'1.0',state:function(){return {roughness:(typeo
       'html.nrba-booting #cineBg,html.nrba-booting #menuScreen{visibility:hidden!important;}' +
       'html.nrba-booting #startScreen{display:none!important;}' +
       /* atomic swap: no boot fade overlapping the menu */
-      'html.nrba-menu-ready #bootScreen{display:none!important;transition:none!important;}';
+      'html.nrba-menu-ready #bootScreen{display:none!important;transition:none!important;}' +
+      'html:not(.nr-world-live) #game,html:not(.nr-world-live) #hud,html:not(.nr-world-live) #interactBar{visibility:hidden!important;}';
     (document.head || document.documentElement).appendChild(st);
     /* Failsafe: never trap the player behind the gate. If SECTION 1 never
        runs (splice error, boot failure), release after 12 s so the boot
@@ -41597,6 +41600,7 @@ window.__NRPeoplePolish={version:'1.0',state:function(){return {roughness:(typeo
       try {
         if (!document.documentElement.classList.contains('nrba-menu-ready')) {
           document.documentElement.classList.remove('nrba-booting');
+          document.documentElement.classList.add('nr-world-live');
         }
       } catch (e) {}
     }, 12000);
@@ -99751,6 +99755,16 @@ try { install(); } catch (e) { err(e); }
       bg: bg || '#14202a', fg: fg || '#f4e7ce' });
   }
   function buildSigns() {
+    /* Owner 2026-12-16: giant street-name/direction signs out.
+       Keep shop/landmark fascia only; minimap/HUD names untouched. */
+    var FASCIA = { 'ROCHDALE TOWN HALL': 1, 'WHEATSHEAF': 1,
+      'ROCHDALE MARKET': 1, 'ROCHDALE EXCHANGE': 1,
+      'ROCHDALE RIVERSIDE': 1, 'ROCHDALE INTERCHANGE': 1,
+      'BUS  \u00b7  TRAM  \u00b7  TAXIS': 1, 'ROCHDALE STATION': 1,
+      "FAREED'S": 1, "ZEESHAN'S \u00b7 50 TWEEDALE ST": 1,
+      'SPOTLAND STADIUM': 1, 'CROWN OIL ARENA': 1,
+      'FALINGE SHOPS': 1, 'BAMFORD': 1 };
+    signJobs = signJobs.filter(function (j) { return !!FASCIA[j.text]; });
     if (!signJobs.length) return;
     var rowH = 64, cv = document.createElement('canvas');
     cv.width = 1024; cv.height = rowH * signJobs.length;
@@ -100418,6 +100432,16 @@ try { install(); } catch (e) { err(e); }
       bg: bg || '#14202a', fg: fg || '#f4e7ce' });
   }
   function buildSigns() {
+    /* Owner 2026-12-16: giant street-name/direction signs out.
+       Keep shop/landmark fascia only; minimap/HUD names untouched. */
+    var FASCIA = { 'ROCHDALE TOWN HALL': 1, 'WHEATSHEAF': 1,
+      'ROCHDALE MARKET': 1, 'ROCHDALE EXCHANGE': 1,
+      'ROCHDALE RIVERSIDE': 1, 'ROCHDALE INTERCHANGE': 1,
+      'BUS  \u00b7  TRAM  \u00b7  TAXIS': 1, 'ROCHDALE STATION': 1,
+      "FAREED'S": 1, "ZEESHAN'S \u00b7 50 TWEEDALE ST": 1,
+      'SPOTLAND STADIUM': 1, 'CROWN OIL ARENA': 1,
+      'FALINGE SHOPS': 1, 'BAMFORD': 1 };
+    signJobs = signJobs.filter(function (j) { return !!FASCIA[j.text]; });
     if (!signJobs.length) return;
     var rowH = 64, cv = document.createElement('canvas');
     cv.width = 1024; cv.height = rowH * signJobs.length;
@@ -100913,7 +100937,6 @@ try { install(); } catch (e) { err(e); }
       css.textContent = [
         '#h24GetInBtn,#shopBtn,#sprintBtn,#nr30ModeBtn,',
         '#h24PhoneBtn,#nr30DrivePhone{display:none!important}',
-        ':root{--nr88-cover-image:none!important}',
         '#cineBg{display:none!important}',
         '#nrEnterSign{position:fixed;z-index:60;transform:',
         'translate(-50%,-100%);display:none;padding:10px 16px;',
@@ -102305,6 +102328,483 @@ try { install(); } catch (e) { err(e); }
 })();
 
 
+/* NR URGENT FIX — owner screenshots/video 2026-12-16 05:30-05:37 EST.
+   Fixes, in one killable layer spliced inside the main closure just
+   before gameReady():
+   1. ENTER VEHICLE sign inside rotated #root, independent scanner:
+      own car (incl. Ann Street spawn + just-exited car, no left-car
+      hysteresis on a deliberate tap), parked spares, late parked scene
+      cars, traffic carjack; police + police2 locked. Re-enter cycles:
+      sign hides on entry, reappears immediately on exit, tap works
+      every cycle (no cooldown state kept here).
+   2. PHONE / GET IN / BUY BAT / WALK / RUN truly removed (inline
+      !important + sweep; later HUD CSS out-specified the director
+      bundle's hide rules, which is why they came back).
+   3. Analogue stale-pointer recovery: window up/cancel/touchend,
+      blur/pagehide/visibility/orientation/resize reset, fresh finger
+      on a control that thinks it is still held releases the stale
+      pointer first; multi-touch pedals/buttons untouched.
+   4. Menu art restored from the loading key art (director cover
+      suppression set --nr88-cover-image:none, killing menu art);
+      only the extra screenshot stage (#cineBg) stays hidden.
+      STREET CIRCUIT menu entry retired, RACE opens the new race.
+   5. Boot gate world-live flag: early head CSS hides #game/#hud
+      until S.playing, so no bird's-eye world frame before PLAY.
+   6. Black-road census/fix: NR12 flat batches normals up, material
+      colour floor, map/material needsUpdate, bounding spheres.
+   7. Giant street-name/direction signs removed (world plates,
+      map-fix atlas street/direction quads, old physical plates);
+      shop/landmark fascia, minimap and location HUD kept.
+   Kill switch: director bundle key 'dale.directorBundleEnabled.v1'
+   === '0' makes this layer inert (world-live still set so the boot
+   gate cannot strand the game). No new save keys. */
+(function () {
+  var enabled = true;
+  try { enabled = localStorage.getItem('dale.directorBundleEnabled.v1') !== '0'; } catch (e) {}
+  var ST = { version: 'urgent-fix-1', enabled: enabled, sign: null, entries: 0,
+    refusals: 0, resets: 0, staleReleased: 0, buttonsHidden: [], raceBtn: false,
+    menuArt: null, worldLive: false, roads: null, signs: null, errors: [] };
+  function err(e) { ST.errors.push(String(e && e.message || e)); }
+  window.__NRUrgent = { state: function () { return ST; } };
+  if (!enabled) { try { document.documentElement.classList.add('nr-world-live'); } catch (e) {} return; }
+
+  /* ---------- CSS ---------- */
+  try {
+    var css = document.createElement('style'); css.id = 'nrUrgentCss';
+    css.textContent = [
+      'html body #nrEnterSign{display:none!important}',
+      '#hud #fightBtns #h24PhoneBtn,#hud #fightBtns #h24GetInBtn,' +
+      '#h24PhoneBtn,#h24GetInBtn,#nr30DrivePhone,#shopBtn,#sprintBtn,' +
+      '#nr30ModeBtn,#chip_steal,#dscMenuBtn{display:none!important;' +
+      'visibility:hidden!important;pointer-events:none!important}',
+      '#nrEnterSign2{position:absolute;z-index:99990;transform:translate(-50%,-100%);' +
+      'background:rgba(8,12,16,.92);color:#ffd94d;border:2px solid #ffd94d;' +
+      'border-radius:12px;padding:12px 18px;font:800 17px Barlow,sans-serif;' +
+      'letter-spacing:.06em;pointer-events:auto;touch-action:manipulation;' +
+      'box-shadow:0 6px 22px rgba(0,0,0,.55);white-space:nowrap;cursor:pointer}',
+      '#nrEnterSign2.locked{color:#ff8a7a;border-color:#ff8a7a}',
+      '#cineBg{display:none!important}',
+      '#nrMenuArtBg,#startScreen{background-image:var(--nr-menu-art)!important;' +
+      'background-size:cover!important;background-position:center!important}',
+      '#menuScreen{background-image:var(--nr-menu-art)!important;' +
+      'background-size:cover!important;background-position:center!important}'
+    ].join('\n');
+    document.head.appendChild(css);
+  } catch (e) { err(e); }
+
+  /* ---------- menu art: retain loading key art before it is released ---------- */
+  function restoreMenuArt() {
+    try {
+      var cs = getComputedStyle(document.documentElement);
+      var art = (cs.getPropertyValue('--nr-load-art') || '').trim();
+      if (!art || art === 'none') {
+        var pre = document.getElementById('nr88CoverPreload');
+        if (pre && pre.href) art = 'url("' + pre.href + '")';
+      }
+      if (art && art !== 'none') {
+        document.documentElement.style.setProperty('--nr-menu-art', art);
+        document.documentElement.style.setProperty('--nr88-cover-image', art);
+        ST.menuArt = art.slice(0, 40);
+      }
+    } catch (e) { err(e); }
+  }
+  restoreMenuArt();
+
+  /* ---------- hide ordered buttons truly ---------- */
+  var HIDE_IDS = ['h24PhoneBtn', 'h24GetInBtn', 'nr30DrivePhone', 'shopBtn',
+    'sprintBtn', 'nr30ModeBtn', 'chip_steal', 'dscMenuBtn'];
+  function hideButtons() {
+    HIDE_IDS.forEach(function (id) {
+      var n = document.getElementById(id);
+      if (!n) return;
+      n.style.setProperty('display', 'none', 'important');
+      n.style.setProperty('visibility', 'hidden', 'important');
+      n.style.setProperty('pointer-events', 'none', 'important');
+      n.setAttribute('aria-hidden', 'true');
+      if ('disabled' in n) n.disabled = true;
+      if (ST.buttonsHidden.indexOf(id) < 0) ST.buttonsHidden.push(id);
+    });
+  }
+  hideButtons();
+
+  /* ---------- RACE menu entry replaces STREET CIRCUIT ---------- */
+  function ensureRaceBtn() {
+    try {
+      var play = document.getElementById('mbPlay');
+      if (!play || document.getElementById('nrMenuRaceBtn')) return;
+      var b = document.createElement('button');
+      b.id = 'nrMenuRaceBtn'; b.className = play.className; b.type = 'button';
+      b.innerHTML = 'RACE<small>Street racing — pick a course</small>';
+      b.addEventListener('click', function () {
+        if (window.__NRNewRace && window.__NRNewRace.open) window.__NRNewRace.open();
+        else if (typeof toast === 'function') toast('Race is loading — try again in a second');
+      });
+      play.parentNode.insertBefore(b, play.nextSibling);
+      ST.raceBtn = true;
+    } catch (e) { err(e); }
+  }
+  ensureRaceBtn();
+
+  /* ---------- analogue / input stale-pointer recovery ---------- */
+  var CONTROL_SEL = '#stick,#dStick42,#gasBtn,#brakeBtn,#hbBtn,#atkBtn,#blkBtn,#dodgeBtn,#steerL,#steerR';
+  var heldBy = {}; /* control id -> pointerId we saw go down */
+  var activePointers = {};
+  function controlOf(t) {
+    try { return t && t.closest ? t.closest(CONTROL_SEL) : null; } catch (e) { return null; }
+  }
+  function syntheticCancel(el, pid) {
+    try {
+      var ev;
+      if (typeof PointerEvent === 'function')
+        ev = new PointerEvent('pointercancel', { pointerId: pid, bubbles: true, cancelable: true });
+      else { ev = document.createEvent('Event'); ev.initEvent('pointercancel', true, true); ev.pointerId = pid; }
+      ev.__nrUrgentSynthetic = true;
+      el.dispatchEvent(ev);
+      ST.staleReleased++;
+    } catch (e) { err(e); }
+  }
+  function centreKnobs() {
+    ['stickKnob', 'dStickKnob42'].forEach(function (id) {
+      var k = document.getElementById(id);
+      if (k) k.style.transform = 'translate(-50%,-50%)';
+    });
+  }
+  function resetInputs(why) {
+    try { if (typeof daleNeutralInputs === 'function') daleNeutralInputs(); } catch (e) { err(e); }
+    try { stickVec.x = 0; stickVec.y = 0; } catch (e) {}
+    centreKnobs();
+    heldBy = {}; activePointers = {};
+    ST.resets++; ST.lastReset = why;
+  }
+  window.addEventListener('pointerdown', function (e) {
+    activePointers[e.pointerId] = true;
+    var c = controlOf(e.target);
+    if (!c) return;
+    var old = heldBy[c.id];
+    if (old !== undefined && old !== e.pointerId) syntheticCancel(c, old);
+    heldBy[c.id] = e.pointerId;
+  }, true);
+  function pointerDone(e) {
+    delete activePointers[e.pointerId];
+    var c = controlOf(e.target);
+    if (c && heldBy[c.id] === e.pointerId) delete heldBy[c.id];
+    /* if the release never reached the control, its closure still
+       thinks the pointer is held: dispatch the cancel to it */
+    Object.keys(heldBy).forEach(function (id) {
+      if (heldBy[id] === e.pointerId) {
+        var el = document.getElementById(id);
+        if (el && el !== c) syntheticCancel(el, e.pointerId);
+        delete heldBy[id];
+      }
+    });
+  }
+  window.addEventListener('pointerup', pointerDone, true);
+  window.addEventListener('pointercancel', pointerDone, true);
+  window.addEventListener('lostpointercapture', pointerDone, true);
+  function touchDone(e) {
+    if (e.touches && e.touches.length === 0) resetInputs('touchend-all');
+  }
+  window.addEventListener('touchend', touchDone, true);
+  window.addEventListener('touchcancel', touchDone, true);
+  window.addEventListener('blur', function () { resetInputs('blur'); });
+  window.addEventListener('pagehide', function () { resetInputs('pagehide'); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) resetInputs('visibility');
+  });
+  window.addEventListener('orientationchange', function () { resetInputs('orientation'); });
+  var resizeT = 0;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeT);
+    resizeT = setTimeout(function () { resetInputs('resize'); }, 120);
+  });
+  /* stuck guard: stick offset with no pointer down anywhere */
+  var stuckSince = 0;
+  function stuckGuard() {
+    try {
+      var mag = Math.hypot(stickVec.x || 0, stickVec.y || 0);
+      var anyPointer = Object.keys(activePointers).length > 0;
+      if (mag > 0.08 && !anyPointer && !(input && input.keys &&
+          (input.keys.ArrowUp || input.keys.ArrowDown || input.keys.ArrowLeft || input.keys.ArrowRight ||
+           input.keys.w || input.keys.a || input.keys.s || input.keys.d))) {
+        if (!stuckSince) stuckSince = Date.now();
+        else if (Date.now() - stuckSince > 300) { resetInputs('stuck-guard'); stuckSince = 0; }
+      } else stuckSince = 0;
+    } catch (e) {}
+  }
+
+  /* ---------- ENTER VEHICLE sign ---------- */
+  var root = document.getElementById('root') || document.body;
+  var sign = document.createElement('button');
+  sign.id = 'nrEnterSign2'; sign.type = 'button'; sign.textContent = 'ENTER VEHICLE';
+  sign.style.display = 'none';
+  root.appendChild(sign);
+  var current = null; /* {kind, mesh, x, z, d, spare?, traf?} */
+  var lastTap = 0;
+
+  function dist(ax, az, bx, bz) { return Math.hypot(ax - bx, az - bz); }
+  function scan() {
+    current = null;
+    if (!S || !S.playing || S.paused || !footMode) return null;
+    var fx = footMode.x, fz = footMode.z, best = 1e9, cand = null;
+    function consider(c) { if (c.d < best) { best = c.d; cand = c; } }
+    /* own / current car — includes Ann Street spawn and the car just
+       exited; deliberate tap ignores left-car hysteresis */
+    if (player && player.mesh && player.mesh.position) {
+      var ox = player.mesh.position.x, oz = player.mesh.position.z;
+      var od = dist(fx, fz, ox, oz);
+      if (od <= 96) consider({ kind: 'own', mesh: player.mesh, x: ox, z: oz, d: od });
+    }
+    /* parked spares */
+    if (typeof s3Spares !== 'undefined' && s3Spares) s3Spares.forEach(function (sp) {
+      if (!sp.mesh || sp.mesh === (player && player.mesh)) return;
+      var d = dist(fx, fz, sp.mesh.position.x, sp.mesh.position.z);
+      if (d <= 96) consider({ kind: 'spare', spare: sp, mesh: sp.mesh,
+        x: sp.mesh.position.x, z: sp.mesh.position.z, d: d });
+    });
+    /* traffic — any non-police car; entry when stopped/crawling */
+    if (typeof traffic !== 'undefined' && traffic) traffic.forEach(function (t) {
+      if (!t.mesh) return;
+      var d = dist(fx, fz, t.x, t.z);
+      if (d <= 96) consider({ kind: 'traffic', traf: t, mesh: t.mesh, x: t.x, z: t.z, d: d });
+    });
+    /* late parked scene cars not registered as spares */
+    try {
+      var known = {};
+      if (player && player.mesh) known[player.mesh.uuid] = 1;
+      if (typeof traffic !== 'undefined' && traffic) traffic.forEach(function (t) { if (t.mesh) known[t.mesh.uuid] = 1; });
+      if (typeof s3Spares !== 'undefined' && s3Spares) s3Spares.forEach(function (sp) { if (sp.mesh) known[sp.mesh.uuid] = 1; });
+      if (typeof police !== 'undefined' && police && police.mesh) known[police.mesh.uuid] = 1;
+      if (typeof police2 !== 'undefined' && police2 && police2.mesh) known[police2.mesh.uuid] = 1;
+      scene.children.forEach(function (g) {
+        if (!g.userData || !g.userData.wheels || known[g.uuid] || !g.visible) return;
+        if (g.userData.lights) return; /* police-style lightbar: never enterable */
+        var d = dist(fx, fz, g.position.x, g.position.z);
+        if (d <= 96) consider({ kind: 'scene', mesh: g, x: g.position.x, z: g.position.z, d: d });
+      });
+    } catch (e) { err(e); }
+    /* police locked — only wins if it is the nearest vehicle */
+    [['police', typeof police !== 'undefined' ? police : null],
+     ['police2', typeof police2 !== 'undefined' ? police2 : null]].forEach(function (pair) {
+      var p = pair[1];
+      if (!p || !p.mesh || !p.mesh.visible) return;
+      var px = p.mesh.position.x, pz = p.mesh.position.z;
+      var d = dist(fx, fz, px, pz);
+      if (d <= 96 && d < best) { best = d; cand = { kind: 'police', who: pair[0], mesh: p.mesh, x: px, z: pz, d: d }; }
+    });
+    current = cand;
+    return cand;
+  }
+
+  function enterOwn(c) {
+    if (typeof daleCarAvailable === 'function' && !daleCarAvailable() && !(S && S.ride)) {
+      toast('Your car is written off — tow it from the lot first'); ST.refusals++; return false;
+    }
+    try { if (c.d <= 30 && typeof nrVehicleBegin === 'function') nrVehicleBegin('in', footMode.x, footMode.z); } catch (e) { err(e); }
+    try { if (typeof daleNeutralInputs === 'function') daleNeutralInputs(); } catch (e) {}
+    footMode = null; carPark = null;
+    if (player.fig) player.fig.visible = false;
+    player.x = player.mesh.position.x; player.z = player.mesh.position.z;
+    player.vx = 0; player.vz = 0;
+    toast('Back in the car');
+    return true;
+  }
+  function enterCurrent() {
+    var now = Date.now();
+    if (now - lastTap < 350) return;
+    lastTap = now;
+    var c = scan() || current;
+    if (!c || !footMode) return;
+    if (c.kind === 'police') { toast('Locked — police motor. Not happening.'); ST.refusals++; return; }
+    if (c.d > 72) { toast('Walk closer to get in'); ST.refusals++; return; }
+    if (typeof custody !== 'undefined' && custody) { toast('Not while you are nicked'); ST.refusals++; return; }
+    var ok = false;
+    /* a stuck/slow vehicle animation must never lock entry: it gates
+       daleInputAllowed, which is how re-entry died after getting out */
+    try { if (typeof nrVehicleAnim !== 'undefined' && nrVehicleAnim &&
+        typeof nrVehicleReset === 'function') nrVehicleReset(); } catch (e) { err(e); }
+    try {
+      if (c.kind === 'own') ok = enterOwn(c);
+      else if (c.kind === 'spare') { s3Target = { kind: 'spare', spare: c.spare, d: c.d }; s3DoSteal(); ok = !footMode; }
+      else if (c.kind === 'traffic') {
+        var spd = (c.traf.spd === undefined ? c.traf.speed : c.traf.spd) || 0;
+        if (!(spd < 28 || c.traf.crashT > 0)) { toast('Too fast — wait till it stops'); ST.refusals++; return; }
+        if (c.traf.nr36Crew && !c.traf.leaderCar) { toast('That is your crew’s motor'); ST.refusals++; return; }
+        s3Target = { kind: 'traffic', traf: c.traf, d: c.d }; s3DoSteal(); ok = !footMode;
+      } else if (c.kind === 'scene') {
+        var key = (typeof s3MeshKey === 'function' && s3MeshKey(c.mesh)) || 'battered';
+        var sp = { mesh: c.mesh, key: key, h: -c.mesh.rotation.y, own: false, rideRec: null, solid: null };
+        s3Spares.push(sp);
+        s3Target = { kind: 'spare', spare: sp, d: c.d }; s3DoSteal(); ok = !footMode;
+      }
+    } catch (e) { err(e); }
+    if (ok) ST.entries++;
+    else if (c.kind !== 'own') { toast('Could not get in — walk closer and tap again'); ST.refusals++; }
+    refreshSign();
+  }
+  sign.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); enterCurrent(); });
+  sign.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); });
+
+  var projV = null;
+  function refreshSign() {
+    var c = scan();
+    if (!c) { sign.style.display = 'none'; ST.sign = null; return; }
+    try {
+      if (!projV) projV = new THREE.Vector3();
+      projV.set(c.x, 16, c.z).project(camera);
+      var w = root.clientWidth || innerWidth, h = root.clientHeight || innerHeight;
+      var sx = (projV.x * 0.5 + 0.5) * w, sy = (-projV.y * 0.5 + 0.5) * h;
+      if (projV.z > 1 || !isFinite(sx) || !isFinite(sy)) {
+        /* camera still swinging: sign stays visible/tappable centre */
+        sx = w / 2; sy = h * 0.62;
+      }
+      sx = Math.max(90, Math.min(w - 90, sx));
+      sy = Math.max(56, Math.min(h - 20, sy));
+      sign.style.left = sx + 'px'; sign.style.top = sy + 'px';
+      sign.style.display = 'block';
+      sign.textContent = c.kind === 'police' ? 'LOCKED — POLICE' :
+        c.kind === 'traffic' ? 'ENTER VEHICLE — CARJACK' : 'ENTER VEHICLE';
+      sign.classList.toggle('locked', c.kind === 'police');
+      ST.sign = { kind: c.kind, d: Math.round(c.d), x: Math.round(sx), y: Math.round(sy) };
+    } catch (e) { err(e); sign.style.display = 'none'; }
+  }
+
+  /* ---------- black roads: census + residency fix ---------- */
+  function fixRoads() {
+    var census = { meshes: 0, cells: 0, black: 0, fixed: 0, downNormals: 0, noMap: 0, byBatch: {} };
+    try {
+      scene.traverse(function (o) {
+        if (!o.isMesh || !o.name || o.name.indexOf('NR12:') !== 0) return;
+        if (o.name.indexOf('NR12:house') === 0) return; /* not a flat batch */
+        var batch = o.name.split('#')[0];
+        census.meshes++; census.byBatch[batch] = (census.byBatch[batch] || 0) + 1;
+        if (o.name.indexOf('#') >= 0) census.cells++;
+        var mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach(function (m) {
+          if (!m) return;
+          if ((batch === 'NR12:road' || batch === 'NR12:lane') && !m.map) census.noMap++;
+          if (m.color) {
+            var lum = 0.2126 * m.color.r + 0.7152 * m.color.g + 0.0722 * m.color.b;
+            if (lum < 0.02) { census.black++;
+              m.color.setRGB(Math.max(m.color.r, 0.16), Math.max(m.color.g, 0.16), Math.max(m.color.b, 0.17)); }
+          }
+          if (m.side !== THREE.DoubleSide) m.side = THREE.DoubleSide;
+          if (m.map) m.map.needsUpdate = true;
+          m.needsUpdate = true;
+        });
+        var g = o.geometry;
+        if (g && g.attributes && g.attributes.normal) {
+          var n = g.attributes.normal, down = 0;
+          for (var i = 0; i < n.count; i++) if (n.getY(i) < 0) down++;
+          if (down) { census.downNormals += down;
+            for (var j = 0; j < n.count; j++) n.setXYZ(j, 0, 1, 0);
+            n.needsUpdate = true; census.fixed++; }
+        }
+        if (g) { g.computeBoundingSphere();
+          if (g.boundingSphere) g.boundingSphere.radius *= 1.05; }
+        o.visible = true;
+      });
+    } catch (e) { err(e); }
+    ST.roads = census;
+    return census;
+  }
+  fixRoads();
+
+  /* ---------- giant street signs out, fascia kept ---------- */
+  function removeStreetSigns() {
+    var c = { worldPlates: 0, mapfixQuads: 0, mapfix2Quads: 0, oldPlates: 0, fasciaKept: 0 };
+    try {
+      var kill = [];
+      scene.traverse(function (o) {
+        if (o.name && o.name.indexOf('NR_WORLD_SIGN_') === 0) kill.push(o);
+        else if (o.isMesh && o.geometry && o.geometry.type === 'PlaneGeometry' &&
+                 o.geometry.parameters && Math.abs(o.geometry.parameters.width - 25) < 0.01 &&
+                 Math.abs(o.geometry.parameters.height - 4.8) < 0.01 &&
+                 Math.abs(o.position.y - 9.4) < 0.6) kill.push(o);
+      });
+      kill.forEach(function (o) {
+        if (o.name && o.name.indexOf('NR_WORLD_SIGN_') === 0) c.worldPlates++; else c.oldPlates++;
+        o.visible = false;
+        if (o.parent) o.parent.remove(o);
+      });
+      /* map-fix sign atlases are filtered at build time in index
+         (buildSigns allowlist = shop/landmark fascia only); census
+         the surviving quads here */
+      ['NR_MAPFIX_SIGNS', 'NR_MAPFIX2_SIGNS'].forEach(function (name) {
+        var mesh = scene.getObjectByName(name);
+        if (mesh && mesh.geometry && mesh.geometry.index)
+          c.fasciaKept += mesh.geometry.index.count / 12;
+      });
+    } catch (e) { err(e); }
+    ST.signs = c;
+    return c;
+  }
+  removeStreetSigns();
+
+  /* probe hooks (labelled dev surface, same precedent as __S3) */
+  function debugState() {
+    return { playing: !!(S && S.playing), paused: !!(S && S.paused),
+      foot: footMode ? { x: Math.round(footMode.x), z: Math.round(footMode.z),
+        reason: footMode.reason, leftCar: !!footMode.leftCar,
+        exitT: Math.round((footMode.exitT || 0) * 100) / 100 } : null,
+      player: player ? { x: Math.round(player.x), z: Math.round(player.z),
+        meshX: player.mesh ? Math.round(player.mesh.position.x) : null,
+        meshZ: player.mesh ? Math.round(player.mesh.position.z) : null } : null,
+      carPark: carPark ? { x: Math.round(carPark.x), z: Math.round(carPark.z) } : null,
+      stick: { x: stickVec.x, y: stickVec.y }, sign: ST.sign,
+      entries: ST.entries, refusals: ST.refusals,
+      inputAllowed: (typeof daleInputAllowed === 'function') ? daleInputAllowed() : null,
+      speed: (typeof speedNow === 'function') ? Math.round(speedNow()) : null,
+      toast: (document.getElementById('toast') || {}).textContent || null };
+  }
+  function placeFoot(x, z) {
+    if (!footMode) { enterFoot(x, z, 'roam'); }
+    footMode.x = x; footMode.z = z; footMode.leftCar = false; footMode.exitT = 0;
+    player.x = x; player.z = z;
+    if (player.fig) { player.fig.visible = true; player.fig.position.set(x, 0, z); }
+    refreshSign(); return debugState();
+  }
+  function bringNear(kind) {
+    if (!footMode) return null;
+    var x = footMode.x + 40, z = footMode.z;
+    if (kind === 'traffic' && traffic && traffic.length) {
+      var t = traffic[0]; t.x = x; t.z = z; t.spd = 0; t.speed = 0; t.crashT = 99; t.chaseT = 0;
+      if (t.mesh) t.mesh.position.set(x, 0, z);
+    } else if (kind === 'spare' && s3Spares && s3Spares.length) {
+      var sp = s3Spares[0]; sp.mesh.position.set(x, 0, z);
+    } else if (kind === 'police' && police && police.mesh) {
+      police.x = x; police.z = z; police.mesh.visible = true;
+      police.mesh.position.set(x, 0, z);
+    } else if (kind === 'own' && player && player.mesh) {
+      player.mesh.position.set(x, 0, z); carPark = { x: x, z: z };
+    }
+    refreshSign(); return debugState();
+  }
+
+  /* ---------- tick: sign, sweeps, world-live ---------- */
+  var tickN = 0;
+  setInterval(function () {
+    tickN++;
+    try {
+      var live = !!(S && S.playing);
+      if (live !== ST.worldLive) {
+        ST.worldLive = live;
+        document.documentElement.classList.toggle('nr-world-live', live);
+      }
+      stuckGuard();
+      refreshSign();
+      if (tickN % 4 === 0) { hideButtons(); ensureRaceBtn(); restoreMenuArt(); }
+      if (tickN === 20 || tickN === 100) { fixRoads(); removeStreetSigns(); }
+    } catch (e) { err(e); }
+  }, 120);
+  window.__NRUrgent = { state: function () { return ST; }, scan: scan,
+    enter: enterCurrent, resetInputs: resetInputs, fixRoads: fixRoads,
+    removeStreetSigns: removeStreetSigns, refreshSign: refreshSign,
+    debug: debugState, placeFoot: placeFoot, bringNear: bringNear,
+    gotoTraffic: function () { if (!traffic || !traffic.length) return null;
+      var t = traffic[0]; t.crashT = 99; t.spd = 0;
+      return placeFoot(t.x + 40, t.z); },
+    exitCar: function () { var b = document.getElementById('exitCarBtn'); if (b) b.click(); return debugState(); } };
+})();
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
