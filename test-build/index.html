@@ -100879,6 +100879,235 @@ try { install(); } catch (e) { err(e); }
   build();
 })();
 
+/* Director bundle (owner 2026-12-16): health full on respawn,
+   ENTER VEHICLE sign (carjack any non-police, police locked),
+   stamina bottom-right, remove GET IN / BUY BAT / WALK / RUN /
+   PHONE HUD buttons, analogue walk/run, boot cover screenshot
+   removed (loading art fades straight to menu), chase-cam
+   smoothing. Kill switch default ON; '0' = exact prior. */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || window.__NRDirector) return;
+  var VERSION = 'director-bundle-1';
+  var KEY = 'dale.directorBundleEnabled.v1';
+  var on = true;
+  try { on = localStorage.getItem('dale.directorBundleEnabled.v1') !== '0'; } catch (e) {}
+  var st = { version: VERSION, key: KEY, on: on, built: false,
+    sign: null, signMode: null, magnitude: 0, gait: 'idle',
+    hpRestores: 0, refusals: 0, errors: [], noSaveData: true };
+  function $(id) { return document.getElementById(id); }
+  function fullHp(why) {
+    try {
+      if (typeof S !== 'undefined' && S) {
+        S.hp = 100; S.injured = false; st.hpRestores++;
+        if (typeof updateHUD === 'function') updateHUD();
+      }
+    } catch (e) {}
+    return why;
+  }
+  function dirBuild() {
+    if (!on || st.built) { st.built = true; return dirState(); }
+    try {
+      var css = document.createElement('style');
+      css.id = 'nrDirectorCss';
+      css.textContent = [
+        '#h24GetInBtn,#shopBtn,#sprintBtn,#nr30ModeBtn,',
+        '#h24PhoneBtn,#nr30DrivePhone{display:none!important}',
+        ':root{--nr88-cover-image:none!important}',
+        '#cineBg{display:none!important}',
+        '#nrEnterSign{position:fixed;z-index:60;transform:',
+        'translate(-50%,-100%);display:none;padding:10px 16px;',
+        'border-radius:999px;border:2px solid #efd084;',
+        'background:rgba(20,26,32,.88);color:#fff;font:700 15px ',
+        'Barlow,sans-serif;letter-spacing:.06em;cursor:pointer;',
+        'box-shadow:0 6px 22px rgba(0,0,0,.45)}',
+        '#nrEnterSign.locked{border-color:#d46b74;color:#ffd7da}',
+        '#nrStamDock{position:fixed;right:calc(10px + ',
+        'env(safe-area-inset-right,0px));bottom:calc(10px + ',
+        'env(safe-area-inset-bottom,0px));z-index:55;width:150px;',
+        'padding:7px 10px;border-radius:12px;background:',
+        'rgba(8,12,16,.55);border:1px solid rgba(255,255,255,.16);',
+        'backdrop-filter:blur(6px);color:#f4e7ce;',
+        'font:700 11px Barlow,sans-serif;letter-spacing:.08em}',
+        '#nrStamDock .stamRow{display:flex;align-items:center;gap:6px}',
+        'body:not(.onfoot) #nrStamDock{display:none}'
+      ].join('');
+      document.head.appendChild(css);
+      /* stamina dock bottom-right, Edit HUD unit registered */
+      var dock = document.createElement('div');
+      dock.id = 'nrStamDock';
+      dock.setAttribute('data-hud-unit', 'stamina');
+      dock.innerHTML = '<div class="stamRow"><span>STAMINA</span>' +
+        '<div id="stamOuter" style="flex:1"><div id="stamFill">' +
+        '</div></div></div>';
+      document.body.appendChild(dock);
+      try {
+        if (typeof LAY_UNITS !== 'undefined' &&
+            !LAY_UNITS.some(function (u) {
+              return (u.id || u) === 'stamina';
+            })) LAY_UNITS.push({ id: 'stamina', el: 'nrStamDock' });
+      } catch (e) {}
+      /* ENTER VEHICLE sign */
+      var sign = document.createElement('button');
+      sign.id = 'nrEnterSign';
+      sign.textContent = 'ENTER VEHICLE';
+      document.body.appendChild(sign);
+      sign.addEventListener('click', function () {
+        if (st.signMode === 'locked') {
+          st.refusals++;
+          try {
+            if (typeof toast === 'function')
+              toast('Police vehicle — locked. No chance.');
+          } catch (e) {}
+          return;
+        }
+        var gb = $('h24GetInBtn');
+        if (gb) gb.click();
+        else if (window.__S3 && window.__S3.doSteal)
+          window.__S3.doSteal();
+      });
+      /* respawn paths -> full health */
+      /* startDay already sets hp=100; watcher below covers
+         death/knockout respawn without a new wrap seam. */
+      ['custRelease', 'nextDayBtn'].forEach(function (id) {
+        var el = $(id);
+        if (el && !el.__nrDir) {
+          el.__nrDir = 1;
+          el.addEventListener('click', function () {
+            setTimeout(function () { fullHp(id); }, 60);
+          });
+        }
+      });
+      var lastHp = null, camPrev = null, raf = 0;
+      function tick() {
+        raf = requestAnimationFrame(tick);
+        try {
+          /* death/knockout respawn: hp hitting 0 then play resumes */
+          if (typeof S !== 'undefined' && S && S.playing) {
+            if (lastHp !== null && lastHp <= 0 && S.hp > 0 &&
+                S.hp < 100) fullHp('respawn');
+            lastHp = S.hp;
+          }
+          /* analogue gait from stick magnitude */
+          var mag = 0;
+          if (typeof stickVec !== 'undefined' && stickVec)
+            mag = Math.min(1, Math.hypot(stickVec.x, stickVec.y));
+          st.magnitude = Math.round(mag * 1000) / 1000;
+          var foot = typeof footMode !== 'undefined' && footMode;
+          if (foot) {
+            if (mag < 0.14) st.gait = 'idle';
+            else if (mag < 0.72) st.gait = 'walk';
+            else st.gait = 'run';
+            if (typeof input !== 'undefined' && input)
+              input.throttle = st.gait === 'run' ? 1 : 0;
+            /* character turns smoothly toward move direction */
+            if (mag >= 0.14 && footMode.fig) {
+              var want = Math.atan2(stickVec.x, -stickVec.y);
+              var cur = footMode.fig.rotation.y;
+              var d = want - cur;
+              while (d > Math.PI) d -= Math.PI * 2;
+              while (d < -Math.PI) d += Math.PI * 2;
+              footMode.fig.rotation.y = cur + d * 0.18;
+            }
+          }
+          /* vehicle sign projection */
+          var mode = window.__h24GetInMode || '';
+          var target = null;
+          if (foot && mode === 'steal' && window.__S3) {
+            var t = window.__S3.target && window.__S3.target();
+            target = t && (t.traf || t.spare || t);
+          } else if (foot && mode === 'own' &&
+              typeof carPark !== 'undefined' && carPark) {
+            target = carPark;
+          }
+          var locked = false;
+          if (foot && !target &&
+              typeof police !== 'undefined' && police &&
+              Math.hypot(police.x - footMode.x,
+                police.z - footMode.z) < 42) {
+            target = police; locked = true;
+          }
+          if (target && typeof camera !== 'undefined' && camera &&
+              typeof THREE !== 'undefined') {
+            var v = new THREE.Vector3(target.x, 16, target.z);
+            v.project(camera);
+            if (v.z < 1) {
+              sign.style.display = 'block';
+              sign.style.left =
+                ((v.x * 0.5 + 0.5) * innerWidth) + 'px';
+              sign.style.top =
+                ((-v.y * 0.5 + 0.5) * innerHeight) + 'px';
+              sign.textContent = locked ?
+                '🔒 POLICE — LOCKED' : 'ENTER VEHICLE';
+              sign.className = locked ? 'locked' : '';
+              st.signMode = locked ? 'locked' : mode;
+              st.sign = { x: target.x, z: target.z };
+            } else sign.style.display = 'none';
+          } else {
+            sign.style.display = 'none';
+            st.signMode = null; st.sign = null;
+          }
+          /* chase-cam damping + subtle speed FOV (bird-eye kept:
+             only position lag, azimuth/height untouched) */
+          if (typeof camera !== 'undefined' && camera) {
+            if (camPrev) {
+              camera.position.x +=
+                (camPrev.x - camera.position.x) * 0.12;
+              camera.position.z +=
+                (camPrev.z - camera.position.z) * 0.12;
+            }
+            camPrev = { x: camera.position.x,
+              z: camera.position.z };
+            var spd = 0;
+            try {
+              spd = typeof speedNow === 'function' ?
+                Math.abs(speedNow()) : 0;
+            } catch (e) {}
+            var wantFov = 55 + Math.min(7, spd * 0.035);
+            if (Math.abs(camera.fov - wantFov) > 0.05) {
+              camera.fov += (wantFov - camera.fov) * 0.04;
+              camera.updateProjectionMatrix();
+            }
+          }
+        } catch (e) {
+          if (st.errors.length < 4)
+            st.errors.push(String(e && e.message || e));
+        }
+      }
+      tick();
+      st.built = true;
+    } catch (e) {
+      st.errors.push(String(e && e.message || e));
+    }
+    return dirState();
+  }
+  function dirState() {
+    return { version: VERSION, key: KEY, on: on, built: st.built,
+      sign: st.sign, signMode: st.signMode,
+      magnitude: st.magnitude, gait: st.gait,
+      hpRestores: st.hpRestores, refusals: st.refusals,
+      hiddenButtons: ['h24GetInBtn', 'shopBtn', 'sprintBtn',
+        'nr30ModeBtn', 'h24PhoneBtn', 'nr30DrivePhone'],
+      staminaDock: 'bottom-right', coverRemoved: true,
+      noSaveData: true, errors: st.errors };
+  }
+  function selfTest() {
+    var checks = [];
+    function chk(n, ok) { checks.push({ name: n, ok: !!ok }); }
+    chk('kill-key', KEY === 'dale.directorBundleEnabled.v1');
+    chk('sign-el', !on || !!$('nrEnterSign'));
+    chk('stam-dock', !on || !!$('nrStamDock'));
+    chk('buttons-hidden-css', !on ||
+      !!$('nrDirectorCss'));
+    return { ok: checks.every(function (q) { return q.ok; }),
+      version: VERSION, checks: checks, state: dirState() };
+  }
+  window.__NRDirector = { version: VERSION, key: KEY,
+    state: dirState, build: dirBuild, selfTest: selfTest,
+    fullHp: fullHp };
+  dirBuild();
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -102680,7 +102909,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'mapfix2-contracts-19';
+  var VERSION = 'director-contracts-20';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -102832,7 +103061,8 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.mapfixTweedaleEnabled.v1': 'flag-on',
     'dale.mapfixNwCorridorEnabled.v1': 'flag-on',
     'dale.mapfixStadiumFalingeEnabled.v1': 'flag-on',
-    'dale.mapfixNordenBamfordEnabled.v1': 'flag-on'
+    'dale.mapfixNordenBamfordEnabled.v1': 'flag-on',
+    'dale.directorBundleEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -103187,7 +103417,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 127,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 128,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
