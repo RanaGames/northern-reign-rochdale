@@ -11454,6 +11454,10 @@ function arrest(reasons,seqCommit){
  if(seqCommit===true&&(!arrestLock.held||arrestLock.owner!=='policeSeq'))return;
  daleNeutralInputs();
  arrestLock.held=true;if(arrestLock.owner!=='policeSeq')arrestLock.owner='direct';
+ var w19Arrest=true;try{w19Arrest=localStorage.getItem('dale.wave19ArrestEnabled.v1')!=='0';}catch(e){}
+ try{ /* Wave 19: arrest-lock throw soft-lock fix — any throw
+    below (booking UI, impound, HUD) must not leave the lock
+    held forever; custody outcome code is unchanged. */
  ensureGoods();ensureRecord2();
  closePhone();closeScreens();
  var rec=ensureRecord(S.car);
@@ -11494,6 +11498,7 @@ function arrest(reasons,seqCommit){
  if(rival)clearRival();fighters.forEach(function(f){scene.remove(f.mesh);});fighters=[];
  sfx('bad');updateHUD();
  arrestLock.held=false;arrestLock.owner=null; /* STAGE 1: outcome applied exactly once — lock released */
+ }finally{if(w19Arrest){arrestLock.held=false;arrestLock.owner=null;}}
 }
 /* NR42: booking UI reflects the active choices, not stale button styles. */
 function nr42CustUI(){if(!custody)return;
@@ -12639,7 +12644,8 @@ nr130WalkPlayer(dt);
             snap — the car that 'appears' in the oncoming lane). Near
             the player the car now U-turns (the t.turn branch above);
             the old flip survives only as an out-of-sight fallback. */
-         if(nr36NextRoad(t,atEnd34)){ /* connected gang route */ }else if(dist2(player.x,player.z,t.x,t.z)<=700){
+         if(nr36NextRoad(t,atEnd34)){ /* connected gang route */ }else if(dist2(player.x,player.z,t.x,t.z)<=700||
+         (function(){try{return localStorage.getItem('dale.wave19TrafficEnabled.v1')!=='0';}catch(e){return true;}})()){
            var ep34=pathPoint(t.road.pts,atEnd34);
            var edx34=ep34.dx*t.dir,edz34=ep34.dz*t.dir;
            t.turn={a:0,cx:ep34.x,cz:ep34.z,dx:edx34,dz:edz34,lx:edz34,lz:-edx34};
@@ -62496,6 +62502,8 @@ var PK={
   anprReads:0,anprPlateReads:0,anprPulloverConverted:0,
   searchScaled:0,travelHeldSearch:0,travelHeldDisengage:0,
   backupVelocityBounded:0,escalatedOnSight:0,heatWithoutKnowledge:0,
+  w19CoarseAdoptions:0,w19AnprNoReader:0,w19WitnessNoLos:0,
+  w19DescPlateStripped:0,
   wantedRaises:0,dualWrites:0,custodyResets:0,dayDecays:0},
  errors:0,lastError:''
 };
@@ -62522,6 +62530,10 @@ function pkInstall(H){
  function ai(){var u=unit();return u?u.ai:null;}
  function dist(ax,az,bx,bz){var dx=ax-bx,dz=az-bz;return Math.sqrt(dx*dx+dz*dz);}
  function on(){return PK.enabled&&!PK.killed;}
+ function w19PoliceOn(){try{return localStorage.getItem('dale.wave19PoliceEnabled.v1')!=='0';}catch(e){return true;}}
+ function w19Los(ax,az,bx,bz){try{var f=g('combatLOS');
+  return typeof f==='function'?!!f(ax,az,bx,bz):null;}
+  catch(e){return null;}}
 
  function vehicleDesc(){
   try{
@@ -62847,14 +62859,18 @@ function pkInstall(H){
     PK.counters.adoptedNeutralised++;
 
     for(var i=PK.pending.length-1;i>=0;i--){
-     if(now()>=PK.pending[i].dueT-1){
+     if(now()>=PK.pending[i].dueT-(w19PoliceOn()?0:1)){
       var item=PK.pending.splice(i,1)[0];
       var mrec=pkMakeRecord(item.input,now());
       mrec.tReport=now();mrec.expiresT=now()+PK_CONF_TTL[mrec.confidence];
       addRecord(mrec);
      }
     }
-    var officerNear=dist(u.x,u.z,player.x,player.z)<160||preSeen||(now()-preSeenT<2);
+    var w19Dist=dist(u.x,u.z,player.x,player.z);
+    var officerNear=preSeen||(now()-preSeenT<2)||(w19Dist<160&&
+     (!w19PoliceOn()||w19Los(u.x,u.z,player.x,player.z)===true));
+    if(w19PoliceOn()&&!officerNear&&w19Dist<160)
+     PK.counters.w19CoarseAdoptions++;
     var rec=bestRecord();
     PK.pendingAdoptionId=null;
     if(!rec&&officerNear){
@@ -62998,9 +63014,13 @@ function pkInstall(H){
    try{
     if(!player)return r;
     var quality=String(why||'').indexOf('plate')>=0?'plate':'desc';
+    var w19Veh=vehicleDesc();
+    if(quality==='desc'&&w19PoliceOn()&&w19Veh&&w19Veh.plate){
+     w19Veh={carKey:w19Veh.carKey,desc:w19Veh.desc,plate:null};
+     PK.counters.w19DescPlateStripped++;}
     var rec=addRecord(pkMakeRecord({kind:'witness-report',source:'aunty',
      confidence:quality,x:player.x,z:player.z,area:areaIdAt(player.x,player.z),
-     mobility:mobility(),vehicle:vehicleDesc(),personDesc:personDesc(),
+     mobility:mobility(),vehicle:w19Veh,personDesc:personDesc(),
      severity:quality==='plate'?3:2,day:(g('S')||{}).day||1},now()));
     if(!rec)return r;
     var a=ai();
@@ -63065,6 +63085,7 @@ function pkInstall(H){
         cams.forEach(function(c){var d=dist(player.x,player.z,c.x,c.z);if(d<bd){bd=d;cam=c;}});
        }
       }
+      if(isCam&&!cam&&w19PoliceOn()){PK.counters.w19AnprNoReader++;}else{
       var reader=isCam?(cam||player):unit();
       var dRead=reader?dist(reader.x,reader.z,player.x,player.z):1e9;
       var spd=0;try{var sf=g('speedNow');if(typeof sf==='function')spd=sf();}catch(e){}
@@ -63081,6 +63102,7 @@ function pkInstall(H){
       if(read.read)PK.counters.anprPlateReads++;
       if(rec){PK.pendingAdoptionId=rec.id;
        PK.lastAnpr={source:isCam?'camera':'officer',recordId:rec.id,t:now(),read:read};}
+      }
      }
     }catch(e){pkErr('anpr-record',e);}
    }
@@ -63099,12 +63121,15 @@ function pkInstall(H){
      var aunties=g('aunties')||[];
      var auntyActive=aunties.some(function(a){return a&&a.stage===2&&dist(x,z,a.x,a.z)<220;});
      if(!auntyActive){
-      var peds=g('peds')||[],best=null,bd=140;
+      var peds=g('peds')||[],best=null,bd=140,w19Blocked=false;
       peds.forEach(function(p){
        if(!p||p.down)return;
        var d=dist(x,z,p.x,p.z);
+       if(d<bd&&w19PoliceOn()&&w19Los(p.x,p.z,x,z)===false){
+        w19Blocked=true;return;}
        if(d<bd){bd=d;best=p;}
       });
+      if(!best&&w19Blocked)PK.counters.w19WitnessNoLos++;
       if(best){
        var witness=best;
        perceive({type:'assault',source:'ped',confidence:'desc',x:x,z:z,severity:3,
@@ -63352,6 +63377,7 @@ function pkGameHost(){
     case 'P62V':return typeof P62V!=='undefined'?P62V:undefined;
     case 'P62O':return typeof P62O!=='undefined'?P62O:undefined;
     case 'areaOf':return typeof areaOf!=='undefined'?areaOf:undefined;
+    case 'combatLOS':return typeof combatLOS!=='undefined'?combatLOS:undefined;
     case 'speedNow':return typeof speedNow!=='undefined'?speedNow:undefined;
     case 'feedPush':return typeof feedPush!=='undefined'?feedPush:undefined;
     case 'localStorage':return typeof localStorage!=='undefined'?localStorage:undefined;
@@ -65200,6 +65226,28 @@ if (typeof module !== 'undefined' && module && module.exports) {
       searchesThisFrame = 0;
       if (!enabled || !nrTrFinite(dt) || dt <= 0) return 0;
       dt = Math.min(dt, 0.1);
+      /* Wave 19: terminal plans (stalled/no-route/arrived)
+         release after 15s so a stalled routed driver cannot
+         occupy the driver cap or block a road forever. */
+      var w19TrOn = true;
+      try { w19TrOn = typeof localStorage === 'undefined' ||
+        localStorage.getItem('dale.wave19TrafficEnabled.v1') !== '0';
+      } catch (e) { w19TrOn = true; }
+      if (w19TrOn) plans.forEach(function (plan, driver) {
+        if (!plan || (plan.state !== 'stalled' &&
+            plan.state !== 'no-route' &&
+            plan.state !== 'arrived')) return;
+        plan.terminalT = (plan.terminalT || 0) + dt;
+        if (plan.terminalT >= 15) {
+          plans.delete(driver);
+          counters.terminalReleased =
+            (counters.terminalReleased || 0) + 1;
+          if (plan.state === 'stalled' && plan.opts &&
+              typeof plan.opts.onStall === 'function') {
+            try { plan.opts.onStall(driver); } catch (e) {}
+          }
+        }
+      });
 
       while (queue.length && searchesThisFrame < nrTrSearchPerFrame) {
         var job = queue.shift();
@@ -65358,6 +65406,7 @@ if (typeof module !== 'undefined' && module && module.exports) {
           waypoint: plan.i || 0,
           waypoints: plan.pts ? plan.pts.length : 0,
           reroutes: plan.reroutes || 0,
+          terminalT: plan.terminalT || 0,
           heldByObstacle: !!plan.heldByObstacle, kind: plan.kind };
       },
       release: function (driver) {
@@ -66193,7 +66242,8 @@ function nrEvResponseDelay(witnessed,serviceDist,rng){ var report=witnessed?4:25
 function nrEvInsertionOk(playerDist,losClear){ return playerDist>420||(playerDist>260&&losClear===false); }
 var nrEvCore={caps:nrEvCaps,kinds:nrEvKinds,killKey:nrEvKillKey, period:nrEvPeriod,weights:nrEvWeights,pick:nrEvPick,subtype:nrEvSubtype,
  responseDelay:nrEvResponseDelay,insertionOk:nrEvInsertionOk};
-function nrEvCreate(host){ host=host||{}; function rng(){return host.rng?host.rng():Math.random();}
+ function nrEvW19On(){try{return localStorage.getItem('dale.wave19EventsEnabled.v1')!=='0';}catch(e){return true;}}
+ function nrEvCreate(host){ host=host||{}; function rng(){return host.rng?host.rng():Math.random();}
  function now(){return host.now?nrEvNum(host.now(),0):0;} function day(){return host.day?Math.max(1,Math.floor(nrEvNum(host.day(),1))):1;}
  function call(name,arg){try{return host[name]?host[name](arg):undefined;} catch(e){return undefined;}} var nrEv={enabled:true,seq:0,active:[],deferred:[],log:[],history:[],
   lastStartAt:-1e9,lastEmergencyEndAt:-1e9,lastToastAt:-1e9,nextAttemptAt:0, daySeen:day(),kindCdUntil:{},districtCdUntil:{},daily:{},
@@ -66241,9 +66291,11 @@ function nrEvCreate(host){ host=host||{}; function rng(){return host.rng?host.rn
    nrEv.active.reduce(function(n,a){return n+a.resources.length;},0); } function nrEvEligible(kind,ctx,opts){
   opts=opts||{}; var def=nrEvKinds[kind]; if(!def)return 'unknown-kind'; if(!nrEv.enabled)return 'disabled';
   var gate=nrEvGateReason(nrEvGates()); if(gate)return gate; if(ctx.heat>=55)return 'heat';
-  var en37=nrEvNum((call('directors')||{}).en37Active,0); if(nrEv.active.length>=nrEvCaps.maxActive)return 'cap-active';
-  if(nrEv.active.length+en37>=nrEvCaps.globalActive)return 'cap-global';
-  if(def.blocking&&nrEv.active.some(function(a){ return nrEvKinds[a.kind].blocking;}))return 'cap-blocking';
+  var nrEvDirs=call('directors')||{},en37=nrEvNum(nrEvDirs.en37Active,0);
+  var nr48=nrEvW19On()?nrEvNum(nrEvDirs.nr48Active,0):0;
+  if(nrEv.active.length>=nrEvCaps.maxActive)return 'cap-active';
+  if(nrEv.active.length+en37+nr48>=nrEvCaps.globalActive)return 'cap-global';
+  if(def.blocking&&(nr48>0||nrEv.active.some(function(a){ return nrEvKinds[a.kind].blocking;})))return 'cap-blocking';
   if(!opts.force){ if(now()-nrEv.lastStartAt<nrEvCaps.startSpacing)return 'spacing';
    if(now()-nrEv.lastEmergencyEndAt<nrEvCaps.emergencyLull)return 'lull'; if(now()<(nrEv.kindCdUntil[kind]||0))return 'cooldown-kind';
    if((nrEv.daily[kind]||0)>=def.daily)return 'daily-cap'; } return null; } function nrEvAnchorOk(anchor){
@@ -66334,7 +66386,17 @@ function nrEvCreate(host){ host=host||{}; function rng(){return host.rng?host.rn
    deferred:nrEv.deferred.length,history:nrEv.history.slice(), daily:Object.assign({},nrEv.daily),
    cooldowns:Object.keys(nrEv.kindCdUntil).reduce(function(o,k){ o[k]=Math.max(0,Math.round(nrEv.kindCdUntil[k]-now()));return o;},{}),
    directors:{en37Active:nrEvNum(dirs.en37Active,0),ev77On:!!dirs.ev77On,
-    rp38Active:nrEvNum(dirs.rp38Active,0),patrols:nrEvNum(dirs.patrols,0)}, missionProtected:mission.protected,
+    nr48Active:nrEvNum(dirs.nr48Active,0),
+    rp38Active:nrEvNum(dirs.rp38Active,0),patrols:nrEvNum(dirs.patrols,0)},
+   recount:{arbiter:nrEv.active.length,en37:nrEvNum(dirs.en37Active,0),
+    nr48:nrEvNum(dirs.nr48Active,0),rp38:nrEvNum(dirs.rp38Active,0),
+    patrols:nrEvNum(dirs.patrols,0),ev77On:!!dirs.ev77On,
+    globalCounted:nrEv.active.length+nrEvNum(dirs.en37Active,0)+
+     (nrEvW19On()?nrEvNum(dirs.nr48Active,0):0),
+    globalCap:nrEvCaps.globalActive,
+    capCounted:['arbiter','en37','nr48-legacy-breakdown'],
+    reportedNotCounted:['rp38-reactions','patrols',
+     'ev77-inside-en37-pool']}, missionProtected:mission.protected,
    counters:Object.assign({},nrEv.counters), cleanup:Object.assign({},nrEv.cleanup),lastReason:nrEv.lastReason,
    log:nrEv.log.slice(-8)}; }
  return {version:nrEvVersion,caps:nrEvCaps,core:nrEvCore, enabled:function(){return nrEv.enabled;},
@@ -66364,26 +66426,57 @@ function nrEvPlayerPos(){ var fm=nrEvRef('footMode'),ref=fm||nrEvRef('player')||
 function nrEvCone(x,z){ if(!nrEvConeGeo){ nrEvConeGeo=new THREE.ConeGeometry(2.6,7,10); nrEvConeMat=new THREE.MeshLambertMaterial({color:0xe38737});
   nrEvBandMat=new THREE.MeshLambertMaterial({color:0xf2f0e8}); } var grp=new THREE.Group();
  var cone=new THREE.Mesh(nrEvConeGeo,nrEvConeMat); cone.position.y=3.5; grp.add(cone);
- var band=new THREE.Mesh(new THREE.BoxGeometry(3.4,1.4,3.4),nrEvBandMat); band.position.y=3.6; grp.add(band);
+ var band=new THREE.Mesh(new THREE.BoxGeometry(3.4,1.4,3.4),nrEvBandMat); band.position.y=3.6;
+ band.userData.__nrEvOwnedGeo=true; grp.add(band);
  grp.position.set(x,0,z); return grp; } function nrEvBox(w,h,d,color,x,y,z,emissive){
  var mat=new THREE.MeshLambertMaterial({color:color}); if(emissive)mat.emissive=new THREE.Color(emissive);
- var mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat); mesh.position.set(x,y,z); return mesh; }
+ var mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat); mesh.position.set(x,y,z);
+ mesh.userData.__nrEvOwned=true; return mesh; }
+var nrEvDisposeStats={geometries:0,materials:0};
+function nrEvW19HostOn(){try{return localStorage.getItem('dale.wave19EventsEnabled.v1')!=='0';}catch(e){return true;}}
+function nrEvDisposeOwned(root){ if(!root||!nrEvW19HostOn())return;
+ var shadow=root.children&&root.children[0];
+ if(shadow&&shadow.isMesh&&shadow.geometry&&
+  shadow.geometry.type==='PlaneGeometry'&&shadow.material&&
+  shadow.material.userData&&
+  shadow.material.userData.baseOpacity!==undefined){
+  shadow.geometry.dispose();nrEvDisposeStats.geometries++;
+  shadow.material.dispose();nrEvDisposeStats.materials++;}
+ root.traverse(function(o){ if(!o.isMesh||!o.userData)return;
+  if(o.userData.__nrEvOwned){o.geometry.dispose();
+   nrEvDisposeStats.geometries++;o.material.dispose();
+   nrEvDisposeStats.materials++;}
+  else if(o.userData.__nrEvOwnedGeo){o.geometry.dispose();
+   nrEvDisposeStats.geometries++;} }); }
 function nrEvSolid(x,z,hx,hz,hw,hd,resources){ var solids=nrEvRef('PARKED_SOLIDS'); if(!solids)return;
  var solid={x:x,z:z,lax:hx,laz:hz,wax:hz,waz:-hx,hw:hw,hd:hd}; solids.push(solid); resources.push({kind:'solid',release:function(){
   var ix=solids.indexOf(solid); if(ix>=0)solids.splice(ix,1);}}); } function nrEvFig(jacket,leg,skin,hivis,x,z,faceX,faceZ,resources,figs){
  if(typeof makeFigure!=='function')return null; var fig=makeFigure(jacket,leg,skin,hivis?{hivis:true}:{});
  fig.position.set(x,0,z); fig.rotation.y=Math.atan2(faceX-x,faceZ-z)+Math.PI; var sceneRef=nrEvRef('scene'); if(sceneRef)sceneRef.add(fig); figs.push(fig);
- resources.push({kind:'fig',release:function(){ if(sceneRef)sceneRef.remove(fig);}}); return fig; }
+ resources.push({kind:'fig',release:function(){ if(sceneRef)sceneRef.remove(fig);
+  if(nrEvW19HostOn()){var u=fig.userData||{};
+   ['jm','lm','sm','shoeM'].forEach(function(k){
+    if(u[k]){u[k].dispose();nrEvDisposeStats.materials++;}});
+   if(u.body)u.body.children.forEach(function(o){
+    if(o.isMesh&&o.material&&o.material.isMeshBasicMaterial&&
+     o.material.color&&o.material.color.getHex()===0xc8e64a){
+     o.material.dispose();nrEvDisposeStats.materials++;}});}}});
+ return fig; }
 
 function nrEvStage(inc){ var resources=[],figs=[],flash=[],sceneRef=nrEvRef('scene');
  var a=inc.anchor,hx=a.hx||0,hz=a.hz||1,lx=hz,lz=-hx; inc._host={figs:figs,flash:flash,driverSpawned:false};
  function addGroup(grp){ if(sceneRef)sceneRef.add(grp); resources.push({kind:'mesh',release:function(){
-   if(sceneRef)sceneRef.remove(grp);}}); return grp; } function cones(n,back,lat){ for(var i=0;i<n;i++){
+   if(sceneRef)sceneRef.remove(grp); nrEvDisposeOwned(grp);}}); return grp; } function cones(n,back,lat){ for(var i=0;i<n;i++){
    var along=-back-i*16; addGroup(nrEvCone(a.x+hx*along+lx*(lat+i*1.5), a.z+hz*along+lz*(lat+i*1.5))); } }
  if(inc.kind==='breakdown'){ var car=inc.car; if(car&&car.mesh){ var hzMat=new THREE.MeshBasicMaterial({color:0xffa028}),holders=[];
    [-6,6].forEach(function(off){ var lamp=new THREE.Mesh(new THREE.BoxGeometry(3,2,1.2),hzMat);
-    lamp.position.set(off,9,16); car.mesh.add(lamp); holders.push(lamp); flash.push(lamp); }); resources.push({kind:'hazard',release:function(){
-    holders.forEach(function(lamp){car.mesh.remove(lamp);});}}); } return {resources:resources}; }
+    lamp.position.set(off,9,16); lamp.userData.__nrEvOwnedGeo=true;
+    car.mesh.add(lamp); holders.push(lamp); flash.push(lamp); });
+   resources.push({kind:'hazard',release:function(){
+    holders.forEach(function(lamp){car.mesh.remove(lamp);
+     nrEvDisposeOwned(lamp);});
+    if(nrEvW19HostOn()){hzMat.dispose();
+     nrEvDisposeStats.materials++;}}}); } return {resources:resources}; }
  if(inc.kind==='works'||inc.kind==='closure'){ cones(6,26,10); var signX=a.x+lx*17,signZ=a.z+lz*17; var sign=new THREE.Group(); sign.add(nrEvBox(1.4,12,1.4,0x64696b,0,6,0));
   sign.add(nrEvBox(11,7,0.8,0xd8732a,0,13,0)); sign.position.set(signX,0,signZ);
   sign.rotation.y=Math.atan2(hx,hz)+Math.PI; addGroup(sign); nrEvSolid(signX,signZ,hx,hz,5.5,1.2,resources); if(inc.kind==='closure'){
@@ -66413,7 +66506,9 @@ function nrEvStage(inc){ var resources=[],figs=[],flash=[],sceneRef=nrEvRef('sce
    nrEvFig(0x4a5a6a,0x2c2f36,0xc9a189,false, inc.car.x+lx*13,inc.car.z+lz*13, inc.car.x,inc.car.z,extra,h.figs);
    var sceneRef=nrEvRef('scene'); for(var i=0;i<3;i++){ var along=-24-i*15;
     var cone=nrEvCone(inc.car.x+hx*along+lx*6, inc.car.z+hz*along+lz*6); if(sceneRef)sceneRef.add(cone);
-    (function(coneRef){extra.push({kind:'mesh',release:function(){ if(sceneRef)sceneRef.remove(coneRef);}});})(cone); } } } return extra; } var nrEvApi=nrEvCreate({
+    (function(coneRef){extra.push({kind:'mesh',release:function(){
+     if(sceneRef)sceneRef.remove(coneRef);
+     nrEvDisposeOwned(coneRef);}});})(cone); } } } return extra; } var nrEvApi=nrEvCreate({
  now:function(){return nrEvNum(nrEvRef('gameT'),0);}, day:function(){var s=nrEvRef('S');return s?s.day:1;},
  hour:function(){var s=nrEvRef('S'); return (s&&typeof nr15WorldHour==='function')?nr15WorldHour(s.clock):13;},
  weather:function(){ if(window.__NRAtmos&&window.__NRAtmos.snapshot){ var snap=window.__NRAtmos.snapshot();
@@ -66426,7 +66521,8 @@ function nrEvStage(inc){ var resources=[],figs=[],flash=[],sceneRef=nrEvRef('sce
  }, directors:function(){ var out={en37Active:0,en37Anchors:[],ev77On:false,rp38Active:0,patrols:0};
   if(window.__EN37&&window.__EN37.state){ var en=window.__EN37.state(); out.en37Active=(en.active||[]).length;
    out.en37Anchors=(en.active||[]).map(function(e){return e.anchor;})
-    .filter(Boolean); } if(window.__EV77&&window.__EV77.state)out.ev77On=!!window.__EV77.state().on; if(window.__RP38&&window.__RP38.state)
+    .filter(Boolean); } out.nr48Active=(typeof NR48Event!=='undefined'&&
+   NR48Event.car&&NR48Event.session===nrEvRef('S'))?1:0; if(window.__EV77&&window.__EV77.state)out.ev77On=!!window.__EV77.state().on; if(window.__RP38&&window.__RP38.state)
    out.rp38Active=(window.__RP38.state().reactions||[]).length; if(window.__NR36&&window.__NR36.groups)
    out.patrols=window.__NR36.groups().length; return out; }, areaAt:function(p){ if(typeof areaOf!=='function'||!p)return null; var a=areaOf(p.x,p.z); return a?a.id:null; },
  streetAt:function(x,z){ return typeof streetAt==='function'?streetAt(x,z):null;},
@@ -66457,7 +66553,10 @@ function nrEvStage(inc){ var resources=[],figs=[],flash=[],sceneRef=nrEvRef('sce
 
 if(typeof nr48TrafficCap==='function'&&!nr48TrafficCap.__nrEvWrapped){ var nrEvOrigCap=nr48TrafficCap; var nrEvWrappedCap=function(car,want){ var w=nrEvOrigCap(car,want);
   try{var cap=nrEvApi.capFor(car); if(cap!==null&&cap<w)w=cap;}catch(e){} return w; };
- nrEvWrappedCap.__nrEvWrapped=true; nr48TrafficCap=nrEvWrappedCap; } window.__NREventsArbiter=nrEvApi; setInterval(function(){try{nrEvApi.tick();}catch(e){}},400); })();
+ nrEvWrappedCap.__nrEvWrapped=true; nr48TrafficCap=nrEvWrappedCap; }
+ nrEvApi.disposeStats=function(){return {geometries:nrEvDisposeStats.geometries,
+  materials:nrEvDisposeStats.materials};};
+ window.__NREventsArbiter=nrEvApi; setInterval(function(){try{nrEvApi.tick();}catch(e){}},400); })();
 
 
 
@@ -98990,6 +99089,285 @@ try { install(); } catch (e) { err(e); }
     } };
 })();
 
+
+/* Wave 19 Lane POLICE-FACTIONS-EVENTS — audit consumer only.
+   Plain words: the fixes themselves live in place where the
+   shipped code already was (base arrest try/finally, police
+   knowledge witness gates, events arbiter recount + incident
+   disposal, traffic terminal-plan release + far U-turn). This
+   module adds no behaviour of its own: it reads those systems
+   back and reports the truth in one place, so a probe or the
+   owner can see arrest-lock state, witness-gate counters, the
+   events recount, disposal counts, traffic terminal releases
+   and the faction hooks table with applied:false intact.
+   Faction numeric hooks stay read-only: no price, pay, patrol,
+   witness, Heat, Tension or pace value is written here or by
+   the in-place lanes; patrol weighting is NOT restored.
+   No timer, no geometry, no texture, no save data. */
+(function () {
+  'use strict';
+  var VERSION = 'wave19-police-factions-events-1';
+  var KILL_KEYS = {
+    arrest: 'dale.wave19ArrestEnabled.v1',
+    police: 'dale.wave19PoliceEnabled.v1',
+    events: 'dale.wave19EventsEnabled.v1',
+    traffic: 'dale.wave19TrafficEnabled.v1',
+    faction: 'dale.wave19FactionEnabled.v1'
+  };
+  var OWNER_DECISIONS = [
+    'price-pay-settlement: approve faction price/pay (+/-5% cap) ' +
+      'applied at settlement, and which transactions it covers',
+    'presence-spawn-counts: approve presenceFactor (0.7-1.3) ' +
+      'scaling ped/crew spawn counts (pick one channel)',
+    'patrol-weighting: 35/35/30 Deeplish/Newbold/elsewhere stays ' +
+      'dead per standing order; restoring needs explicit owner word',
+    'witness-report-delta: approve +/-0.15 moving witness ' +
+      'report probability (police lane consumer)',
+    'patrol-threshold-delta: +/-15 second consumer beyond shipped ' +
+      'disposition thresholds is a balance call before wiring',
+    'heat-at-source: witness gating of addHeat callers and ' +
+      'wanted-tier derivation stay owner-tuned, not applied',
+    'race-police/pullover exact homing: perception redesign, ' +
+      'flagged not faked'
+  ];
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) {
+    v = Number(v); if (!isFinite(v)) v = a;
+    return v < a ? a : (v > b ? b : v);
+  }
+  /* Pure mirrors of the in-place gates, for node self-test. The
+     shipped code is the authority; these pin the intended rule. */
+  function adoptionQuality(ctx) {
+    ctx = ctx || {};
+    if (ctx.seenNow) return 'confirmed';
+    if (fin(ctx.preSeenT) && fin(ctx.now) &&
+        ctx.now - ctx.preSeenT < 2) return 'confirmed';
+    if (ctx.losClear && fin(ctx.dist) && ctx.dist < 160)
+      return 'confirmed';
+    return 'coarse';
+  }
+  function recountCap(r) {
+    r = r || {};
+    var counted = (r.arbiter || 0) + (r.en37 || 0) + (r.nr48 || 0);
+    return { counted: counted, cap: 2, atCap: counted >= 2,
+      blockingHeld: (r.nr48 || 0) > 0 || !!r.arbiterBlocking };
+  }
+  function terminalRelease(planState, terminalT) {
+    return (planState === 'stalled' || planState === 'no-route' ||
+      planState === 'arrived') && terminalT >= 15;
+  }
+  function factionRow(raw) {
+    raw = raw || {};
+    return {
+      presenceFactor: clamp(raw.presenceFactor, 0.7, 1.3),
+      patrolThresholdDelta: clamp(raw.patrolThresholdDelta, -15, 15),
+      witnessReportDelta: clamp(raw.witnessReportDelta, -0.15, 0.15),
+      priceDeltaPct: clamp(raw.priceDeltaPct, -5, 5),
+      payDeltaPct: clamp(raw.payDeltaPct, -5, 5),
+      applied: false, readOnly: true
+    };
+  }
+  function create(host) {
+    host = host || {};
+    function laneOn(lane) {
+      try {
+        return host.kill ? host.kill(KILL_KEYS[lane]) !== '0' : true;
+      } catch (e) { return true; }
+    }
+    function call(name, arg) {
+      try { return host[name] ? host[name](arg) : null; }
+      catch (e) { return null; }
+    }
+    function factionAudit(area) {
+      var factionKill = null;
+      try {
+        factionKill =
+          localStorage.getItem('dale.wave19FactionEnabled.v1') !== '0';
+      } catch (e) { factionKill = null; }
+      if (factionKill === false || !laneOn('faction'))
+        return { enabled: false, applied: false, readOnly: true,
+          patrolWeightingRestored: false,
+          ownerDecisions: OWNER_DECISIONS.slice() };
+      var teeth = call('factionTeeth');
+      var row = null, price = null, pay = null, greet = null;
+      if (teeth && teeth.consequences)
+        row = factionRow(teeth.consequences(area));
+      if (teeth && teeth.priceHook) price = teeth.priceHook(area);
+      if (teeth && teeth.payHook) pay = teeth.payHook(area);
+      if (teeth && teeth.greeting) greet = teeth.greeting(area);
+      var hooks = call('cockpitHooks', area);
+      return { enabled: true, area: area || null, row: row,
+        priceHookApplied: price ? price.applied === true : null,
+        payHookApplied: pay ? pay.applied === true : null,
+        greeting: greet && greet.phrase ? greet.phrase : null,
+        cockpitHooksApplied: hooks ? hooks.applied === true : null,
+        applied: false, readOnly: true,
+        patrolWeightingRestored: false,
+        ownerDecisions: OWNER_DECISIONS.slice() };
+    }
+    function eventsAudit() {
+      var arb = call('eventsArbiter');
+      var st = arb && arb.state ? arb.state() : null;
+      var rec = st && st.recount ? st.recount : null;
+      var disp = arb && arb.disposeStats ? arb.disposeStats() : null;
+      return { enabled: laneOn('events'),
+        arbiterEnabled: st ? !!st.enabled : null,
+        active: st && st.active ? st.active.length : null,
+        recount: rec,
+        cap: rec ? recountCap({ arbiter: rec.arbiter,
+          en37: rec.en37, nr48: rec.nr48 }) : null,
+        cleanup: st ? st.cleanup : null, disposeStats: disp };
+    }
+    function policeAudit() {
+      var pk = call('policeKnow');
+      var st = pk && pk.state ? pk.state() : null;
+      var c = st && st.counters ? st.counters : {};
+      return { enabled: laneOn('police'),
+        knowEnabled: st ? !!st.enabled : null,
+        records: st ? st.records : null,
+        pending: st ? st.pending : null,
+        heatWithoutKnowledge: c.heatWithoutKnowledge || 0,
+        w19CoarseAdoptions: c.w19CoarseAdoptions || 0,
+        w19AnprNoReader: c.w19AnprNoReader || 0,
+        w19WitnessNoLos: c.w19WitnessNoLos || 0,
+        w19DescPlateStripped: c.w19DescPlateStripped || 0,
+        heatRetuned: false, paceRetuned: false };
+    }
+    function trafficAudit() {
+      var tr = call('trafficApi');
+      var st = tr && tr.state ? tr.state() : null;
+      var c = st && st.counters ? st.counters : {};
+      return { enabled: laneOn('traffic'),
+        activeDrivers: st ? st.activeDrivers : null,
+        stalls: c.stalls || 0,
+        terminalReleased: c.terminalReleased || 0,
+        farFlipRemoved: laneOn('traffic') };
+    }
+    function arrestAudit() {
+      var lock = call('arrestLock');
+      return { enabled: laneOn('arrest'),
+        lockHeld: lock ? !!lock.held : null,
+        lockOwner: lock ? lock.owner : null,
+        custodyActive: !!call('custodyActive'),
+        seqActive: !!call('seqActive'),
+        custodySemanticsPreserved: true };
+    }
+    /* Probe-only diagnostic, never auto-run: calls arrest(null)
+       so the shipped try/finally must release the lock with no
+       custody created. Side effects are the shipped arrest
+       preamble only (neutral inputs, phone/screens closed). */
+    function arrestThrowTest() {
+      var fn = call('arrestFn');
+      if (!fn) return { available: false };
+      var before = arrestAudit(), threw = null;
+      try { fn(null); } catch (e) { threw = String((e && e.message) || e); }
+      var after = arrestAudit();
+      return { available: true, before: before, threw: threw,
+        after: after, lockReleased: after.lockHeld === false,
+        custodyAfter: after.custodyActive };
+    }
+    function w19State() {
+      return { version: VERSION, killKeys: KILL_KEYS,
+        lanes: { arrest: laneOn('arrest'), police: laneOn('police'),
+          events: laneOn('events'), traffic: laneOn('traffic'),
+          faction: laneOn('faction') },
+        arrest: arrestAudit(), police: policeAudit(),
+        events: eventsAudit(), traffic: trafficAudit(),
+        faction: factionAudit(null),
+        noTimer: true, noTexture: true, noSaveData: true,
+        noGeometry: true, fuel: false, parleyTapOnly: true,
+        patrolWeightingRestored: false, applied: false };
+    }
+    function selfTest() {
+      var checks = [
+        { name: 'adoption-through-wall-coarse',
+          ok: adoptionQuality({ dist: 100, losClear: false,
+            now: 50 }) === 'coarse' },
+        { name: 'adoption-los-near-confirmed',
+          ok: adoptionQuality({ dist: 100, losClear: true,
+            now: 50 }) === 'confirmed' },
+        { name: 'adoption-recent-sight-confirmed',
+          ok: adoptionQuality({ dist: 900, preSeenT: 49,
+            now: 50 }) === 'confirmed' },
+        { name: 'adoption-stale-sight-coarse',
+          ok: adoptionQuality({ dist: 900, preSeenT: 40,
+            now: 50 }) === 'coarse' },
+        { name: 'recount-nr48-counted',
+          ok: recountCap({ arbiter: 1, en37: 0, nr48: 1 }).atCap &&
+            recountCap({ arbiter: 1, en37: 0, nr48: 1 })
+              .blockingHeld },
+        { name: 'recount-under-cap',
+          ok: !recountCap({ arbiter: 1, en37: 0, nr48: 0 }).atCap },
+        { name: 'terminal-release-15s',
+          ok: terminalRelease('stalled', 15) &&
+            !terminalRelease('stalled', 14) &&
+            !terminalRelease('driving', 99) },
+        { name: 'faction-row-capped-applied-false',
+          ok: (function () {
+            var r = factionRow({ presenceFactor: 9,
+              patrolThresholdDelta: 99, witnessReportDelta: 9,
+              priceDeltaPct: 99, payDeltaPct: -99 });
+            return r.presenceFactor === 1.3 &&
+              r.patrolThresholdDelta === 15 &&
+              r.witnessReportDelta === 0.15 &&
+              r.priceDeltaPct === 5 && r.payDeltaPct === -5 &&
+              r.applied === false && r.readOnly === true;
+          })() },
+        { name: 'owner-decisions-flagged',
+          ok: OWNER_DECISIONS.length === 7 }
+      ];
+      return { ok: checks.every(function (c) { return c.ok; }),
+        version: VERSION, checks: checks };
+    }
+    return { version: VERSION, killKeys: KILL_KEYS,
+      state: w19State, selfTest: selfTest,
+      factionAudit: factionAudit, eventsAudit: eventsAudit,
+      policeAudit: policeAudit, trafficAudit: trafficAudit,
+      arrestAudit: arrestAudit,
+      arrestThrowTest: arrestThrowTest,
+      ownerDecisions: OWNER_DECISIONS.slice(),
+      core: { adoptionQuality: adoptionQuality,
+        recountCap: recountCap, terminalRelease: terminalRelease,
+        factionRow: factionRow } };
+  }
+  var api = { version: VERSION, killKeys: KILL_KEYS, create: create,
+    ownerDecisions: OWNER_DECISIONS.slice() };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+  if (typeof window === 'undefined' ||
+      typeof document === 'undefined') return;
+  if (window.__NRWave19) return;
+  var live = create({
+    kill: function (k) {
+      try { return localStorage.getItem(k); } catch (e) { return null; }
+    },
+    factionTeeth: function () { return window.__NRFactionTeeth || null; },
+    cockpitHooks: function (area) {
+      var c = window.__NRWave9Cockpit;
+      return c && c.hooks ? c.hooks(area) : null;
+    },
+    eventsArbiter: function () {
+      return window.__NREventsArbiter || null;
+    },
+    policeKnow: function () { return window.__NRPoliceKnow || null; },
+    trafficApi: function () { return window.__NRTraffic || null; },
+    arrestLock: function () {
+      return (typeof arrestLock !== 'undefined') ? arrestLock : null;
+    },
+    custodyActive: function () {
+      return typeof custody !== 'undefined' && !!custody;
+    },
+    seqActive: function () {
+      return typeof arrestSeq !== 'undefined' && !!arrestSeq;
+    },
+    arrestFn: function () {
+      return (typeof arrest !== 'undefined') ? arrest : null;
+    }
+  });
+  window.__NRWave19 = live;
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -100791,7 +101169,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave18-contracts-14';
+  var VERSION = 'wave19-contracts-15';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -100929,7 +101307,12 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave17RaceHudEnabled.v1': 'flag-on',
     'dale.wave18TownCentreEnabled.v1': 'flag-on',
     'dale.wave18GeoEnabled.v1': 'flag-on',
-    'dale.wave18VehicleEnabled.v1': 'flag-on'
+    'dale.wave18VehicleEnabled.v1': 'flag-on',
+    'dale.wave19ArrestEnabled.v1': 'flag-on',
+    'dale.wave19PoliceEnabled.v1': 'flag-on',
+    'dale.wave19EventsEnabled.v1': 'flag-on',
+    'dale.wave19TrafficEnabled.v1': 'flag-on',
+    'dale.wave19FactionEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -101284,7 +101667,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 113,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 118,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
