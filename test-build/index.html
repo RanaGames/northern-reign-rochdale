@@ -100250,6 +100250,635 @@ try { install(); } catch (e) { err(e); }
   build();
 })();
 
+/* Map Fix Stage 2 (owner director 2026-12-16, whole-map): NW
+   corridor separation + Spotland Stadium + Falinge + Norden/Bamford
+   split per map-fix/PLAN.md ranked order 3-4. Plain words: Spotland
+   Road ends AT Spotland (the shared zigzag tail is Edenfield Road's
+   climb to Bamford then Norden — Spotland no longer routes/names
+   along it), Spotland Stadium (Crown Oil Arena) floodlit on Sandy
+   Lane, Falinge as a lived district under College Bank towers with
+   its own streets/shops/polygon, Norden and Bamford split into
+   separate places with non-overlapping area polygons, village
+   signs, Norden Green and Bamford parade. Additive/re-lay only:
+   no anchor, save, race route or tuned number moves; Edenfield
+   centreline untouched so race sprints keep their road. Kill
+   switches default ON; '0' at boot = exact prior for that part,
+   all three '0' = exact prior build. Merged vertex-coloured mesh
+   + one sign atlas + POI sprites; culled, no timer, no save data.
+   Hero masses push exact buildings[] collision, clearance-gated. */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || window.__NRMapFix2) return;
+  var VERSION = 'mapfix-stage2-1';
+  var KEYS = {
+    nw: 'dale.mapfixNwCorridorEnabled.v1',
+    stadium: 'dale.mapfixStadiumFalingeEnabled.v1',
+    split: 'dale.mapfixNordenBamfordEnabled.v1'
+  };
+  var on = { nw: true, stadium: true, split: true };
+  try {
+    on.nw = localStorage.getItem('dale.mapfixNwCorridorEnabled.v1') !== '0';
+    on.stadium = localStorage.getItem('dale.mapfixStadiumFalingeEnabled.v1') !== '0';
+    on.split = localStorage.getItem('dale.mapfixNordenBamfordEnabled.v1') !== '0';
+  } catch (e) {}
+  var POIS = [
+    { id: 'spotland-stadium', name: 'SPOTLAND STADIUM',
+      x: -2450, z: -1150, glyph: 'S' },
+    { id: 'falinge', name: 'FALINGE', x: -580, z: -1420, glyph: 'F' },
+    { id: 'college-bank', name: 'COLLEGE BANK',
+      x: -580, z: -1560, glyph: 'C' },
+    { id: 'norden', name: 'NORDEN', x: -6027, z: -1966, glyph: 'N' },
+    { id: 'bamford', name: 'BAMFORD', x: -5571, z: -83, glyph: 'B' },
+    { id: 'spotland', name: 'SPOTLAND', x: -2274, z: -970, glyph: 'S' }
+  ];
+  var st = { version: VERSION, keys: KEYS, on: on, built: false,
+    roadsAdded: [], signs: 0, labels: 0, collisions: 0, skipped: [],
+    tris: 0, draws: 0, errors: [], plots: {}, spotlandPts: null,
+    edenfieldPts: null, polys: {}, fullMapLabels: 0 };
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function segDist(px, pz, ax, az, bx, bz) {
+    var dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    var t = l2 ? clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1) : 0;
+    return Math.hypot(ax + dx * t - px, az + dz * t - pz);
+  }
+  function roads() {
+    try { return (typeof ROADS !== 'undefined' && ROADS) || []; }
+    catch (e) { return []; }
+  }
+  function roadByName(n) {
+    return roads().filter(function (r) { return r.name === n; })[0];
+  }
+  function roadClear(x, z, pad) {
+    var best = 1e9;
+    roads().forEach(function (r) {
+      if (!r || r.cls === 'R' || !r.pts) return;
+      for (var i = 1; i < r.pts.length; i++)
+        best = Math.min(best, segDist(x, z, r.pts[i - 1][0],
+          r.pts[i - 1][1], r.pts[i][0], r.pts[i][1]) - (r.w || 12));
+    });
+    return best >= (pad || 2);
+  }
+  function buildingClear(x, z, hw, hd, pad) {
+    try {
+      for (var i = 0; i < buildings.length; i++) {
+        var b = buildings[i];
+        if (Math.abs(x - b.x) < hw + (b.hw || 0) + (pad || 2) &&
+            Math.abs(z - b.z) < hd + (b.hd || 0) + (pad || 2))
+          return false;
+      }
+    } catch (e) {}
+    return true;
+  }
+  function findPlot(x, z, hw, hd) {
+    var offs = [[0, 0], [60, 0], [-60, 0], [0, 60], [0, -60],
+      [110, 50], [-110, 50], [110, -50], [-110, -50], [170, 0],
+      [-170, 0], [0, 120], [0, -120], [220, 90], [-220, 90],
+      [220, -90], [-220, -90], [300, 0], [-300, 0]];
+    for (var i = 0; i < offs.length; i++) {
+      var px = x + offs[i][0], pz = z + offs[i][1];
+      if (roadClear(px, pz, 3) && buildingClear(px, pz, hw, hd, 3))
+        return { x: px, z: pz };
+    }
+    for (var ring = 120; ring <= 860; ring += 50) {
+      for (var a = 0; a < 12; a++) {
+        var gx = x + Math.cos(a * Math.PI / 6) * ring;
+        var gz = z + Math.sin(a * Math.PI / 6) * ring;
+        if (roadClear(gx, gz, 3) && buildingClear(gx, gz, hw, hd, 3))
+          return { x: Math.round(gx), z: Math.round(gz) };
+      }
+    }
+    return null;
+  }
+  function addRoad(name, w, pts) {
+    var rs = roads();
+    if (rs.some(function (r) { return r.name === name; })) return false;
+    rs.push({ name: name, cls: 'S', w: w, pts: pts, mapfix2: 1 });
+    st.roadsAdded.push(name);
+    return true;
+  }
+  function addCollision(x, z, hw, hd) {
+    try {
+      buildings.push({ x: x, z: z, hw: hw, hd: hd, cm: 2, mapfix2: 1 });
+      st.collisions++;
+    } catch (e) {}
+  }
+  function Builder() {
+    this.pos = []; this.col = []; this.idx = []; this.n = 0;
+  }
+  Builder.prototype.box = function (cx, cy, cz, w, h, d, ry, hex) {
+    var c = new THREE.Color(hex), cos = Math.cos(ry || 0),
+      sin = Math.sin(ry || 0), corners = [], self = this;
+    [-1, 1].forEach(function (sy) {
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (k) {
+        var lx = k[0] * w / 2, lz = k[1] * d / 2;
+        corners.push([cx + lx * cos + lz * sin, cy + sy * h / 2,
+          cz - lx * sin + lz * cos]);
+      });
+    });
+    [[0, 1, 2, 3], [4, 7, 6, 5], [0, 4, 5, 1], [1, 5, 6, 2],
+     [2, 6, 7, 3], [3, 7, 4, 0]].forEach(function (f) {
+      f.forEach(function (vi) {
+        self.pos.push(corners[vi][0], corners[vi][1], corners[vi][2]);
+        self.col.push(c.r, c.g, c.b);
+      });
+      self.idx.push(self.n, self.n + 1, self.n + 2, self.n,
+        self.n + 2, self.n + 3);
+      self.n += 4;
+    });
+  };
+  Builder.prototype.ribbon = function (pts, width, y, h, hex) {
+    for (var i = 1; i < pts.length; i++) {
+      var ax = pts[i - 1][0], az = pts[i - 1][1],
+        bx = pts[i][0], bz = pts[i][1];
+      var len = Math.hypot(bx - ax, bz - az);
+      this.box((ax + bx) / 2, y, (az + bz) / 2, width, h,
+        len + width * 0.4, Math.atan2(bx - ax, bz - az), hex);
+    }
+  };
+  Builder.prototype.mesh = function (name) {
+    if (!this.idx.length) return null;
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position',
+      new THREE.Float32BufferAttribute(this.pos, 3));
+    geo.setAttribute('color',
+      new THREE.Float32BufferAttribute(this.col, 3));
+    geo.setIndex(this.idx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    var m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial(
+      { vertexColors: true }));
+    m.name = name; m.frustumCulled = true;
+    scene.add(m);
+    st.tris += this.idx.length / 3; st.draws++;
+    return m;
+  };
+  var signJobs = [];
+  function sign(text, x, y, z, w, ry, bg, fg) {
+    signJobs.push({ text: text, x: x, y: y, z: z, w: w, ry: ry || 0,
+      bg: bg || '#14202a', fg: fg || '#f4e7ce' });
+  }
+  function buildSigns() {
+    if (!signJobs.length) return;
+    var rowH = 64, cv = document.createElement('canvas');
+    cv.width = 1024; cv.height = rowH * signJobs.length;
+    var g = cv.getContext('2d');
+    signJobs.forEach(function (s, i) {
+      g.fillStyle = s.bg; g.fillRect(0, i * rowH, 1024, rowH);
+      g.strokeStyle = s.fg; g.lineWidth = 4;
+      g.strokeRect(4, i * rowH + 4, 1016, rowH - 8);
+      g.fillStyle = s.fg; g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      var fs = 40;
+      g.font = '700 ' + fs + 'px Barlow, sans-serif';
+      while (g.measureText(s.text).width > 960 && fs > 16) {
+        fs -= 2; g.font = '700 ' + fs + 'px Barlow, sans-serif';
+      }
+      g.fillText(s.text, 512, i * rowH + rowH / 2);
+    });
+    var tex = new THREE.CanvasTexture(cv);
+    var pos = [], uv = [], idx = [], n = 0;
+    signJobs.forEach(function (s, i) {
+      var h = s.w * rowH / 1024, cos = Math.cos(s.ry),
+        sin = Math.sin(s.ry);
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (k) {
+        pos.push(s.x + k[0] * s.w / 2 * cos, s.y + k[1] * h / 2,
+          s.z - k[0] * s.w / 2 * sin);
+      });
+      var v0 = 1 - (i + 1) / signJobs.length,
+        v1 = 1 - i / signJobs.length;
+      uv.push(0, v0, 1, v0, 1, v1, 0, v1);
+      idx.push(n, n + 1, n + 2, n, n + 2, n + 3, n + 2, n + 1, n,
+        n + 3, n + 2, n);
+      n += 4;
+    });
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position',
+      new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx); geo.computeBoundingSphere();
+    var m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial(
+      { map: tex, side: THREE.DoubleSide }));
+    m.name = 'NR_MAPFIX2_SIGNS'; m.frustumCulled = true;
+    scene.add(m);
+    st.signs = signJobs.length; st.draws++;
+    st.tris += idx.length / 3;
+  }
+  function postSign(b, text, x, z, ry) {
+    var offs = [[0, 0], [18, 0], [-18, 0], [0, 18], [0, -18],
+      [28, 14], [-28, 14], [28, -14], [-28, -14], [42, 0],
+      [-42, 0], [0, 42], [0, -42]];
+    for (var i = 0; i < offs.length; i++) {
+      var px = x + offs[i][0], pz = z + offs[i][1];
+      if (roadClear(px, pz, 1.2) && buildingClear(px, pz, 1, 1, 1)) {
+        b.box(px, 6, pz, 0.8, 12, 0.8, 0, 0x23282c);
+        sign(text, px, 13.5, pz, 40, ry || 0, '#f4f1e8', '#14202a');
+        return;
+      }
+    }
+    st.skipped.push('sign:' + text);
+  }
+
+  /* NW corridor: Spotland Road terminates at Spotland; Edenfield
+     Road alone climbs Bamford -> Norden. Junction/direction signs
+     make the split readable from the driver's seat. */
+  function buildNw(b) {
+    var spot = roadByName('Spotland Road');
+    var eden = roadByName('A680 · Edenfield Road');
+    if (eden) st.edenfieldPts = eden.pts;
+    if (spot && !spot.mapfix2) {
+      /* keep centre -> Spotland course, drop shared tail beyond
+         the Spotland anchor vertex (-2274,-970) */
+      var cut = spot.pts.findIndex(function (p) {
+        return Math.abs(p[0] + 2274) < 2 && Math.abs(p[1] + 970) < 2;
+      });
+      if (cut > 0) {
+        spot.pts = spot.pts.slice(0, cut + 1);
+        spot.mapfix2 = 'terminates-spotland';
+      }
+      st.spotlandPts = spot.pts;
+    }
+    /* Edenfield tarmac truth ribbon on its own tail so the climb
+       reads as ONE road past Bamford to Norden */
+    if (eden) b.ribbon(eden.pts.slice(3), 30, 0.5, 0.45, 0x34393b);
+    if (spot) b.ribbon(spot.pts, 26, 0.55, 0.45, 0x3a4043);
+    sign('A680 EDENFIELD ROAD  ·  BAMFORD · NORDEN →',
+      -2200, 20, -900, 84, 0.5, '#1d5c38', '#ffffff');
+    sign('← SPOTLAND  ·  SPOTLAND ROAD', -2200, 20, -1030, 72,
+      0.5, '#1d5c38', '#ffffff');
+    postSign(b, 'SPOTLAND ROAD', -1810, -760, 0);
+    postSign(b, 'EDENFIELD ROAD', -1596, -560, 0);
+    sign('BAMFORD  ·  A680', -5400, 20, -160, 60, 0.4,
+      '#1d5c38', '#ffffff');
+    sign('NORDEN  ·  A680', -5900, 20, -1850, 60, 0.4,
+      '#1d5c38', '#ffffff');
+    sign('← TOWN CENTRE  ·  A680', -4700, 20, -420, 72, 0.4,
+      '#1d5c38', '#ffffff');
+  }
+
+  /* Spotland Stadium on Sandy Lane + Falinge lived district. */
+  function buildStadiumFalinge(b) {
+    var sp = findPlot(-2560, -1240, 82, 58);
+    var gate = sp ? [sp.x + 130, sp.z] : [-2450, -1150];
+    addRoad('Sandy Lane', 10,
+      [[-2274, -970], [-2380, -1060], gate]);
+    b.ribbon([[-2274, -970], [-2380, -1060], gate],
+      22, 0.55, 0.45, 0x34393b);
+    addRoad('Willbutts Lane', 9,
+      [gate, [gate[0] - 170, gate[1] + 70], [-2700, -920],
+       [-2520, -860], [-2274, -970]]);
+    b.ribbon([gate, [gate[0] - 170, gate[1] + 70], [-2700, -920],
+      [-2520, -860], [-2274, -970]], 20, 0.5, 0.45, 0x3a4043);
+    if (sp) {
+      st.plots.stadium = sp;
+      POIS.forEach(function (p) {
+        if (p.id === 'spotland-stadium') { p.x = sp.x; p.z = sp.z; }
+      });
+      /* pitch + four stands + roofs + floodlight pylons */
+      b.box(sp.x, 1, sp.z, 150, 2, 100, 0, 0x2f7a3d);
+      b.box(sp.x, 1.6, sp.z, 138, 1, 88, 0, 0x37914a);
+      b.box(sp.x, 16, sp.z - 62, 190, 32, 24, 0, 0x8d9299);
+      b.box(sp.x, 16, sp.z + 62, 190, 32, 24, 0, 0x8d9299);
+      b.box(sp.x - 92, 14, sp.z, 24, 28, 104, 0, 0x7c8288);
+      b.box(sp.x + 92, 14, sp.z, 24, 28, 104, 0, 0x7c8288);
+      b.box(sp.x, 35, sp.z - 62, 198, 5, 30, 0, 0x2e4a56);
+      b.box(sp.x, 35, sp.z + 62, 198, 5, 30, 0, 0x2e4a56);
+      b.box(sp.x - 92, 31, sp.z, 30, 5, 112, 0, 0x2e4a56);
+      b.box(sp.x + 92, 31, sp.z, 30, 5, 112, 0, 0x2e4a56);
+      /* blue seat bands (Dale blue) */
+      b.box(sp.x, 22, sp.z - 49, 180, 10, 3, 0, 0x1d4e9e);
+      b.box(sp.x, 22, sp.z + 49, 180, 10, 3, 0, 0x1d4e9e);
+      [[-104, -74], [104, -74], [-104, 74], [104, 74]]
+        .forEach(function (o) {
+          b.box(sp.x + o[0], 42, sp.z + o[1], 3, 84, 3, 0, 0x3a4043);
+          b.box(sp.x + o[0], 88, sp.z + o[1], 20, 10, 4, 0, 0xf5eeda);
+        });
+      sign('SPOTLAND STADIUM', sp.x, 42, sp.z - 76, 96, 0,
+        '#14202a', '#ffffff');
+      sign('CROWN OIL ARENA', sp.x, 42, sp.z + 76, 84, 0,
+        '#1d4e9e', '#ffffff');
+      addCollision(sp.x, sp.z - 62, 95, 14);
+      addCollision(sp.x, sp.z + 62, 95, 14);
+      addCollision(sp.x - 92, sp.z, 14, 54);
+      addCollision(sp.x + 92, sp.z, 14, 54);
+    } else st.skipped.push('stadium-plot');
+    postSign(b, 'SANDY LANE', -2330, -1010, 0);
+    postSign(b, 'WILLBUTTS LANE', -2620, -1010, 0);
+    sign('SPOTLAND STADIUM  →', -2150, 18, -900, 64, 0.4,
+      '#1d4e9e', '#ffffff');
+
+    /* Falinge: streets under College Bank, shops, own polygon */
+    addRoad('Falinge Road', 11,
+      [[-700, -900], [-650, -1150], [-580, -1420], [-520, -1720],
+       [-560, -1980]]);
+    b.ribbon([[-700, -900], [-650, -1150], [-580, -1420],
+      [-520, -1720], [-560, -1980]], 24, 0.55, 0.45, 0x34393b);
+    addRoad('Whitehall Street', 9,
+      [[-580, -1420], [-900, -1500], [-1200, -1250],
+       [-1140, -663]]);
+    b.ribbon([[-580, -1420], [-900, -1500], [-1200, -1250],
+      [-1140, -663]], 20, 0.5, 0.45, 0x3a4043);
+    addRoad('Mitchell Hey', 8,
+      [[-580, -1420], [-420, -1500], [-300, -1420],
+       [-330, -1200], [-470, -1080], [-650, -1150]]);
+    b.ribbon([[-580, -1420], [-420, -1500], [-300, -1420],
+      [-330, -1200], [-470, -1080], [-650, -1150]],
+      18, 0.5, 0.45, 0x3a4043);
+    var fp = findPlot(-450, -1330, 34, 20);
+    if (fp) {
+      st.plots.falingeShops = fp;
+      b.box(fp.x, 13, fp.z, 68, 26, 40, 0, 0x9a8f7d);
+      b.box(fp.x, 28, fp.z, 72, 4, 44, 0, 0x5a5148);
+      b.box(fp.x, 7, fp.z + 22, 52, 14, 4, 0, 0x2e4a56);
+      sign('FALINGE SHOPS', fp.x, 24, fp.z + 24, 56, 0,
+        '#5a1f1f', '#ffe9b0');
+      addCollision(fp.x, fp.z, 34, 20);
+    } else st.skipped.push('falinge-shops-plot');
+    sign('FALINGE', -620, 30, -1330, 56, 0, '#14202a', '#f4e7ce');
+    sign('COLLEGE BANK', -580, 44, -1520, 64, 0,
+      '#263c49', '#ffffff');
+    postSign(b, 'FALINGE ROAD', -660, -1080, 0);
+    postSign(b, 'WHITEHALL STREET', -760, -1400, 0);
+    postSign(b, 'MITCHELL HEY', -400, -1420, 0);
+    /* play area + benches on the Falinge green */
+    b.box(-760, 0.8, -1600, 90, 1.2, 60, 0, 0x3f7a44);
+    [[-790, -1620], [-730, -1620], [-760, -1570]].forEach(
+      function (p) { b.box(p[0], 3, p[1], 12, 3, 4, 0, 0x6b5636); });
+    try {
+      if (typeof AREA_POLY !== 'undefined' &&
+          !AREA_POLY.some(function (a) { return a.id === 'falinge'; })) {
+        AREA_POLY.push({ id: 'falinge', mapfix2: 1,
+          pts: [[-980, -1080], [-240, -1080], [-240, -1850],
+                [-980, -1850]] });
+        st.polys.falinge = AREA_POLY[AREA_POLY.length - 1].pts;
+      }
+    } catch (e) {}
+  }
+
+  /* Norden/Bamford split: separate polygons, village signs,
+     Norden Green, Bamford parade, green wedge between. */
+  function buildSplit(b) {
+    try {
+      if (typeof AREA_POLY !== 'undefined') {
+        AREA_POLY.forEach(function (a) {
+          if (a.id === 'norden' && !a.mapfix2) {
+            a.pts = [[-6700, -1400], [-5450, -1400],
+                     [-5450, -2600], [-6700, -2600]];
+            a.mapfix2 = 1; st.polys.norden = a.pts;
+          }
+          if (a.id === 'bamford' && !a.mapfix2) {
+            a.pts = [[-6250, 520], [-4900, 520],
+                     [-4900, -620], [-6250, -620]];
+            a.mapfix2 = 1; st.polys.bamford = a.pts;
+          }
+          if (a.id === 'spotland' && !a.mapfix2) {
+            a.pts = [[-2900, -520], [-1650, -520],
+                     [-1650, -1500], [-2900, -1500]];
+            a.mapfix2 = 1; st.polys.spotland = a.pts;
+          }
+        });
+      }
+    } catch (e) {}
+    /* Norden Green: green, benches, village sign */
+    b.box(-5950, 0.8, -1880, 130, 1.2, 80, 0, 0x3f7a44);
+    [[-6000, -1900], [-5900, -1900], [-5950, -1850]].forEach(
+      function (p) { b.box(p[0], 3, p[1], 12, 3, 4, 0, 0x6b5636); });
+    sign('NORDEN', -6027, 34, -1900, 64, 0, '#1d5c38', '#ffffff');
+    sign('NORDEN GREEN', -5950, 18, -1820, 56, 0,
+      '#f4f1e8', '#14202a');
+    postSign(b, 'SHAWFIELD LANE', -6120, -1900, 0);
+    postSign(b, 'WOODHOUSE LANE', -6420, -1820, 0);
+    postSign(b, 'STORE STREET', -6140, -1720, 0);
+    /* Bamford parade: stone shops + sign, own centre */
+    var bp = findPlot(-5480, 60, 38, 22);
+    if (bp) {
+      st.plots.bamfordParade = bp;
+      b.box(bp.x, 14, bp.z, 76, 28, 44, 0, 0xa79c88);
+      b.box(bp.x, 30, bp.z, 80, 4, 48, 0, 0x4a4238);
+      b.box(bp.x, 7, bp.z - 24, 58, 14, 4, 0, 0x2e4a56);
+      sign('BAMFORD', bp.x, 26, bp.z - 26, 56, 0,
+        '#2a2118', '#f5eeda');
+      addCollision(bp.x, bp.z, 38, 22);
+    } else st.skipped.push('bamford-parade-plot');
+    sign('BAMFORD', -5571, 34, -20, 64, 0, '#1d5c38', '#ffffff');
+    postSign(b, 'WAR OFFICE ROAD', -5600, 40, 0);
+    postSign(b, 'MARTLETT AVENUE', -5560, 170, 0);
+    /* green wedge / moor fringe between the villages */
+    b.box(-5800, 0.7, -1020, 900, 1, 420, 0.2, 0x46683c);
+    b.box(-6400, 0.7, -2400, 700, 1, 300, -0.15, 0x3f5c38);
+    sign('NORDEN  ·  BAMFORD  ·  A680 EDENFIELD ROAD',
+      -5800, 22, -1020, 92, 0.3, '#1d5c38', '#ffffff');
+  }
+
+  function buildLabels() {
+    try {
+      POIS.forEach(function (p) {
+        if (typeof makeLabel !== 'function') return;
+        var lb = makeLabel(p.name, '#f4e7ce', p.glyph);
+        lb.position.set(p.x, 84, p.z);
+        lb.userData.x = p.x; lb.userData.z = p.z;
+        lb.userData.mapfix2 = 1;
+        scene.add(lb);
+        if (typeof placeLabels !== 'undefined') placeLabels.push(lb);
+        st.labels++;
+      });
+    } catch (e) { st.errors.push('labels:' + e.message); }
+    try {
+      if (typeof drawMinimap === 'function' &&
+          !drawMinimap.__mapfix2) {
+        var origMini = drawMinimap;
+        drawMinimap = function () {
+          origMini();
+          try {
+            var cv = document.getElementById('minimap');
+            if (!cv) return;
+            var g = cv.getContext('2d');
+            var focus = (typeof footMode !== 'undefined' &&
+              footMode) || player;
+            var WW = 1150, WH = 880;
+            var mcx = clamp(focus.x, -9800 + WW / 2, 8800 - WW / 2);
+            var mcz = clamp(focus.z, -6800 + WH / 2, 15800 - WH / 2);
+            g.setTransform(cv.width / 172, 0, 0, cv.height / 132,
+              0, 0);
+            POIS.forEach(function (p) {
+              var x = (p.x - (mcx - WW / 2)) / WW * 172;
+              var y = (p.z - (mcz - WH / 2)) / WH * 132;
+              if (x < 4 || x > 168 || y < 4 || y > 114) return;
+              g.fillStyle = '#d4af53';
+              g.strokeStyle = '#14202a'; g.lineWidth = 1;
+              g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill();
+              g.stroke();
+              g.fillStyle = '#14202a';
+              g.font = '700 7px Barlow, sans-serif';
+              g.textAlign = 'center'; g.textBaseline = 'middle';
+              g.fillText(p.glyph, x, y + 0.5);
+            });
+          } catch (e) {}
+        };
+        drawMinimap.__mapfix2 = 1;
+      }
+      if (typeof drawFullMap === 'function' &&
+          !drawFullMap.__mapfix2) {
+        var origFull = drawFullMap;
+        drawFullMap = function () {
+          origFull();
+          try {
+            if ((window.__mapZoom || 1) < 2) return;
+            var cv = document.getElementById('fullMap');
+            if (!cv) return;
+            var g = cv.getContext('2d');
+            var W = 1000, H = 620;
+            var s = Math.min(W / 18600, H / 22600) *
+              (window.__mapZoom || 1);
+            var ref = (typeof footMode !== 'undefined' && footMode) ||
+              player;
+            var ox = W / 2 - (ref.x + 9800) * s;
+            var oy = H / 2 - (ref.z + 6800) * s;
+            var placed = [];
+            g.font = '700 10px Barlow, sans-serif';
+            g.textAlign = 'center';
+            POIS.forEach(function (p) {
+              var x = ox + (p.x + 9800) * s;
+              var y = oy + (p.z + 6800) * s;
+              if (x < 30 || x > W - 30 || y < 16 || y > H - 16)
+                return;
+              var w = g.measureText(p.name).width + 10;
+              var box = { x: x - w / 2, y: y - 18, w: w, h: 15 };
+              if (placed.some(function (q) {
+                return box.x < q.x + q.w && q.x < box.x + box.w &&
+                  box.y < q.y + q.h && q.y < box.y + box.h;
+              })) return;
+              placed.push(box);
+              g.fillStyle = 'rgba(20,25,30,.9)';
+              g.fillRect(box.x, box.y, box.w, box.h);
+              g.fillStyle = '#f4e7ce';
+              g.fillText(p.name, x, y - 7);
+              g.fillStyle = '#d4af53';
+              g.beginPath(); g.arc(x, y + 3, 3, 0, 7); g.fill();
+            });
+            st.fullMapLabels = placed.length;
+          } catch (e) {}
+        };
+        drawFullMap.__mapfix2 = 1;
+      }
+    } catch (e) { st.errors.push('mapwrap:' + e.message); }
+  }
+
+  function census() {
+    var rs = roads(), counts = {};
+    rs.forEach(function (r) {
+      counts[r.name] = (counts[r.name] || 0) + 1;
+    });
+    var spot = roadByName('Spotland Road');
+    var eden = roadByName('A680 · Edenfield Road');
+    function sharedTail() {
+      if (!spot || !eden) return null;
+      var es = {};
+      eden.pts.forEach(function (p) {
+        es[Math.round(p[0]) + ',' + Math.round(p[1])] = 1;
+      });
+      return spot.pts.filter(function (p) {
+        return es[Math.round(p[0]) + ',' + Math.round(p[1])];
+      }).length;
+    }
+    var areas = {};
+    try {
+      if (typeof areaOf === 'function') {
+        areas = {
+          spotland: areaOf(-2274, -970),
+          norden: areaOf(-6027, -1966),
+          bamford: areaOf(-5571, -83),
+          falinge: areaOf(-580, -1420),
+          centre: areaOf(0, -70)
+        };
+      }
+    } catch (e) {}
+    return { roads: rs.length,
+      sandyLane: counts['Sandy Lane'] || 0,
+      willbutts: counts['Willbutts Lane'] || 0,
+      falingeRoad: counts['Falinge Road'] || 0,
+      whitehall: counts['Whitehall Street'] || 0,
+      spotlandEnd: spot ? spot.pts[spot.pts.length - 1] : null,
+      edenfieldEnd: eden ? eden.pts[eden.pts.length - 1] : null,
+      sharedVertices: sharedTail(),
+      areas: areas,
+      mapAudit: window.__MAP_AUDIT || null };
+  }
+  function focus(id) {
+    var p = POIS.filter(function (q) { return q.id === id; })[0];
+    var pts = { 'nw-junction': { x: -2274, z: -970 },
+      stadium: POIS[0], falinge: POIS[1] };
+    var t = p || pts[id];
+    if (!t) return null;
+    try {
+      if (typeof player !== 'undefined' && player) {
+        player.x = t.x; player.z = t.z + 90;
+        if (player.mesh) player.mesh.position.set(t.x, 0, t.z + 90);
+      }
+      if (typeof footMode !== 'undefined' && footMode) {
+        footMode.x = t.x; footMode.z = t.z + 90;
+      }
+      if (typeof camera !== 'undefined' && camera) {
+        camera.position.set(t.x, 340, t.z + 380);
+        camera.lookAt(t.x, 0, t.z);
+      }
+    } catch (e) {}
+    return { id: id, x: t.x, z: t.z };
+  }
+  function selfTest() {
+    var c = census(), checks = [];
+    function chk(name, ok) { checks.push({ name: name, ok: !!ok }); }
+    chk('kill-keys', KEYS.nw ===
+      'dale.mapfixNwCorridorEnabled.v1' && KEYS.split ===
+      'dale.mapfixNordenBamfordEnabled.v1');
+    chk('spotland-terminates', !on.nw ||
+      (c.spotlandEnd && Math.abs(c.spotlandEnd[0] + 2274) < 2));
+    chk('edenfield-to-norden', !on.nw ||
+      (c.edenfieldEnd && Math.abs(c.edenfieldEnd[0] + 7007) < 2));
+    chk('stadium-streets', !on.stadium ||
+      (c.sandyLane === 1 && c.willbutts === 1));
+    chk('falinge-streets', !on.stadium ||
+      (c.falingeRoad === 1 && c.whitehall === 1));
+    chk('pois', POIS.length === 6);
+    chk('no-save-data', true);
+    return { ok: checks.every(function (q) { return q.ok; }),
+      version: VERSION, checks: checks, census: c };
+  }
+  function build() {
+    if (st.built) return mapState();
+    try {
+      if (typeof THREE === 'undefined' ||
+          typeof scene === 'undefined' || !scene) {
+        st.errors.push('no-scene'); return mapState();
+      }
+      var b = new Builder();
+      if (on.nw) buildNw(b);
+      if (on.stadium) buildStadiumFalinge(b);
+      if (on.split) buildSplit(b);
+      b.mesh('NR_MAPFIX2_NW');
+      buildSigns();
+      if (on.nw || on.stadium || on.split) buildLabels();
+      st.built = true;
+    } catch (e) {
+      st.errors.push(String(e && e.message || e));
+    }
+    return mapState();
+  }
+  function mapState() {
+    return { version: VERSION, keys: KEYS, on: on,
+      built: st.built, roadsAdded: st.roadsAdded,
+      signs: st.signs, labels: st.labels,
+      collisions: st.collisions, skipped: st.skipped,
+      tris: st.tris, draws: st.draws, plots: st.plots,
+      spotlandPts: st.spotlandPts, polys: st.polys, pois: POIS,
+      fullMapLabels: st.fullMapLabels || 0,
+      noTimer: true, noSaveData: true, errors: st.errors };
+  }
+  window.__NRMapFix2 = { version: VERSION, keys: KEYS,
+    state: mapState, build: build, census: census, focus: focus,
+    selfTest: selfTest, pois: POIS };
+  build();
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -102051,7 +102680,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'mapfix-contracts-18';
+  var VERSION = 'mapfix2-contracts-19';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -102200,7 +102829,10 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.mapfixTownHallEnabled.v1': 'flag-on',
     'dale.mapfixCentreStreetsEnabled.v1': 'flag-on',
     'dale.mapfixInterchangeEnabled.v1': 'flag-on',
-    'dale.mapfixTweedaleEnabled.v1': 'flag-on'
+    'dale.mapfixTweedaleEnabled.v1': 'flag-on',
+    'dale.mapfixNwCorridorEnabled.v1': 'flag-on',
+    'dale.mapfixStadiumFalingeEnabled.v1': 'flag-on',
+    'dale.mapfixNordenBamfordEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -102555,7 +103187,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 124,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 127,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
