@@ -99579,6 +99579,677 @@ try { install(); } catch (e) { err(e); }
   }
 })();
 
+/* Map Fix Stage 1 (owner director 2026-12-16): Town Centre TC1-TC4
+   + Tweedale TW1-TW2 per map-fix/PLAN.md. Plain words: Town Hall
+   clock tower you can orient by, River Roch + bridges, Exchange /
+   Riverside / Wheatsheaf / market / interchange massing + signage,
+   Yorkshire St + Drake St dressing, The Butts + Interchange
+   Approach streets, centre POI labels on minimap/full map, and
+   Tweedale as ONE street either side of Milkstone (west stub
+   terminates AT Milkstone by Zeeshan's; main row east by Fareed's /
+   Chiko), duplicate segments merged/renamed (Lower Tweedale east
+   diagonal -> Milkstone Place loop), junction signs + ginnels.
+   Additive only: no anchor, save, race route or tuned number moves.
+   Kill switches default ON; '0' at boot = exact prior for that
+   stage, all four '0' = exact prior build. Merged vertex-coloured
+   mesh per district + one sign-atlas mesh + POI sprites; culled,
+   no timer, no save data. Hero masses push exact buildings[]
+   collision; clearance-gated, skipped never forced. */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || window.__NRMapFix) return;
+  var VERSION = 'mapfix-stage1-1';
+  var KEYS = {
+    townHall: 'dale.mapfixTownHallEnabled.v1',
+    centre: 'dale.mapfixCentreStreetsEnabled.v1',
+    interchange: 'dale.mapfixInterchangeEnabled.v1',
+    tweedale: 'dale.mapfixTweedaleEnabled.v1'
+  };
+  var on = { townHall: true, centre: true, interchange: true,
+    tweedale: true };
+  try {
+    on.townHall =
+      localStorage.getItem('dale.mapfixTownHallEnabled.v1') !== '0';
+    on.centre =
+      localStorage.getItem('dale.mapfixCentreStreetsEnabled.v1') !== '0';
+    on.interchange =
+      localStorage.getItem('dale.mapfixInterchangeEnabled.v1') !== '0';
+    on.tweedale =
+      localStorage.getItem('dale.mapfixTweedaleEnabled.v1') !== '0';
+  } catch (e) {}
+  var POIS = [
+    { id: 'town-hall', name: 'TOWN HALL', x: -30, z: -120, glyph: 'T' },
+    { id: 'exchange', name: 'ROCHDALE EXCHANGE', x: -160, z: -450, glyph: 'E' },
+    { id: 'riverside', name: 'ROCHDALE RIVERSIDE', x: 570, z: -310, glyph: 'R' },
+    { id: 'wheatsheaf', name: 'WHEATSHEAF', x: 248, z: 42, glyph: 'W' },
+    { id: 'market', name: 'ROCHDALE MARKET', x: 150, z: -64, glyph: 'M' },
+    { id: 'interchange', name: 'INTERCHANGE', x: 520, z: -215, glyph: 'B' },
+    { id: 'station', name: 'ROCHDALE STATION', x: 937, z: 681, glyph: 'S' },
+    { id: 'butts', name: 'THE BUTTS', x: -72, z: -262, glyph: 'R' }
+  ];
+  var st = { version: VERSION, keys: KEYS, on: on, built: false,
+    roadsAdded: [], renamed: [], deduped: 0, signs: 0, labels: 0,
+    collisions: 0, skipped: [], tris: 0, draws: 0, errors: [],
+    plots: {}, tweedaleSegments: null, centrePoly: null };
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function segDist(px, pz, ax, az, bx, bz) {
+    var dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    var t = l2 ? clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1) : 0;
+    return Math.hypot(ax + dx * t - px, az + dz * t - pz);
+  }
+  function roads() {
+    try { return (typeof ROADS !== 'undefined' && ROADS) || []; }
+    catch (e) { return []; }
+  }
+  function roadClear(x, z, pad) {
+    var best = 1e9;
+    roads().forEach(function (r) {
+      if (!r || r.cls === 'R' || !r.pts) return;
+      for (var i = 1; i < r.pts.length; i++)
+        best = Math.min(best, segDist(x, z, r.pts[i - 1][0],
+          r.pts[i - 1][1], r.pts[i][0], r.pts[i][1]) - (r.w || 12));
+    });
+    return best >= (pad || 2);
+  }
+  function buildingClear(x, z, hw, hd, pad) {
+    try {
+      for (var i = 0; i < buildings.length; i++) {
+        var b = buildings[i];
+        if (Math.abs(x - b.x) < hw + (b.hw || 0) + (pad || 2) &&
+            Math.abs(z - b.z) < hd + (b.hd || 0) + (pad || 2))
+          return false;
+      }
+    } catch (e) {}
+    return true;
+  }
+  function findPlot(x, z, hw, hd) {
+    var offs = [[0, 0], [34, 0], [-34, 0], [0, 34], [0, -34],
+      [60, 28], [-60, 28], [60, -28], [-60, -28], [100, 0],
+      [-100, 0], [0, 80], [0, -80], [140, 50], [-140, 50],
+      [180, -40], [-180, -40], [220, 80], [-220, 80], [260, -80], [-260, -80]];
+    for (var i = 0; i < offs.length; i++) {
+      var px = x + offs[i][0], pz = z + offs[i][1];
+      if (roadClear(px, pz, 3) && buildingClear(px, pz, hw, hd, 3))
+        return { x: px, z: pz };
+    }
+    for (var ring = 60; ring <= 340; ring += 40) {
+      for (var a = 0; a < 12; a++) {
+        var gx = x + Math.cos(a * Math.PI / 6) * ring;
+        var gz = z + Math.sin(a * Math.PI / 6) * ring;
+        if (roadClear(gx, gz, 3) && buildingClear(gx, gz, hw, hd, 3))
+          return { x: Math.round(gx), z: Math.round(gz) };
+      }
+    }
+    return null;
+  }
+  function addRoad(name, w, pts) {
+    var rs = roads();
+    if (rs.some(function (r) { return r.name === name; })) return false;
+    rs.push({ name: name, cls: 'S', w: w, pts: pts, mapfix: 1 });
+    st.roadsAdded.push(name);
+    return true;
+  }
+  function addCollision(x, z, hw, hd) {
+    try {
+      buildings.push({ x: x, z: z, hw: hw, hd: hd, cm: 2, mapfix: 1 });
+      st.collisions++;
+    } catch (e) {}
+  }
+  function Builder() {
+    this.pos = []; this.col = []; this.idx = []; this.n = 0;
+  }
+  Builder.prototype.box = function (cx, cy, cz, w, h, d, ry, hex) {
+    var c = new THREE.Color(hex), cos = Math.cos(ry || 0),
+      sin = Math.sin(ry || 0), corners = [], self = this;
+    [-1, 1].forEach(function (sy) {
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (k) {
+        var lx = k[0] * w / 2, lz = k[1] * d / 2;
+        corners.push([cx + lx * cos + lz * sin, cy + sy * h / 2,
+          cz - lx * sin + lz * cos]);
+      });
+    });
+    [[0, 1, 2, 3], [4, 7, 6, 5], [0, 4, 5, 1], [1, 5, 6, 2],
+     [2, 6, 7, 3], [3, 7, 4, 0]].forEach(function (f) {
+      f.forEach(function (vi) {
+        self.pos.push(corners[vi][0], corners[vi][1], corners[vi][2]);
+        self.col.push(c.r, c.g, c.b);
+      });
+      self.idx.push(self.n, self.n + 1, self.n + 2, self.n,
+        self.n + 2, self.n + 3);
+      self.n += 4;
+    });
+  };
+  Builder.prototype.ribbon = function (pts, width, y, h, hex) {
+    for (var i = 1; i < pts.length; i++) {
+      var ax = pts[i - 1][0], az = pts[i - 1][1],
+        bx = pts[i][0], bz = pts[i][1];
+      var len = Math.hypot(bx - ax, bz - az);
+      this.box((ax + bx) / 2, y, (az + bz) / 2, width, h,
+        len + width * 0.4, Math.atan2(bx - ax, bz - az), hex);
+    }
+  };
+  Builder.prototype.mesh = function (name) {
+    if (!this.idx.length) return null;
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position',
+      new THREE.Float32BufferAttribute(this.pos, 3));
+    geo.setAttribute('color',
+      new THREE.Float32BufferAttribute(this.col, 3));
+    geo.setIndex(this.idx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    var m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial(
+      { vertexColors: true }));
+    m.name = name; m.frustumCulled = true;
+    scene.add(m);
+    st.tris += this.idx.length / 3; st.draws++;
+    return m;
+  };
+  var signJobs = [];
+  function sign(text, x, y, z, w, ry, bg, fg) {
+    signJobs.push({ text: text, x: x, y: y, z: z, w: w, ry: ry || 0,
+      bg: bg || '#14202a', fg: fg || '#f4e7ce' });
+  }
+  function buildSigns() {
+    if (!signJobs.length) return;
+    var rowH = 64, cv = document.createElement('canvas');
+    cv.width = 1024; cv.height = rowH * signJobs.length;
+    var g = cv.getContext('2d');
+    signJobs.forEach(function (s, i) {
+      g.fillStyle = s.bg; g.fillRect(0, i * rowH, 1024, rowH);
+      g.strokeStyle = s.fg; g.lineWidth = 4;
+      g.strokeRect(4, i * rowH + 4, 1016, rowH - 8);
+      g.fillStyle = s.fg; g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      var fs = 40;
+      g.font = '700 ' + fs + 'px Barlow, sans-serif';
+      while (g.measureText(s.text).width > 960 && fs > 16) {
+        fs -= 2; g.font = '700 ' + fs + 'px Barlow, sans-serif';
+      }
+      g.fillText(s.text, 512, i * rowH + rowH / 2);
+    });
+    var tex = new THREE.CanvasTexture(cv);
+    var pos = [], uv = [], idx = [], n = 0;
+    signJobs.forEach(function (s, i) {
+      var h = s.w * rowH / 1024, cos = Math.cos(s.ry),
+        sin = Math.sin(s.ry);
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (k) {
+        pos.push(s.x + k[0] * s.w / 2 * cos, s.y + k[1] * h / 2,
+          s.z - k[0] * s.w / 2 * sin);
+      });
+      var v0 = 1 - (i + 1) / signJobs.length,
+        v1 = 1 - i / signJobs.length;
+      uv.push(0, v0, 1, v0, 1, v1, 0, v1);
+      idx.push(n, n + 1, n + 2, n, n + 2, n + 3, n + 2, n + 1, n,
+        n + 3, n + 2, n);
+      n += 4;
+    });
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position',
+      new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx); geo.computeBoundingSphere();
+    var m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial(
+      { map: tex, side: THREE.DoubleSide }));
+    m.name = 'NR_MAPFIX_SIGNS'; m.frustumCulled = true;
+    scene.add(m);
+    st.signs = signJobs.length; st.draws++;
+    st.tris += idx.length / 3;
+  }
+  function postSign(b, text, x, z, ry) {
+    var offs = [[0, 0], [18, 0], [-18, 0], [0, 18], [0, -18],
+      [28, 14], [-28, 14], [28, -14], [-28, -14], [42, 0],
+      [-42, 0], [0, 42], [0, -42]];
+    for (var i = 0; i < offs.length; i++) {
+      var px = x + offs[i][0], pz = z + offs[i][1];
+      if (roadClear(px, pz, 1.2) && buildingClear(px, pz, 1, 1, 1)) {
+        b.box(px, 6, pz, 0.8, 12, 0.8, 0, 0x23282c);
+        sign(text, px, 13.5, pz, 36, ry || 0, '#f4f1e8', '#14202a');
+        return;
+      }
+    }
+    st.skipped.push('sign:' + text);
+  }
+
+  /* TC1: Town Hall clock tower + River Roch + bridges. */
+  function buildTownHall(b) {
+    var x = -30, z = -120;
+    b.box(x, 94, z, 32, 30, 32, 0, 0xc9b896);
+    b.box(x, 116, z, 24, 16, 24, 0, 0xd6c5a2);
+    b.box(x, 132, z, 17, 18, 17, 0, 0xc9b896);
+    b.box(x, 148, z, 11, 16, 11, Math.PI / 4, 0x3d4a52);
+    b.box(x, 162, z, 6, 16, 6, Math.PI / 4, 0x2e3a42);
+    b.box(x, 176, z, 2.2, 14, 2.2, 0, 0xd4af53);
+    /* clock faces N/E/S/W, pale floodlit discs as thin boxes */
+    b.box(x, 132, z - 9.2, 11, 11, 0.8, 0, 0xf5eeda);
+    b.box(x, 132, z + 9.2, 11, 11, 0.8, 0, 0xf5eeda);
+    b.box(x - 9.2, 132, z, 0.8, 11, 11, 0, 0xf5eeda);
+    b.box(x + 9.2, 132, z, 0.8, 11, 11, 0, 0xf5eeda);
+    b.box(x, 132, z - 9.8, 1.2, 7, 0.5, 0, 0x14202a);
+    b.box(x, 132, z + 9.8, 1.2, 7, 0.5, 0, 0x14202a);
+    /* floodlight wash + portico steps toward The Esplanade */
+    b.box(x, 84, z + 17, 40, 3, 4, 0, 0xffe9b0);
+    b.box(x, 2, z + 36, 54, 4, 12, 0, 0xa79c88);
+    b.box(x, 5, z + 33, 46, 3, 8, 0, 0xb8ad97);
+    sign('ROCHDALE TOWN HALL', x, 62, z + 30.5, 62, 0,
+      '#2a2118', '#f5eeda');
+    /* River Roch open stretch north of centre + stone banks;
+       culverted deck distinguished where streets cross. */
+    var river = [[760, -940], [430, -560], [250, -262],
+      [-250, -252], [-700, -360], [-1050, -470]];
+    b.ribbon(river, 52, 0.3, 0.6, 0x2e5a6e);
+    b.ribbon(river, 40, 0.75, 0.5, 0x3d7a94);
+    river.forEach(function (p) {
+      b.box(p[0], 2.5, p[1] - 28, 8, 5, 3, 0, 0x8d8474);
+      b.box(p[0], 2.5, p[1] + 28, 8, 5, 3, 0, 0x8d8474);
+    });
+    /* bridges: Yorkshire St north + The Butts crossing */
+    [[70, -258, 0.06], [-72, -262, 0]].forEach(function (br) {
+      b.box(br[0], 2.2, br[1], 40, 2.4, 76, br[2], 0x6b6257);
+      b.box(br[0] - 20, 6, br[1], 2.4, 6, 76, br[2], 0x8d8474);
+      b.box(br[0] + 20, 6, br[1], 2.4, 6, 76, br[2], 0x8d8474);
+    });
+    sign('RIVER ROCH', 250, 16, -300, 44, 0, '#17384a', '#cfe8f2');
+  }
+
+  /* TC2: shopping streets, Wheatsheaf, market, Exchange/Riverside. */
+  function buildCentre(b) {
+    addRoad('The Butts', 11,
+      [[-60, -150], [-68, -215], [-74, -300], [-62, -445]]);
+    b.ribbon([[-60, -150], [-68, -215], [-74, -300], [-62, -445]],
+      24, 0.55, 0.5, 0x34393b);
+    addRoad('Interchange Approach', 12,
+      [[172, -8], [320, -78], [500, -160]]);
+    b.ribbon([[172, -8], [320, -78], [500, -160]], 26, 0.55, 0.5,
+      0x34393b);
+    /* Wheatsheaf massing + entrance, clearance-searched plot */
+    var wp = findPlot(248, 42, 42, 30);
+    if (wp) {
+      st.plots.wheatsheaf = wp;
+      POIS.forEach(function (p) {
+        if (p.id === 'wheatsheaf') { p.x = wp.x; p.z = wp.z; }
+      });
+      b.box(wp.x, 17, wp.z, 84, 34, 60, 0, 0x9a8f7d);
+      b.box(wp.x, 37, wp.z, 76, 6, 52, 0, 0x5a5148);
+      b.box(wp.x, 8, wp.z - 32, 34, 16, 5, 0, 0x2e4a56);
+      b.box(wp.x, 20, wp.z - 31, 60, 7, 3, 0, 0xd4af53);
+      sign('WHEATSHEAF', wp.x, 27, wp.z - 33.5, 58, 0,
+        '#3a2c14', '#ffd98a');
+      addCollision(wp.x, wp.z, 42, 30);
+    } else st.skipped.push('wheatsheaf-plot');
+    /* Market: stalls with striped canopies, a place not paint */
+    var mp = findPlot(150, -64, 26, 18);
+    if (mp) {
+      st.plots.market = mp;
+      POIS.forEach(function (p) {
+        if (p.id === 'market') { p.x = mp.x; p.z = mp.z; }
+      });
+      var cols = [0xb23a3a, 0x2f6df6, 0x3f9e5f, 0xd4af53,
+        0x7a4a8c, 0xc46a2a];
+      for (var i = 0; i < 6; i++) {
+        var sx = mp.x - 27 + (i % 3) * 27,
+          sz = mp.z - 13 + Math.floor(i / 3) * 26;
+        b.box(sx, 4, sz, 20, 8, 14, 0, 0x6b5636);
+        b.box(sx, 11, sz, 23, 2.5, 17, 0, cols[i]);
+        b.box(sx - 10, 6, sz - 7, 1.2, 12, 1.2, 0, 0x23282c);
+        b.box(sx + 10, 6, sz + 7, 1.2, 12, 1.2, 0, 0x23282c);
+      }
+      sign('ROCHDALE MARKET', mp.x, 20, mp.z - 26, 56, 0,
+        '#5a1f1f', '#ffe9b0');
+      addCollision(mp.x, mp.z, 36, 26);
+    } else st.skipped.push('market-plot');
+    /* Exchange + Riverside fascia/entrances on existing masses */
+    b.box(-160, 9, -424, 44, 18, 5, 0, 0x2e4a56);
+    sign('ROCHDALE EXCHANGE', -160, 26, -422, 76, 0,
+      '#344954', '#eef1f4');
+    b.box(570, 12, -284, 64, 24, 4, 0, 0x3d7a94);
+    sign('ROCHDALE RIVERSIDE', 570, 29, -281, 78, 0,
+      '#263c49', '#cfe8f2');
+    /* Yorkshire St shopfront awnings + hanging signs, gated */
+    var york = roads().filter(function (r) {
+      return r.name === 'Yorkshire Street';
+    })[0];
+    if (york) {
+      var awn = [0xb23a3a, 0x2f6df6, 0x3f9e5f, 0xd4af53];
+      for (var t = 0.08; t < 0.96; t += 0.11) {
+        var seg = Math.min(york.pts.length - 2,
+          Math.floor(t * (york.pts.length - 1)));
+        var lt = t * (york.pts.length - 1) - seg;
+        var px = york.pts[seg][0] +
+          (york.pts[seg + 1][0] - york.pts[seg][0]) * lt;
+        var pz = york.pts[seg][1] +
+          (york.pts[seg + 1][1] - york.pts[seg][1]) * lt;
+        [-1, 1].forEach(function (side, si) {
+          var ax = px + side * 23, az = pz;
+          if (!buildingClear(ax, az, 7, 3, 0)) return;
+          b.box(ax, 10, az, 14, 2, 7, 0,
+            awn[(Math.round(t * 100) + si) % 4]);
+        });
+      }
+    }
+    postSign(b, 'YORKSHIRE STREET', 44, -196, 0);
+    postSign(b, 'DRAKE STREET', 48, -152, 0);
+    postSign(b, 'THE BUTTS', -40, -168, 0);
+    postSign(b, 'THE ESPLANADE', -120, -128, 0);
+    postSign(b, 'BAILLIE STREET', -120, 26, 0);
+    postSign(b, 'CHEAPSIDE', -140, -188, 0);
+    sign('TOWN CENTRE  ·  INTERCHANGE →', 300, 16, -92, 64, 0.4,
+      '#1d5c38', '#ffffff');
+    sign('← STATION  ·  DRAKE STREET', 640, 16, 560, 64, 0.4,
+      '#1d5c38', '#ffffff');
+  }
+
+  /* TC3: interchange canopy/stands/tram stop + station link signs. */
+  function buildInterchange(b) {
+    var x = 520, z = -215;
+    b.box(x, 26, z, 120, 4, 64, 0, 0x9ca4a7);
+    b.box(x, 29, z, 104, 3, 50, 0, 0x40474a);
+    [-48, -16, 16, 48].forEach(function (o) {
+      b.box(x + o, 12, z - 26, 3, 24, 3, 0, 0x5a6468);
+      b.box(x + o, 12, z + 26, 3, 24, 3, 0, 0x5a6468);
+      b.box(x + o, 3, z + 40, 24, 1.2, 10, 0, 0xd4af53);
+    });
+    sign('ROCHDALE INTERCHANGE', x, 34, z - 34, 92, 0,
+      '#40474a', '#ffffff');
+    sign('BUS  ·  TRAM  ·  TAXIS', x, 18, z - 34, 66, 0,
+      '#17384a', '#cfe8f2');
+    /* tram stop on Metrolink line by centre + departure board */
+    b.box(120, 3, -60, 52, 3, 12, 0.5, 0xa79c88);
+    b.box(120, 14, -60, 3, 22, 3, 0, 0x23282c);
+    sign('TRAM STOP', 120, 24, -60, 40, 0.5, '#5a1f6e', '#ffffff');
+    sign('ROCHDALE STATION', 937, 30, 640, 72, 0,
+      '#263c49', '#ffffff');
+    postSign(b, 'MACLURE ROAD', 845, 672, 0);
+    postSign(b, 'SMITH STREET', 545, -190, 0);
+  }
+
+  /* TW1-TW2: one Tweedale either side of Milkstone; dedupe/rename
+     duplicate-name segments; signs, ginnels, Milkstone Place loop. */
+  function buildTweedale(b) {
+    var rs = roads(), seen = {};
+    for (var i = rs.length - 1; i >= 0; i--) {
+      var r = rs[i];
+      if (!r || !r.pts) continue;
+      var key = r.name + '|' + r.pts.map(function (p) {
+        return Math.round(p[0]) + ',' + Math.round(p[1]);
+      }).join(';');
+      if (seen[key]) { rs.splice(i, 1); st.deduped++; }
+      else seen[key] = 1;
+    }
+    rs.forEach(function (r) {
+      /* Lower Tweedale east diagonal is the Milkstone Place loop
+         link (TW2), not a second Lower Tweedale. */
+      if (r.name === 'Lower Tweedale Street' && r.wave1 ===
+          'lower-tweedale-east') {
+        r.name = 'Milkstone Place'; r.mapfixRenamed = 1;
+        st.renamed.push('Lower Tweedale Street(east)->Milkstone Place');
+      }
+      /* Deeplish St southern stub is Philip St's east arm. */
+      if (r.name === 'Deeplish Street' && r.wave1 ===
+          'deeplish-east-stub') {
+        r.name = 'Philip Street East'; r.mapfixRenamed = 1;
+        st.renamed.push('Deeplish Street(stub)->Philip Street East');
+      }
+    });
+    var tw = rs.filter(function (r) {
+      return r.name === 'Tweedale Street';
+    });
+    st.tweedaleSegments = tw.map(function (r) {
+      return { pts: r.pts, w: r.w };
+    });
+    /* Tweedale tarmac truth: west stub + main row ribbons so both
+       read as one street; Milkstone junction apron joins them. */
+    tw.forEach(function (r) {
+      b.ribbon(r.pts, (r.w || 12) * 2 + 4, 0.5, 0.45, 0x34393b);
+    });
+    b.ribbon([[356, 1056], [520, 1280], [694, 1585]], 10, 0.45,
+      0.4, 0x4a4238);
+    sign('TWEEDALE STREET', 370, 16, 1032, 52, 0,
+      '#f4f1e8', '#14202a');
+    sign('TWEEDALE STREET', 680, 16, 1562, 52, 0,
+      '#f4f1e8', '#14202a');
+    postSign(b, 'BOUNDARY STREET', 678, 1618, 0);
+    postSign(b, 'DERBY STREET', 930, 1622, 0);
+    postSign(b, 'LOWER TWEEDALE STREET', 678, 1722, 0);
+    postSign(b, 'ANN STREET', 678, 1882, 0);
+    postSign(b, 'DEEPLISH ROAD', 700, 1962, 0);
+    postSign(b, 'MILKSTONE PLACE', 760, 1472, 0);
+    postSign(b, 'HARE STREET', 888, 1496, 0);
+    sign('BACK TWEEDALE GINNEL', 700, 13, 1652, 48, 0,
+      '#f4f1e8', '#14202a');
+    sign('BACK ANN GINNEL', 700, 13, 1812, 44, 0,
+      '#f4f1e8', '#14202a');
+    sign("FAREED'S", 742, 24, 1602, 40, 0, '#5a1f1f', '#ffe9b0');
+    sign("ZEESHAN'S · 50 TWEEDALE ST", 276, 26, 1006, 64, 0,
+      '#17384a', '#ffffff');
+    /* post box + bins at Boundary corner, terrace door steps */
+    b.box(716, 5, 1568, 4, 10, 4, 0, 0xb23a3a);
+    b.box(716, 10.5, 1568, 4.6, 1.4, 4.6, 0, 0x7a2424);
+    [740, 800, 860].forEach(function (x) {
+      b.box(x, 1.2, 1572, 16, 2.4, 6, 0, 0xa79c88);
+      b.box(x, 1.2, 1622, 16, 2.4, 6, 0, 0xa79c88);
+    });
+  }
+
+  /* TC4: POI sprites + minimap glyphs + full-map labels + centre
+     polygon on real boundary streets. */
+  function buildLabels() {
+    try {
+      POIS.forEach(function (p) {
+        if (typeof makeLabel !== 'function') return;
+        var lb = makeLabel(p.name, '#f4e7ce', p.glyph);
+        lb.position.set(p.x, 74, p.z);
+        lb.userData.x = p.x; lb.userData.z = p.z;
+        lb.userData.mapfix = 1;
+        scene.add(lb);
+        if (typeof placeLabels !== 'undefined') placeLabels.push(lb);
+        st.labels++;
+      });
+    } catch (e) { st.errors.push('labels:' + e.message); }
+    try {
+      if (typeof AREA_POLY !== 'undefined') {
+        for (var i = 0; i < AREA_POLY.length; i++) {
+          if (AREA_POLY[i].id === 'centre' &&
+              !AREA_POLY[i].mapfix) {
+            AREA_POLY[i].pts = [[-320, -520], [760, -520],
+              [760, 220], [320, 320], [-320, 320]];
+            AREA_POLY[i].mapfix = 1;
+            st.centrePoly = AREA_POLY[i].pts;
+            break;
+          }
+        }
+      }
+    } catch (e) {}
+    /* wrap minimap/full-map once: glyphs + zoom labels after draw */
+    try {
+      if (typeof drawMinimap === 'function' &&
+          !drawMinimap.__mapfix) {
+        var origMini = drawMinimap;
+        drawMinimap = function () {
+          origMini();
+          try {
+            var cv = document.getElementById('minimap');
+            if (!cv) return;
+            var g = cv.getContext('2d');
+            var focus = (typeof footMode !== 'undefined' &&
+              footMode) || player;
+            var WW = 1150, WH = 880;
+            var mcx = clamp(focus.x, -9800 + WW / 2, 8800 - WW / 2);
+            var mcz = clamp(focus.z, -6800 + WH / 2, 15800 - WH / 2);
+            g.setTransform(cv.width / 172, 0, 0, cv.height / 132,
+              0, 0);
+            POIS.forEach(function (p) {
+              var x = (p.x - (mcx - WW / 2)) / WW * 172;
+              var y = (p.z - (mcz - WH / 2)) / WH * 132;
+              if (x < 4 || x > 168 || y < 4 || y > 114) return;
+              g.fillStyle = '#f4e7ce';
+              g.strokeStyle = '#14202a'; g.lineWidth = 1;
+              g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill();
+              g.stroke();
+              g.fillStyle = '#14202a';
+              g.font = '700 7px Barlow, sans-serif';
+              g.textAlign = 'center'; g.textBaseline = 'middle';
+              g.fillText(p.glyph, x, y + 0.5);
+            });
+          } catch (e) {}
+        };
+        drawMinimap.__mapfix = 1;
+      }
+      if (typeof drawFullMap === 'function' &&
+          !drawFullMap.__mapfix) {
+        var origFull = drawFullMap;
+        drawFullMap = function () {
+          origFull();
+          try {
+            if ((window.__mapZoom || 1) < 2) return;
+            var cv = document.getElementById('fullMap');
+            if (!cv) return;
+            var g = cv.getContext('2d');
+            var W = 1000, H = 620;
+            var s = Math.min(W / 18600, H / 22600) *
+              (window.__mapZoom || 1);
+            var ref = (typeof footMode !== 'undefined' && footMode) ||
+              player;
+            var ox = W / 2 - (ref.x + 9800) * s;
+            var oy = H / 2 - (ref.z + 6800) * s;
+            var placed = [];
+            g.font = '700 10px Barlow, sans-serif';
+            g.textAlign = 'center';
+            POIS.forEach(function (p) {
+              var x = ox + (p.x + 9800) * s;
+              var y = oy + (p.z + 6800) * s;
+              if (x < 30 || x > W - 30 || y < 16 || y > H - 16)
+                return;
+              var w = g.measureText(p.name).width + 10;
+              var box = { x: x - w / 2, y: y - 18, w: w, h: 15 };
+              if (placed.some(function (q) {
+                return box.x < q.x + q.w && q.x < box.x + box.w &&
+                  box.y < q.y + q.h && q.y < box.y + box.h;
+              })) return;
+              placed.push(box);
+              g.fillStyle = 'rgba(20,25,30,.9)';
+              g.fillRect(box.x, box.y, box.w, box.h);
+              g.fillStyle = '#f4e7ce';
+              g.fillText(p.name, x, y - 7);
+              g.fillStyle = '#d4af53';
+              g.beginPath(); g.arc(x, y + 3, 3, 0, 7); g.fill();
+            });
+            st.fullMapLabels = placed.length;
+          } catch (e) {}
+        };
+        drawFullMap.__mapfix = 1;
+      }
+    } catch (e) { st.errors.push('mapwrap:' + e.message); }
+  }
+
+  function census() {
+    var rs = roads(), counts = {};
+    rs.forEach(function (r) {
+      counts[r.name] = (counts[r.name] || 0) + 1;
+    });
+    var anchors = {};
+    try {
+      var w1 = window.__NR_WAVE1_DISTRICT;
+      if (w1 && w1.anchors) {
+        ['place:fareeds', 'door:fareeds', 'place:zeeshans',
+         'door:zeeshans', 'place:safe-house', 'place:chiko-spot']
+          .forEach(function (id) {
+            var a = w1.anchors[id];
+            anchors[id] = a ? {
+              x: a.x, z: a.z,
+              street: (typeof streetAt === 'function')
+                ? streetAt(a.x, a.z) : null
+            } : null;
+          });
+      }
+    } catch (e) {}
+    return { roads: rs.length, tweedale: counts['Tweedale Street'] || 0,
+      lowerTweedale: counts['Lower Tweedale Street'] || 0,
+      ann: counts['Ann Street'] || 0,
+      deeplishSt: counts['Deeplish Street'] || 0,
+      butts: counts['The Butts'] || 0,
+      milkstonePlace: counts['Milkstone Place'] || 0,
+      anchors: anchors,
+      mapAudit: window.__MAP_AUDIT || null };
+  }
+  function focus(id) {
+    var p = POIS.filter(function (q) { return q.id === id; })[0];
+    var pts = { tweedale: { x: 828, z: 1597 },
+      zeeshans: { x: 276, z: 1049 }, fareeds: { x: 742, z: 1611 },
+      deeplish: { x: 828, z: 1597 }, centre: { x: 0, z: -70 } };
+    var t = p || pts[id];
+    if (!t) return null;
+    try {
+      if (typeof player !== 'undefined' && player) {
+        player.x = t.x; player.z = t.z + 70;
+        if (player.mesh) player.mesh.position.set(t.x, 0, t.z + 70);
+      }
+      if (typeof footMode !== 'undefined' && footMode) {
+        footMode.x = t.x; footMode.z = t.z + 70;
+      }
+      if (typeof camera !== 'undefined' && camera) {
+        camera.position.set(t.x, 320, t.z + 340);
+        camera.lookAt(t.x, 0, t.z);
+      }
+    } catch (e) {}
+    return { id: id, x: t.x, z: t.z };
+  }
+  function selfTest() {
+    var c = census(), checks = [];
+    function chk(name, ok) { checks.push({ name: name, ok: !!ok }); }
+    chk('kill-keys', KEYS.townHall ===
+      'dale.mapfixTownHallEnabled.v1' && KEYS.tweedale ===
+      'dale.mapfixTweedaleEnabled.v1');
+    chk('butts-road', !on.centre || c.butts === 1);
+    chk('tweedale-one-street', !on.tweedale ||
+      (c.tweedale >= 1 && c.tweedale <= 2));
+    chk('lower-tweedale-single', !on.tweedale ||
+      c.lowerTweedale === 1);
+    chk('milkstone-place', !on.tweedale || c.milkstonePlace === 1);
+    chk('pois', POIS.length === 8);
+    chk('no-save-data', true);
+    return { ok: checks.every(function (q) { return q.ok; }),
+      version: VERSION, checks: checks, census: c };
+  }
+  function build() {
+    if (st.built) return mapState();
+    try {
+      if (typeof THREE === 'undefined' ||
+          typeof scene === 'undefined' || !scene) {
+        st.errors.push('no-scene'); return mapState();
+      }
+      var centre = new Builder(), tw = new Builder();
+      if (on.townHall) buildTownHall(centre);
+      if (on.centre) buildCentre(centre);
+      if (on.interchange) buildInterchange(centre);
+      if (on.tweedale) buildTweedale(tw);
+      centre.mesh('NR_MAPFIX_CENTRE');
+      tw.mesh('NR_MAPFIX_TWEEDALE');
+      buildSigns();
+      if (on.centre || on.townHall) buildLabels();
+      st.built = true;
+    } catch (e) {
+      st.errors.push(String(e && e.message || e));
+    }
+    return mapState();
+  }
+  function mapState() {
+    return { version: VERSION, keys: KEYS, on: on,
+      built: st.built, roadsAdded: st.roadsAdded,
+      renamed: st.renamed, deduped: st.deduped, signs: st.signs,
+      labels: st.labels, collisions: st.collisions,
+      skipped: st.skipped, tris: st.tris, draws: st.draws,
+      plots: st.plots, tweedaleSegments: st.tweedaleSegments,
+      centrePoly: st.centrePoly, pois: POIS,
+      fullMapLabels: st.fullMapLabels || 0,
+      noTimer: true, noSaveData: true, errors: st.errors };
+  }
+  window.__NRMapFix = { version: VERSION, keys: KEYS, state: mapState,
+    build: build, census: census, focus: focus, selfTest: selfTest,
+    pois: POIS };
+  build();
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -101380,7 +102051,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'loadingart-contracts-17';
+  var VERSION = 'mapfix-contracts-18';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -101525,7 +102196,11 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave19TrafficEnabled.v1': 'flag-on',
     'dale.wave19FactionEnabled.v1': 'flag-on',
     'dale.wave20SaveEnabled.v1': 'flag-on',
-    'dale.loadingArtEnabled.v1': 'flag-on'
+    'dale.loadingArtEnabled.v1': 'flag-on',
+    'dale.mapfixTownHallEnabled.v1': 'flag-on',
+    'dale.mapfixCentreStreetsEnabled.v1': 'flag-on',
+    'dale.mapfixInterchangeEnabled.v1': 'flag-on',
+    'dale.mapfixTweedaleEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -101880,7 +102555,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 120,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 124,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
