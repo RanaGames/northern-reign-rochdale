@@ -1098,7 +1098,7 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
   <div class="rowline"><span>Artwork</span><b>Original cover art</b></div>
   <div class="rowline"><span>Car model</span><b style="font-size:13px;">Mercedes-Benz C63 AMG model by Aaditya1149 — CC-BY-4.0</b></div>
   <div class="rowline"><span>Car model</span><b style="font-size:13px;">2025 Volkswagen Golf R model by Ddiaz Design — CC-BY-NC-SA-4.0</b></div>
-  <div class="rowline"><span>Car model</span><b style="font-size:13px;">Porsche Panamera Turbo (PNMII) model by Mona x Supercars / GT Cars: Hyperspeed — CC-BY-4.0</b></div>
+  <div class="rowline"><span>Car model</span><b style="font-size:13px;">Porsche Panamera · Nissan Micra model by BHP3D — CC-BY-4.0 · Ford Focus police by David_Holiday — CC-BY-4.0 Turbo (PNMII) model by Mona x Supercars / GT Cars: Hyperspeed — CC-BY-4.0</b></div>
   <button class="btn gold" data-close>Back</button>
 </div></div>
 
@@ -100979,6 +100979,12 @@ try { install(); } catch (e) { err(e); }
         }
       });
       var lastHp = null, camPrev = null, raf = 0;
+      /* Master Self removed (owner): suppress calls, remove figure */
+      try {
+        if (typeof S !== 'undefined' && S && S.ui) {
+          S.ui.v2MasterMet = 1; S.ui.v2FirstFight = 1;
+        }
+      } catch (e) {}
       function tick() {
         raf = requestAnimationFrame(tick);
         try {
@@ -100988,6 +100994,13 @@ try { install(); } catch (e) { err(e); }
                 S.hp < 100) fullHp('respawn');
             lastHp = S.hp;
           }
+          try {
+            if (typeof V2N !== 'undefined' && V2N && V2N.master) {
+              if (V2N.master.fig && typeof scene !== 'undefined')
+                scene.remove(V2N.master.fig);
+              V2N.master = null; st.masterSelfRemoved = true;
+            }
+          } catch (e) {}
           /* analogue gait from stick magnitude */
           var mag = 0;
           if (typeof stickVec !== 'undefined' && stickVec)
@@ -101086,6 +101099,7 @@ try { install(); } catch (e) { err(e); }
       sign: st.sign, signMode: st.signMode,
       magnitude: st.magnitude, gait: st.gait,
       hpRestores: st.hpRestores, refusals: st.refusals,
+      masterSelfRemoved: !!st.masterSelfRemoved,
       hiddenButtons: ['h24GetInBtn', 'shopBtn', 'sprintBtn',
         'nr30ModeBtn', 'h24PhoneBtn', 'nr30DrivePhone'],
       staminaDock: 'bottom-right', coverRemoved: true,
@@ -101107,6 +101121,1189 @@ try { install(); } catch (e) { err(e); }
     fullHp: fullHp };
   dirBuild();
 })();
+
+/* =====================================================================
+   NORTHERN REIGN — NEW RACE MODULE (race-rebuild/module.js)
+   ---------------------------------------------------------------------
+   One self-contained IIFE replacing the three old race systems' entry
+   points (Street Circuit menu/panel/overlay, character-race chip/panel/
+   HUD + Nokia links, mate-race Nokia links) with a single simple race:
+
+     entry pill -> course panel -> grid -> countdown -> GO (watchdogged)
+     -> checkpoints (HUD arrow + 3D beacon) vs 3 opponents -> results.
+
+   INTEGRATION: splice into the MAIN script scope (after S, player,
+   footMode, ROUTES, toast, camera, THREE and scene exist). Those are
+   the only game globals read, each through a typeof/try guard, so the
+   module also loads harmlessly in a bare probe page / Node.
+   No index.html edits are made by this file; old entry points are
+   retired at runtime by CSS + a DOM sweep (see OLD_SELECTORS).
+
+   KILL SWITCH: localStorage 'dale.newRaceEnabled.v1'
+     absent or '1' -> new race ON, old race entry points hidden.
+     '0'           -> new race OFF (entry/panel gone, a live race is
+                      voided with the stake refunded) and the old entry
+                      points are un-hidden again (rollback = one key).
+
+   ECONOMY (story cash, only if S.cash is a finite number):
+     stake (route.stake, default 50) is taken upfront at grid time;
+     insufficient cash refuses the start. Payout by finishing position:
+     1st 3x stake, 2nd 1.5x, 3rd 0.5x, 4th 0. Quit on the grid / during
+     countdown refunds the stake; quit after GO forfeits it; recover
+     costs +2s on the race clock. Settlement is exactly-once.
+     If S.cash is unavailable the race runs free and pays nothing.
+     (S is mutated in place; the host game's own save picks it up.)
+
+   NO RUBBER-BANDING, by construction: each opponent has a fixed
+   absolute pace (u/s). Its target speed is pace capped only by
+   precomputed corner caps for the course geometry. Opponent code
+   never reads the player's position, progress, rank, speed or gap.
+
+   PROBE HOOKS: window.__NRNewRace = { state, start, finish, open,
+   close, quit, recover, pause, resume, tick, setEnabled, enabled }
+   state()  -> plain JSON snapshot. start(routeIndex|name|{route}) ->
+   boolean. finish() -> settles now at the current standings
+   (idempotent, returns the result; a real final-checkpoint crossing
+   ranks by who actually finished first).
+   tick(dtSeconds) steps the simulation manually (the rAF loop calls
+   the same function), so probes need not wait in real time.
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var KILL_KEY = 'dale.newRaceEnabled.v1';
+  var CP_RADIUS = 56;            /* checkpoint capture radius, world units (old races: 52) */
+  var GRID_TIME = 0.9;           /* seconds held on the grid before the count */
+  var COUNT_TIME = 3.2;          /* 3..2..1..GO */
+  var RECOVER_PENALTY = 2;       /* seconds added to the clock per recover */
+  var PAYOUT = [3, 1.5, 0.5, 0]; /* x stake, by finishing position 1..4 */
+  /* Fixed absolute pace per opponent (u/s) + grid slot. Never adjusted. */
+  var OPPONENTS = [
+    { name: 'Jam',   pace: 168, color: 0x1d4fd8, lane: 18,  back: 0 },
+    { name: 'Kat',   pace: 158, color: 0xf2f3f5, lane: -18, back: 46 },
+    { name: 'Sunny', pace: 178, color: 0x14161a, lane: 18,  back: 46 }
+  ];
+  /* Old race entry points retired while the new race is enabled. */
+  var OLD_SELECTORS = [
+    '#dscMenuBtn', '#dscPanel', '#dscOverlay',          /* Street Circuit + online lobby inside it */
+    '#cr64Chip', '#cr64Panel', '#cr64Hud',              /* character races */
+    '#nr64Open', '#nr64Lobby', '#w12RaceHud',
+    '[data-race]', '[data-cr64]'                        /* Nokia mates-view race links */
+  ].join(',');
+
+  var root = (typeof window !== 'undefined') ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : this);
+  var hasDoc = (typeof document !== 'undefined' && !!document && !!document.body);
+
+  /* ---------- guarded access to main-script globals ---------- */
+  function gS()      { try { return (typeof S !== 'undefined') ? S : null; } catch (e) { return null; } }
+  function gPlayer() { try { return (typeof player !== 'undefined') ? player : null; } catch (e) { return null; } }
+  function gFoot()   { try { return (typeof footMode !== 'undefined') ? footMode : null; } catch (e) { return null; } }
+  function gRoutes() { try { return (typeof ROUTES !== 'undefined' && ROUTES && ROUTES.length) ? ROUTES : null; } catch (e) { return null; } }
+  function gTHREE()  { try { return (typeof THREE !== 'undefined') ? THREE : null; } catch (e) { return null; } }
+  function gScene()  { try { return (typeof scene !== 'undefined') ? scene : null; } catch (e) { return null; } }
+  function gCamera() { try { return (typeof camera !== 'undefined') ? camera : null; } catch (e) { return null; } }
+  function say(msg)  { try { if (typeof toast === 'function') toast(msg); } catch (e) {} }
+
+  function nowMs() {
+    try { if (typeof performance !== 'undefined' && performance.now) return performance.now(); } catch (e) {}
+    return Date.now();
+  }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function finite(v) { return typeof v === 'number' && isFinite(v); }
+  function fmtTime(t) {
+    if (!finite(t)) return '--:--.-';
+    var m = Math.floor(t / 60), s = t - m * 60;
+    return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1);
+  }
+  function fmtDist(u) { /* 8 world units = 1 metre (host convention) */
+    var m = Math.max(0, u) / 8;
+    return m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m';
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  /* ---------- kill switch ---------- */
+  function enabled() {
+    try { return root.localStorage.getItem(KILL_KEY) !== '0'; }
+    catch (e) { return true; }
+  }
+
+  /* ---------- session state (the whole race lives here) ---------- */
+  var session = null;     /* live race, or null */
+  var lastResult = null;  /* most recent settled result, kept for probes */
+  var lastError = null;
+  var selectedRoute = 0;
+  var armUntil = 0;       /* two-tap START arm deadline (ms) */
+  var els = {};           /* cached DOM nodes */
+  var domReady = false;
+  var lastSweep = 0;
+  var rafId = null, lastFrame = 0;
+
+  /* ================= course maths (pure) ================= */
+  function buildCourse(route) {
+    if (!route || !route.pts || route.pts.length < 2) return null;
+    var pts = [], i, x, z;
+    for (i = 0; i < route.pts.length; i++) {
+      var p = route.pts[i];
+      if (!p || !finite(p[0]) || !finite(p[1])) return null;
+      x = p[0]; z = p[1];
+      if (pts.length && Math.hypot(x - pts[pts.length - 1][0], z - pts[pts.length - 1][1]) < 1) continue;
+      pts.push([x, z]);
+    }
+    if (pts.length < 2) return null;
+    var cum = [0], total = 0;
+    for (i = 1; i < pts.length; i++) {
+      total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      cum.push(total);
+    }
+    if (!(total > 0)) return null;
+    /* Corner cap per interior vertex: fraction of pace allowed through
+       the turn, from geometry only. */
+    var caps = [];
+    for (i = 0; i < pts.length; i++) {
+      if (i === 0 || i === pts.length - 1) { caps.push(1); continue; }
+      var ax = pts[i][0] - pts[i - 1][0], az = pts[i][1] - pts[i - 1][1];
+      var bx = pts[i + 1][0] - pts[i][0], bz = pts[i + 1][1] - pts[i][1];
+      var la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
+      var cos = clamp((ax * bx + az * bz) / (la * lb), -1, 1);
+      var turn = Math.acos(cos); /* 0 = straight, PI = hairpin */
+      caps.push(clamp(1 - (turn / Math.PI) * 0.72, 0.3, 1));
+    }
+    return { pts: pts, cum: cum, total: total, caps: caps };
+  }
+
+  function pointAt(course, dist) {
+    var pts = course.pts, cum = course.cum;
+    var d = clamp(dist, 0, course.total);
+    var i = 1;
+    while (i < cum.length - 1 && cum[i] < d) i++;
+    var segLen = (cum[i] - cum[i - 1]) || 1;
+    var f = clamp((d - cum[i - 1]) / segLen, 0, 1);
+    var dx = (pts[i][0] - pts[i - 1][0]) / segLen;
+    var dz = (pts[i][1] - pts[i - 1][1]) / segLen;
+    return {
+      x: pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f,
+      z: pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f,
+      dx: dx, dz: dz
+    };
+  }
+
+  /* Opponent target speed: fixed pace, corner caps only. No player input. */
+  function oppTargetSpeed(course, opp) {
+    var target = opp.pace, brake = 190;
+    for (var i = 1; i < course.pts.length - 1; i++) {
+      var ahead = course.cum[i] - opp.dist;
+      if (ahead < -20) continue;
+      if (ahead > 900) break;
+      var capSpeed = opp.pace * course.caps[i];
+      var allowed = Math.sqrt(capSpeed * capSpeed + 2 * brake * Math.max(0, ahead - 8));
+      if (allowed < target) target = allowed;
+    }
+    return target;
+  }
+
+  function headingOf(dx, dz) { return Math.atan2(dx, -dz); } /* host: fwd=(sin h,-cos h) */
+
+  /* ================= DOM ================= */
+  var CSS = [
+    '#nr2RaceBtn{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(10px + env(safe-area-inset-bottom));z-index:8500;background:rgba(10,14,18,.92);color:#ffd94d;border:1px solid #c9a227;border-radius:999px;padding:9px 18px;font:700 15px system-ui,sans-serif;letter-spacing:.5px;cursor:pointer;touch-action:manipulation}',
+    'body:has(#menuScreen):not(.in-game) #nr2RaceBtn{display:none!important}',
+    '.nr2Modal{position:fixed;inset:0;z-index:9100;display:none;align-items:center;justify-content:center;background:rgba(4,6,10,.72);padding:12px;box-sizing:border-box;font-family:system-ui,sans-serif}',
+    '.nr2Modal.on{display:flex}',
+    '.nr2Card{width:min(480px,96vw);max-height:92vh;overflow:auto;background:#0d1117;color:#eee;border:1px solid #c9a227;border-radius:14px;padding:14px 16px;box-sizing:border-box;box-shadow:0 18px 50px rgba(0,0,0,.6)}',
+    '.nr2Card h2{margin:0 0 2px;font-size:22px;letter-spacing:.5px;color:#f3e9d2}',
+    '.nr2Sub{font-size:13px;color:#b9bec9;line-height:1.35;margin-bottom:8px}',
+    '.nr2Route{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;background:#161b23;color:#e8e8e8;border:1px solid #333c4a;border-radius:9px;padding:9px 11px;margin:5px 0;font:600 14px system-ui,sans-serif;cursor:pointer;touch-action:manipulation}',
+    '.nr2Route.sel{border-color:#c9a227;color:#ffd94d;background:#26220f}',
+    '.nr2Route small{color:#9aa1ad;font-weight:500}',
+    '.nr2Go{width:100%;margin-top:10px;background:#c9a227;color:#14100a;border:0;border-radius:10px;padding:12px;font:800 16px system-ui,sans-serif;cursor:pointer;touch-action:manipulation}',
+    '.nr2Go.armed{background:#e5484d;color:#fff}',
+    '.nr2X{width:100%;margin-top:7px;background:transparent;color:#9aa1ad;border:1px solid #333c4a;border-radius:10px;padding:9px;font:600 14px system-ui,sans-serif;cursor:pointer;touch-action:manipulation}',
+    '.nr2Row{display:flex;gap:7px;margin-top:10px}.nr2Row button{flex:1;margin-top:0}',
+    '#nr2RaceHud{position:fixed;top:calc(8px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:8600;display:none;align-items:center;gap:10px;background:rgba(10,14,18,.9);color:#f3e9d2;border:1px solid #c9a227;border-radius:999px;padding:7px 14px;font:700 14px system-ui,sans-serif;white-space:nowrap;max-width:96vw;box-sizing:border-box}',
+    '#nr2RaceHud.on{display:flex}',
+    '#nr2RaceHud .nr2Pos{color:#ffd94d;font-size:17px}',
+    '#nr2Arrow{display:inline-block;color:#ffd94d;font-size:17px;line-height:1;transition:transform .08s linear}',
+    '#nr2RaceHud button{background:#1b1f26;color:#e8e8e8;border:1px solid #3a4150;border-radius:999px;padding:5px 10px;font:700 12px system-ui,sans-serif;cursor:pointer;touch-action:manipulation}',
+    '#nr2RaceMsg{position:fixed;top:30%;left:0;width:100%;z-index:8700;display:none;text-align:center;font:950 clamp(38px,11vw,84px) system-ui,sans-serif;color:#ffd94d;text-shadow:0 3px 14px #000;pointer-events:none;letter-spacing:1px}',
+    '#nr2RaceMsg.on{display:block}',
+    '.nr2Table{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0}',
+    '.nr2Table td{padding:5px 4px;border-bottom:1px solid #232a35}',
+    '.nr2Table tr.you td{color:#ffd94d;font-weight:800}',
+    '.nr2Money{font-size:15px;line-height:1.5;color:#d8dde6}.nr2Money b{color:#ffd94d}'
+  ].join('\n');
+
+  var OLD_CSS = OLD_SELECTORS + '{display:none!important;pointer-events:none!important}' +
+    '\n.setRow:has(#cr64SetBtn){display:none!important}';
+
+  function el(tag, id, cls, html) {
+    var n = document.createElement(tag);
+    if (id) n.id = id;
+    if (cls) n.className = cls;
+    if (html != null) n.innerHTML = html;
+    return n;
+  }
+
+  function buildDom() {
+    if (!hasDoc || domReady) return;
+    domReady = true;
+
+    var style = el('style', 'nr2RaceStyle'); style.textContent = CSS;
+    document.head.appendChild(style);
+    var oldStyle = el('style', 'nr2OldRaceHide'); oldStyle.textContent = OLD_CSS;
+    document.head.appendChild(oldStyle);
+    els.oldStyle = oldStyle;
+
+    var btn = el('button', 'nr2RaceBtn', null, '🏁 RACE');
+    btn.type = 'button';
+    btn.addEventListener('click', function () { openPanel(); });
+    document.body.appendChild(btn);
+    els.entry = btn;
+
+    /* --- course panel --- */
+    var panel = el('div', 'nr2RacePanel', 'nr2Modal');
+    panel.innerHTML =
+      '<div class="nr2Card" role="dialog" aria-label="Street race">' +
+      '<h2>🏁 STREET RACE</h2>' +
+      '<div class="nr2Sub" id="nr2PanelSub"></div>' +
+      '<div id="nr2RouteList"></div>' +
+      '<button type="button" class="nr2Go" id="nr2StartBtn">START RACE</button>' +
+      '<button type="button" class="nr2X" id="nr2CloseBtn">Close</button>' +
+      '</div>';
+    document.body.appendChild(panel);
+    els.panel = panel;
+    els.panelSub = panel.querySelector('#nr2PanelSub');
+    els.routeList = panel.querySelector('#nr2RouteList');
+    els.startBtn = panel.querySelector('#nr2StartBtn');
+    panel.querySelector('#nr2CloseBtn').addEventListener('click', function () { closePanel(); });
+    panel.addEventListener('click', function (ev) { if (ev.target === panel) closePanel(); });
+    els.startBtn.addEventListener('click', function () {
+      if (nowMs() < armUntil) { armUntil = 0; nr2Start(selectedRoute); }
+      else {
+        armUntil = nowMs() + 8000;
+        els.startBtn.textContent = 'TAP AGAIN TO START';
+        els.startBtn.classList.add('armed');
+      }
+    });
+
+    /* --- minimal HUD: one pill --- */
+    var hud = el('div', 'nr2RaceHud');
+    hud.innerHTML =
+      '<span class="nr2Pos" id="nr2Pos">4/4</span>' +
+      '<span id="nr2Cp">CP 0/0</span>' +
+      '<span id="nr2Time">0:00.0</span>' +
+      '<span><span id="nr2Arrow">⬆</span> <span id="nr2Dist"></span></span>' +
+      '<button type="button" id="nr2PauseBtn">❚❚</button>' +
+      '<button type="button" id="nr2RecoverBtn">RECOVER</button>' +
+      '<button type="button" id="nr2QuitBtn">QUIT</button>';
+    document.body.appendChild(hud);
+    els.hud = hud;
+    els.pos = hud.querySelector('#nr2Pos');
+    els.cp = hud.querySelector('#nr2Cp');
+    els.time = hud.querySelector('#nr2Time');
+    els.arrow = hud.querySelector('#nr2Arrow');
+    els.dist = hud.querySelector('#nr2Dist');
+    hud.querySelector('#nr2PauseBtn').addEventListener('click', function () { pauseRace(); });
+    hud.querySelector('#nr2RecoverBtn').addEventListener('click', function () { recover(); });
+    hud.querySelector('#nr2QuitBtn').addEventListener('click', function () { nr2Quit(); });
+
+    els.msg = el('div', 'nr2RaceMsg');
+    document.body.appendChild(els.msg);
+
+    /* --- pause overlay --- */
+    var pause = el('div', 'nr2RacePause', 'nr2Modal');
+    pause.innerHTML =
+      '<div class="nr2Card" role="dialog" aria-label="Race paused">' +
+      '<h2>PAUSED</h2><div class="nr2Sub" id="nr2PauseSub"></div>' +
+      '<button type="button" class="nr2Go" id="nr2ResumeBtn">RESUME</button>' +
+      '<div class="nr2Row"><button type="button" class="nr2X" id="nr2PauseRecoverBtn">Recover (+2s)</button>' +
+      '<button type="button" class="nr2X" id="nr2PauseQuitBtn">Quit race</button></div></div>';
+    document.body.appendChild(pause);
+    els.pause = pause;
+    els.pauseSub = pause.querySelector('#nr2PauseSub');
+    pause.querySelector('#nr2ResumeBtn').addEventListener('click', function () { resumeRace(); });
+    pause.querySelector('#nr2PauseRecoverBtn').addEventListener('click', function () { recover(); resumeRace(); });
+    pause.querySelector('#nr2PauseQuitBtn').addEventListener('click', function () { nr2Quit(); });
+
+    /* --- results --- */
+    var results = el('div', 'nr2RaceResults', 'nr2Modal');
+    results.innerHTML =
+      '<div class="nr2Card" role="dialog" aria-label="Race result">' +
+      '<h2 id="nr2ResultTitle">FINISH</h2>' +
+      '<div class="nr2Sub" id="nr2ResultSub"></div>' +
+      '<table class="nr2Table" id="nr2ResultTable"></table>' +
+      '<div class="nr2Money" id="nr2ResultMoney"></div>' +
+      '<div class="nr2Row"><button type="button" class="nr2Go" id="nr2AgainBtn">RACE AGAIN</button>' +
+      '<button type="button" class="nr2X" id="nr2DoneBtn">DONE</button></div></div>';
+    document.body.appendChild(results);
+    els.results = results;
+    results.querySelector('#nr2DoneBtn').addEventListener('click', function () { dismissResults(); });
+    results.querySelector('#nr2AgainBtn').addEventListener('click', function () {
+      var idx = lastResult ? lastResult.routeIndex : selectedRoute;
+      dismissResults();
+      nr2Start(idx);
+    });
+
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape') return;
+      var t = ev.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      if (els.panel.classList.contains('on')) closePanel();
+      else if (session && session.paused) resumeRace();
+      else if (session) pauseRace();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!session) return;
+      if (document.hidden) { if (!session.paused) { session.autoPaused = true; pauseRace(true); } }
+      else if (session.autoPaused) { session.autoPaused = false; resumeRace(); }
+    });
+
+    sweepOld();
+    refreshEntry();
+  }
+
+  /* Retire / restore old entry points. CSS does the hiding (it also
+     catches nodes the old 900ms Nokia intervals append later); the
+     sweep additionally takes them out of tab order / a11y tree. */
+  function sweepOld() {
+    if (!hasDoc) return;
+    lastSweep = nowMs();
+    var on = enabled();
+    if (els.oldStyle) els.oldStyle.disabled = !on;
+    var nodes;
+    try { nodes = document.querySelectorAll(OLD_SELECTORS); } catch (e) { return; }
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (on) {
+        if (!n.dataset.nr2Hidden) {
+          n.dataset.nr2Hidden = '1';
+          n.setAttribute('aria-hidden', 'true');
+          if ('disabled' in n) n.disabled = true;
+        }
+      } else if (n.dataset.nr2Hidden) {
+        delete n.dataset.nr2Hidden;
+        n.removeAttribute('aria-hidden');
+        if ('disabled' in n) n.disabled = false;
+      }
+    }
+  }
+
+  function refreshEntry() {
+    if (!els.entry) return;
+    var show = enabled() && !session &&
+      !(els.panel && els.panel.classList.contains('on')) &&
+      !(els.results && els.results.classList.contains('on'));
+    els.entry.style.display = show ? '' : 'none';
+  }
+
+  function showMsg(text) {
+    if (!els.msg) return;
+    if (text) { els.msg.textContent = text; els.msg.classList.add('on'); }
+    else els.msg.classList.remove('on');
+  }
+
+  /* ================= panel ================= */
+  var panelPausedStory = false;
+  function openPanel() {
+    if (!enabled()) return false;
+    buildDom();
+    if (!hasDoc || session) return false;
+    var routes = gRoutes() || [];
+    if (selectedRoute >= routes.length) selectedRoute = 0;
+    var s = gS();
+    var cashTxt = (s && finite(s.cash)) ? 'Cash £' + Math.floor(s.cash) + ' · ' : '';
+    var footTxt = gFoot() ? 'Get in your motor first — races are driving only.' :
+      'You vs Jam, Kat & Sunny. Stake upfront; 1st pays 3x, 2nd 1.5x, 3rd 0.5x.';
+    els.panelSub.textContent = cashTxt + footTxt;
+    els.routeList.innerHTML = '';
+    if (!routes.length) {
+      els.routeList.innerHTML = '<div class="nr2Sub">No courses available.</div>';
+    }
+    routes.forEach(function (route, i) {
+      var course = buildCourse(route);
+      var b = el('button', null, 'nr2Route' + (i === selectedRoute ? ' sel' : ''));
+      b.type = 'button';
+      b.innerHTML = '<span>' + esc(route.name || ('Route ' + (i + 1))) +
+        '<br><small>' + (course ? (course.pts.length - 1) + ' checkpoints · ' + fmtDist(course.total) : 'invalid course') +
+        '</small></span><span>£' + (finite(route.stake) ? route.stake : 50) + '</span>';
+      b.disabled = !course;
+      b.addEventListener('click', function () {
+        selectedRoute = i; armUntil = 0;
+        els.startBtn.textContent = 'START RACE';
+        els.startBtn.classList.remove('armed');
+        openPanelRefreshSelection();
+      });
+      els.routeList.appendChild(b);
+    });
+    armUntil = 0;
+    els.startBtn.textContent = 'START RACE';
+    els.startBtn.classList.remove('armed');
+    els.panel.classList.add('on');
+    /* Hold the story world still while choosing. */
+    if (s && s.playing && !s.paused) { s.paused = true; panelPausedStory = true; }
+    refreshEntry();
+    return true;
+  }
+  function openPanelRefreshSelection() {
+    if (!els.routeList) return;
+    var kids = els.routeList.children;
+    for (var i = 0; i < kids.length; i++) kids[i].classList.toggle('sel', i === selectedRoute);
+  }
+  function closePanel() {
+    if (els.panel) els.panel.classList.remove('on');
+    armUntil = 0;
+    if (panelPausedStory) {
+      panelPausedStory = false;
+      var s = gS(); if (s) s.paused = false;
+    }
+    refreshEntry();
+  }
+
+  /* ================= 3D meshes (opponents + checkpoint beacon) ================= */
+  function makeOppMesh(color) {
+    var T = gTHREE(), sc = gScene();
+    if (!T || !sc || !T.Group || !T.Mesh || !T.BoxGeometry) return null;
+    try {
+      var grp = new T.Group();
+      var bodyMat = new T.MeshLambertMaterial({ color: color });
+      var darkMat = new T.MeshLambertMaterial({ color: 0x101216 });
+      var body = new T.Mesh(new T.BoxGeometry(15, 6, 31), bodyMat);
+      body.position.y = 5; grp.add(body);
+      var cabin = new T.Mesh(new T.BoxGeometry(13, 5.5, 15), darkMat);
+      cabin.position.set(0, 10, 2); grp.add(cabin);
+      var stripe = new T.Mesh(new T.BoxGeometry(15.4, 1.6, 31.4),
+        new T.MeshBasicMaterial({ color: 0xffd94d }));
+      stripe.position.y = 2.2; grp.add(stripe);
+      if (T.CylinderGeometry) {
+        var wheelGeo = new T.CylinderGeometry(3.4, 3.4, 2.6, 10);
+        [[-7.5, -10], [7.5, -10], [-7.5, 10], [7.5, 10]].forEach(function (w) {
+          var wheel = new T.Mesh(wheelGeo, darkMat);
+          wheel.rotation.z = Math.PI / 2;
+          wheel.position.set(w[0], 3.4, w[1]);
+          grp.add(wheel);
+        });
+      }
+      sc.add(grp);
+      return grp;
+    } catch (e) { return null; }
+  }
+
+  function makeBeacon() {
+    var T = gTHREE(), sc = gScene();
+    if (!T || !sc || !T.Group || !T.Mesh) return null;
+    try {
+      var grp = new T.Group();
+      var gold = new T.MeshBasicMaterial({ color: 0xffd94d, transparent: true, opacity: 0.85 });
+      if (T.CylinderGeometry) {
+        var pillar = new T.Mesh(new T.CylinderGeometry(7, 7, 90, 12, 1, true),
+          new T.MeshBasicMaterial({ color: 0xffd94d, transparent: true, opacity: 0.22, depthWrite: false }));
+        pillar.position.y = 45; grp.add(pillar);
+      }
+      if (T.ConeGeometry) {
+        var cone = new T.Mesh(new T.ConeGeometry(11, 22, 4), gold);
+        cone.rotation.x = Math.PI; cone.rotation.y = Math.PI / 4;
+        cone.position.y = 34; cone.name = 'nr2Cone'; grp.add(cone);
+      }
+      if (T.RingGeometry) {
+        var ring = new T.Mesh(new T.RingGeometry(CP_RADIUS - 5, CP_RADIUS, 40),
+          new T.MeshBasicMaterial({ color: 0xffd94d, transparent: true, opacity: 0.5, depthWrite: false }));
+        ring.rotation.x = -Math.PI / 2; ring.position.y = 1; grp.add(ring);
+      }
+      sc.add(grp);
+      return grp;
+    } catch (e) { return null; }
+  }
+
+  function removeMesh(mesh) {
+    if (!mesh) return;
+    try {
+      var sc = gScene();
+      if (sc && sc.remove) sc.remove(mesh);
+      else if (mesh.parent && mesh.parent.remove) mesh.parent.remove(mesh);
+      if (mesh.traverse) mesh.traverse(function (n) {
+        if (n.geometry && n.geometry.dispose) n.geometry.dispose();
+        if (n.material && n.material.dispose) n.material.dispose();
+      });
+    } catch (e) {}
+  }
+
+  function placeOppMesh(opp) {
+    if (!opp.mesh) return;
+    opp.mesh.position.set(opp.x, 0, opp.z);
+    opp.mesh.rotation.y = -headingOf(opp.dx, opp.dz); /* host carMeshRotY(h) = -h */
+  }
+
+  /* ================= race lifecycle ================= */
+  function resolveRoute(arg) {
+    var routes = gRoutes() || [];
+    if (arg == null) arg = selectedRoute;
+    if (typeof arg === 'object') arg = (arg.route != null ? arg.route : arg.index);
+    if (typeof arg === 'string') {
+      for (var i = 0; i < routes.length; i++) if (routes[i].name === arg) return i;
+      return -1;
+    }
+    var idx = Math.floor(Number(arg));
+    return (finite(idx) && idx >= 0 && idx < routes.length) ? idx : -1;
+  }
+
+  function nr2Start(arg) {
+    buildDom();
+    if (!enabled()) { say('New race is switched off'); return false; }
+    if (session) { say('Race already running'); return false; }
+    var routes = gRoutes();
+    var idx = resolveRoute(arg);
+    if (!routes || idx < 0) { say('No course available'); return false; }
+    var route = routes[idx];
+    var course = buildCourse(route);
+    if (!course) { say('That course is broken'); return false; }
+    var p = gPlayer();
+    if (!p || !finite(p.x) || !finite(p.z)) { say('No car to race in'); return false; }
+    if (gFoot()) { say('Get in your motor first'); return false; }
+
+    var s = gS();
+    var stake = finite(route.stake) && route.stake > 0 ? Math.round(route.stake) : 50;
+    var cashAvailable = !!(s && finite(s.cash));
+    if (cashAvailable && s.cash < stake) { say('Need £' + stake + ' stake'); return false; }
+
+    closePanel();
+    if (els.results) els.results.classList.remove('on');
+    lastError = null;
+
+    var startPt = course.pts[0];
+    var dir = pointAt(course, 0);
+    var rx = -dir.dz, rz = dir.dx; /* right of travel */
+    var gridHeading = headingOf(dir.dx, dir.dz);
+
+    session = {
+      phase: 'grid',            /* grid -> countdown -> racing -> finished */
+      paused: false, autoPaused: false, ownPause: false,
+      routeIndex: idx, routeName: route.name || ('Route ' + (idx + 1)),
+      course: course, stake: stake,
+      stakeTaken: false, settled: false,
+      clock: 0, phaseT: GRID_TIME, phaseToken: 1, msgT: 0,
+      cp: 0, recoveries: 0, recoverCd: 0,
+      returnPos: { x: p.x, z: p.z, h: finite(p.h) ? p.h : 0 },
+      gridSlot: { x: startPt[0] + rx * -18, z: startPt[1] + rz * -18, h: gridHeading },
+      playerProgress: 0, playerFinished: false, playerFinishTime: null,
+      opponents: OPPONENTS.map(function (o) {
+        return {
+          name: o.name, pace: o.pace, color: o.color, lane: o.lane,
+          dist: -o.back, speed: 0, x: startPt[0], z: startPt[1],
+          dx: dir.dx, dz: dir.dz, finished: false, finishTime: null, mesh: null
+        };
+      }),
+      beacon: null, watchdog: null, result: null
+    };
+
+    if (cashAvailable) { s.cash -= stake; session.stakeTaken = true; }
+
+    /* Grid: player front-left, opponents in their slots. */
+    p.x = session.gridSlot.x; p.z = session.gridSlot.z; p.h = gridHeading;
+    p.vx = 0; p.vz = 0;
+    syncPlayerMesh();
+    session.opponents.forEach(function (opp) {
+      opp.mesh = makeOppMesh(opp.color);
+      updateOppPosition(opp);
+      placeOppMesh(opp);
+    });
+    session.beacon = makeBeacon();
+    moveBeacon();
+    aimCameraAtCheckpoint();
+
+    if (els.hud) els.hud.classList.add('on');
+    showMsg('ON THE GRID');
+    refreshEntry();
+    updateHud();
+    armWatchdog();
+    say('🏁 ' + session.routeName + ' — stake £' + stake + '. Get ready…');
+    return true;
+  }
+
+  function syncPlayerMesh() {
+    var p = gPlayer();
+    if (p && p.mesh && p.mesh.position) {
+      p.mesh.position.set(p.x, 0, p.z);
+      if (p.mesh.rotation) p.mesh.rotation.y = -p.h;
+    }
+  }
+
+  function aimCameraAtCheckpoint() {
+    var cam = gCamera(), p = gPlayer();
+    if (!cam || !p || !session || !cam.lookAt) return;
+    try {
+      var cp = nextCheckpoint();
+      if (cp) cam.lookAt(cp[0], 0, cp[1]);
+    } catch (e) {}
+  }
+
+  function nextCheckpoint() {
+    if (!session || session.cp >= session.course.pts.length - 1) return null;
+    return session.course.pts[session.cp + 1];
+  }
+
+  function moveBeacon() {
+    if (!session || !session.beacon) return;
+    var cp = nextCheckpoint();
+    if (!cp) { session.beacon.visible = false; return; }
+    session.beacon.visible = true;
+    session.beacon.position.set(cp[0], 0, cp[1]);
+  }
+
+  function updateOppPosition(opp) {
+    var course = session.course;
+    var pt = pointAt(course, Math.max(0, opp.dist));
+    var back = opp.dist < 0 ? opp.dist : 0;
+    opp.dx = pt.dx; opp.dz = pt.dz;
+    opp.x = pt.x + pt.dx * back + (-pt.dz) * opp.lane;
+    opp.z = pt.z + pt.dz * back + (pt.dx) * opp.lane;
+  }
+
+  /* Countdown watchdog: if the rAF loop stalls (busy main thread, probe
+     harness, slow phone), a plain timer still forces grid -> countdown
+     -> GO on schedule. It never quits the race. Pausing disarms it. */
+  function armWatchdog() {
+    clearWatchdog();
+    if (!session || session.paused) return;
+    if (session.phase !== 'grid' && session.phase !== 'countdown') return;
+    var token = session.phaseToken;
+    var wait = Math.max(60, session.phaseT * 1000 + 300);
+    session.watchdog = setTimeout(function () {
+      if (!session || session.phaseToken !== token || session.paused) return;
+      if (hasDoc && document.hidden) { session.autoPaused = true; pauseRace(true); return; }
+      advancePhase(0); /* force the next phase; GO cannot freeze */
+    }, wait);
+  }
+  function clearWatchdog() {
+    if (session && session.watchdog) { clearTimeout(session.watchdog); session.watchdog = null; }
+  }
+
+  function advancePhase(overflow) {
+    if (!session) return;
+    session.phaseToken++;
+    if (session.phase === 'grid') {
+      session.phase = 'countdown';
+      session.phaseT = COUNT_TIME - (overflow || 0);
+      showMsg('3');
+    } else if (session.phase === 'countdown') {
+      session.phase = 'racing';
+      session.phaseT = 0;
+      session.clock = Math.max(0, overflow || 0);
+      session.msgT = 0.9;
+      showMsg('GO!');
+      say('🏁 GO! Follow the gold arrow.');
+    }
+    armWatchdog();
+    updateHud();
+  }
+
+  function holdOnGrid() {
+    var p = gPlayer();
+    if (!p || !session) return;
+    p.x = session.gridSlot.x; p.z = session.gridSlot.z; p.h = session.gridSlot.h;
+    p.vx = 0; p.vz = 0;
+    syncPlayerMesh();
+  }
+
+  function ranking() {
+    /* [{name, isPlayer, progress, finished, finishTime}] best first. */
+    var rows = [{
+      name: 'You', isPlayer: true,
+      progress: session.playerFinished ? session.course.total : session.playerProgress,
+      finished: session.playerFinished, finishTime: session.playerFinishTime
+    }];
+    session.opponents.forEach(function (o) {
+      rows.push({
+        name: o.name, isPlayer: false,
+        progress: Math.min(o.dist, session.course.total),
+        finished: o.finished, finishTime: o.finishTime
+      });
+    });
+    rows.sort(function (a, b) {
+      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished) return -1;
+      if (b.finished) return 1;
+      return b.progress - a.progress;
+    });
+    return rows;
+  }
+  function playerPosition() {
+    if (session.result) return session.result.position;
+    var rows = ranking();
+    for (var i = 0; i < rows.length; i++) if (rows[i].isPlayer) return i + 1;
+    return rows.length;
+  }
+
+  function updatePlayerProgress() {
+    var p = gPlayer(), course = session.course;
+    if (!p) return;
+    var cpPt = nextCheckpoint();
+    if (!cpPt) { session.playerProgress = course.total; return; }
+    var segStart = course.cum[session.cp];
+    var segLen = course.cum[session.cp + 1] - segStart;
+    var toCp = Math.hypot(p.x - cpPt[0], p.z - cpPt[1]);
+    session.playerProgress = segStart + clamp(segLen - toCp, 0, segLen);
+  }
+
+  function checkCheckpoints() {
+    var p = gPlayer();
+    if (!p) return;
+    var guard = 0;
+    while (session && session.phase === 'racing' && guard++ < 32) {
+      var cpPt = nextCheckpoint();
+      if (!cpPt) return;
+      if (Math.hypot(p.x - cpPt[0], p.z - cpPt[1]) > CP_RADIUS) return;
+      session.cp++;
+      if (session.cp >= session.course.pts.length - 1) {
+        nr2Finish('checkpoint');
+        return;
+      }
+      moveBeacon();
+      say('Checkpoint ' + session.cp + '/' + (session.course.pts.length - 1));
+    }
+  }
+
+  function stepOpponents(dt) {
+    var course = session.course;
+    var steps = Math.max(1, Math.ceil(dt / 0.05));
+    var h = dt / steps;
+    for (var sIdx = 0; sIdx < steps; sIdx++) {
+      session.opponents.forEach(function (opp) {
+        if (opp.finished) { opp.speed = 0; return; }
+        var target = oppTargetSpeed(course, opp);
+        if (opp.speed < target) opp.speed = Math.min(target, opp.speed + 115 * h);
+        else opp.speed = Math.max(target, opp.speed - 190 * h);
+        opp.dist += opp.speed * h;
+        if (opp.dist >= course.total) {
+          opp.dist = course.total;
+          opp.finished = true;
+          opp.finishTime = session.clock;
+          opp.speed = 0;
+          say('🏁 ' + opp.name + ' finished in ' + fmtTime(opp.finishTime));
+        }
+      });
+    }
+    session.opponents.forEach(function (opp) { updateOppPosition(opp); placeOppMesh(opp); });
+  }
+
+  /* ================= tick ================= */
+  function tick(dt, manual) {
+    try { tickInner(dt, manual); }
+    catch (e) { failSafe(e); }
+  }
+
+  function tickInner(dt, manual) {
+    if (!finite(dt) || dt < 0) dt = 0;
+    if (nowMs() - lastSweep > 1000) {
+      sweepOld();
+      if (!enabled() && session) {
+        if (session.phase === 'finished') dismissResults();
+        else voidRace('switched-off');
+        return;
+      }
+      refreshEntry();
+    }
+    if (armUntil && nowMs() >= armUntil && els.startBtn) {
+      armUntil = 0;
+      els.startBtn.textContent = 'START RACE';
+      els.startBtn.classList.remove('armed');
+    }
+    if (!session) return;
+    if (session.paused) return;
+    var s = gS();
+    if (s && s.paused && !session.ownPause) return; /* host pause menu: freeze too */
+
+    /* Real frames clamp dt (a hitch must not teleport opponents);
+       manual probe ticks may step further, sub-stepped below. */
+    dt = Math.min(dt, manual ? 60 : 0.25);
+
+    if (session.phase === 'grid' || session.phase === 'countdown') {
+      holdOnGrid();
+      session.phaseT -= dt;
+      while (session && (session.phase === 'grid' || session.phase === 'countdown') &&
+             session.phaseT <= 0) {
+        advancePhase(-session.phaseT);
+      }
+      if (session && session.phase === 'countdown') {
+        var n = Math.ceil(session.phaseT - 0.2);
+        showMsg(session.phaseT > 0.2 ? String(clamp(n, 1, 3)) : 'GO!');
+      }
+      if (!session || session.phase !== 'racing') {
+        if (session) updateHud();
+        return;
+      }
+      /* A long manual tick landed past GO: replay the overflow as race
+         time so opponents and clock agree. */
+      dt = session.clock;
+      session.clock = 0;
+    }
+
+    if (session.phase === 'racing') {
+      if (gFoot()) { pauseRace(true); say('Get back in your motor to continue the race'); return; }
+      var remaining = dt;
+      while (remaining > 0 && session && session.phase === 'racing') {
+        var step = Math.min(remaining, 0.05);
+        remaining -= step;
+        session.clock += step;
+        if (session.recoverCd > 0) session.recoverCd -= step;
+        if (session.msgT > 0) {
+          session.msgT -= step;
+          if (session.msgT <= 0) showMsg(null);
+        }
+        stepOpponents(step);
+        updatePlayerProgress();
+        checkCheckpoints();     /* may finish + settle the race */
+      }
+      if (session && session.phase === 'racing') {
+        bobBeacon();
+        updateHud();
+      }
+    }
+  }
+
+  function bobBeacon() {
+    if (!session || !session.beacon || !session.beacon.children) return;
+    for (var i = 0; i < session.beacon.children.length; i++) {
+      var c = session.beacon.children[i];
+      if (c.name === 'nr2Cone') c.position.y = 34 + Math.sin(session.clock * 3.2) * 4;
+    }
+  }
+
+  function updateHud() {
+    if (!els.hud || !session) return;
+    var totalCp = session.course.pts.length - 1;
+    els.pos.textContent = playerPosition() + '/4';
+    els.cp.textContent = 'CP ' + session.cp + '/' + totalCp;
+    els.time.textContent = fmtTime(session.clock);
+    var cpPt = nextCheckpoint(), p = gPlayer();
+    if (cpPt && p) {
+      var dx = cpPt[0] - p.x, dz = cpPt[1] - p.z;
+      var rel = headingOf(dx, dz) - (finite(p.h) ? p.h : 0);
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      els.arrow.style.transform = 'rotate(' + rel.toFixed(3) + 'rad)';
+      els.dist.textContent = fmtDist(Math.hypot(dx, dz));
+    } else {
+      els.dist.textContent = 'FINISH';
+    }
+  }
+
+  /* ================= pause / recover / quit ================= */
+  function pauseRace(silent) {
+    if (!session || session.paused || session.phase === 'finished') return false;
+    session.paused = true;
+    clearWatchdog();
+    var s = gS();
+    if (s && s.playing && !s.paused) { s.paused = true; session.ownPause = true; }
+    if (els.pause) {
+      els.pauseSub.textContent = session.routeName + ' · ' + fmtTime(session.clock) +
+        ' · position ' + playerPosition() + '/4' +
+        (session.phase === 'racing' ? ' · quitting now forfeits the £' + session.stake + ' stake'
+                                     : ' · quitting now refunds the £' + session.stake + ' stake');
+      els.pause.classList.add('on');
+    }
+    if (!silent) say('Race paused');
+    return true;
+  }
+
+  function resumeRace() {
+    if (!session || !session.paused) return false;
+    if (gFoot()) { say('Get back in your motor first'); return false; }
+    session.paused = false;
+    session.autoPaused = false;
+    if (session.ownPause) {
+      session.ownPause = false;
+      var s = gS(); if (s) s.paused = false;
+    }
+    if (els.pause) els.pause.classList.remove('on');
+    armWatchdog(); /* countdown gets a fresh watchdog window */
+    return true;
+  }
+
+  function recover() {
+    if (!session || session.phase === 'finished') return false;
+    if (gFoot()) { say('Get back in your motor first'); return false; }
+    var p = gPlayer();
+    if (!p) return false;
+    if (session.phase === 'grid' || session.phase === 'countdown') {
+      holdOnGrid();
+      return true;
+    }
+    if (session.recoverCd > 0) return false;
+    session.recoverCd = 0.6;
+    var course = session.course;
+    var anchorDist = course.cum[session.cp]; /* last checkpoint passed (0 = start) */
+    var pt = pointAt(course, anchorDist);
+    var rx = -pt.dz, rz = pt.dx;
+    p.x = pt.x + rx * -18; p.z = pt.z + rz * -18;
+    p.h = headingOf(pt.dx, pt.dz);
+    p.vx = 0; p.vz = 0;
+    syncPlayerMesh();
+    session.clock += RECOVER_PENALTY;
+    session.recoveries++;
+    updatePlayerProgress();
+    updateHud();
+    say('Recovered to checkpoint ' + session.cp + ' (+' + RECOVER_PENALTY + 's)');
+    return true;
+  }
+
+  function cleanupSession(restorePlayer) {
+    if (!session) return;
+    clearWatchdog();
+    session.opponents.forEach(function (o) { removeMesh(o.mesh); o.mesh = null; });
+    removeMesh(session.beacon);
+    session.beacon = null;
+    if (session.ownPause) {
+      session.ownPause = false;
+      var s = gS(); if (s) s.paused = false;
+    }
+    if (restorePlayer) {
+      var p = gPlayer();
+      if (p) {
+        p.x = session.returnPos.x; p.z = session.returnPos.z; p.h = session.returnPos.h;
+        p.vx = 0; p.vz = 0;
+        syncPlayerMesh();
+      }
+    }
+    session = null;
+    if (els.hud) els.hud.classList.remove('on');
+    if (els.pause) els.pause.classList.remove('on');
+    showMsg(null);
+    refreshEntry();
+  }
+
+  function refundStake() {
+    if (!session || !session.stakeTaken || session.settled) return 0;
+    var s = gS();
+    session.settled = true;
+    if (s && finite(s.cash)) { s.cash += session.stake; return session.stake; }
+    return 0;
+  }
+
+  function nr2Quit() {
+    if (!session) return false;
+    if (session.phase === 'finished') { dismissResults(); return true; }
+    var refunded = 0;
+    if (session.phase === 'grid' || session.phase === 'countdown') refunded = refundStake();
+    else session.settled = true; /* after GO: stake forfeited */
+    var stake = session.stake;
+    cleanupSession(true);
+    say(refunded ? 'Race quit — £' + refunded + ' stake refunded'
+                 : 'Race quit — £' + stake + ' stake forfeited');
+    return true;
+  }
+
+  function voidRace(reason) {
+    if (!session) return false;
+    if (session.phase === 'finished') { dismissResults(); return true; }
+    var refunded = refundStake();
+    cleanupSession(true);
+    say('Race voided' + (refunded ? ' — £' + refunded + ' stake refunded' : ''));
+    return true;
+  }
+
+  function failSafe(e) {
+    lastError = String((e && e.message) || e);
+    try { voidRace('error'); } catch (e2) { session = null; }
+    try { refreshEntry(); } catch (e3) {}
+  }
+
+  /* ================= finish / settlement (exactly once) ================= */
+  function nr2Finish(reason) {
+    if (!session) return lastResult;
+    if (session.phase === 'finished') return session.result;
+    if (session.phase === 'grid' || session.phase === 'countdown') {
+      /* Probe finish() during the count: go straight to a settled result. */
+      session.phase = 'racing';
+      session.clock = Math.max(session.clock, 0);
+    }
+    clearWatchdog();
+    if (session.paused) { /* settle from pause cleanly */
+      session.paused = false;
+      if (els.pause) els.pause.classList.remove('on');
+    }
+    var rows, position;
+    if (reason === 'checkpoint') {
+      /* Real crossing: full progress, ranked against actual finishers. */
+      session.playerFinished = true;
+      session.playerFinishTime = session.clock;
+      session.playerProgress = session.course.total;
+      rows = ranking();
+    } else {
+      /* Forced finish (probe hook): settle at the current standings —
+         progress decides, nobody is gifted places they had not earned. */
+      updatePlayerProgress();
+      rows = ranking();
+      session.playerFinished = true;
+      session.playerFinishTime = session.clock;
+      rows.forEach(function (r) {
+        if (r.isPlayer) { r.finished = true; r.finishTime = session.clock; }
+      });
+    }
+    session.phase = 'finished';
+    position = 1;
+    for (var ri = 0; ri < rows.length; ri++) if (rows[ri].isPlayer) position = ri + 1;
+    var payout = session.stakeTaken ? Math.round(session.stake * PAYOUT[position - 1]) : 0;
+    var s = gS();
+    if (!session.settled) {
+      session.settled = true;
+      if (payout && s && finite(s.cash)) s.cash += payout;
+    }
+    var result = {
+      routeIndex: session.routeIndex,
+      routeName: session.routeName,
+      position: position,
+      time: session.clock,
+      stake: session.stake,
+      stakeTaken: session.stakeTaken,
+      payout: payout,
+      net: session.stakeTaken ? payout - session.stake : 0,
+      cashAfter: (s && finite(s.cash)) ? s.cash : null,
+      recoveries: session.recoveries,
+      reason: reason || 'finish',
+      standings: rows.map(function (r) {
+        return {
+          name: r.name, isPlayer: r.isPlayer, finished: r.finished,
+          finishTime: r.finishTime, progress: Math.round(r.progress)
+        };
+      })
+    };
+    session.result = result;
+    lastResult = result;
+
+    var p = gPlayer();
+    if (p) { p.vx = 0; p.vz = 0; }
+    session.opponents.forEach(function (o) { removeMesh(o.mesh); o.mesh = null; });
+    removeMesh(session.beacon); session.beacon = null;
+    if (els.hud) els.hud.classList.remove('on');
+    showMsg(null);
+    showResults(result);
+    say('🏁 ' + ordinal(position) + ' — ' + session.routeName +
+        (session.stakeTaken ? ' · payout £' + payout + ' (net ' +
+          (result.net >= 0 ? '+' : '−') + '£' + Math.abs(result.net) + ')' : ''));
+    refreshEntry();
+    return result;
+  }
+
+  function ordinal(n) { return n + (n === 1 ? 'ST' : n === 2 ? 'ND' : n === 3 ? 'RD' : 'TH'); }
+
+  function showResults(result) {
+    if (!els.results) return;
+    var title = els.results.querySelector('#nr2ResultTitle');
+    var sub = els.results.querySelector('#nr2ResultSub');
+    var table = els.results.querySelector('#nr2ResultTable');
+    var money = els.results.querySelector('#nr2ResultMoney');
+    title.textContent = '🏁 ' + ordinal(result.position) + ' PLACE';
+    sub.textContent = result.routeName + ' · your time ' + fmtTime(result.time) +
+      (result.recoveries ? ' · ' + result.recoveries + ' recover' + (result.recoveries > 1 ? 'ies' : 'y') + ' (+' + (result.recoveries * RECOVER_PENALTY) + 's)' : '');
+    table.innerHTML = result.standings.map(function (r, i) {
+      var detail = r.finished ? fmtTime(r.finishTime)
+        : fmtDist(Math.max(0, (session ? session.course.total : r.progress) - r.progress)) + ' behind the finish';
+      return '<tr' + (r.isPlayer ? ' class="you"' : '') + '><td>' + (i + 1) + '</td><td>' +
+        esc(r.name) + '</td><td style="text-align:right">' + detail + '</td></tr>';
+    }).join('');
+    money.innerHTML = result.stakeTaken
+      ? 'Stake <b>£' + result.stake + '</b> · Payout <b>£' + result.payout + '</b> · Net <b>' +
+        (result.net >= 0 ? '+' : '−') + '£' + Math.abs(result.net) + '</b>' +
+        (result.cashAfter != null ? '<br>Cash now <b>£' + Math.floor(result.cashAfter) + '</b>' : '')
+      : 'No stake taken (cash unavailable) — no payout.';
+    /* Hold the world still behind the result card. */
+    var s = gS();
+    if (s && s.playing && !s.paused) { s.paused = true; session.ownPause = true; }
+    els.results.classList.add('on');
+  }
+
+  function dismissResults() {
+    if (els.results) els.results.classList.remove('on');
+    if (session && session.phase === 'finished') cleanupSession(false);
+    refreshEntry();
+  }
+
+  /* ================= probe hooks / public state ================= */
+  function raceState() {
+    var s = gS();
+    var base = {
+      enabled: enabled(),
+      phase: session ? session.phase : 'idle',
+      paused: !!(session && session.paused),
+      routeIndex: session ? session.routeIndex : selectedRoute,
+      routeName: session ? session.routeName : null,
+      stake: session ? session.stake : null,
+      stakeTaken: !!(session && session.stakeTaken),
+      settled: !!(session && session.settled),
+      clock: session ? Math.round(session.clock * 1000) / 1000 : 0,
+      countdown: (session && (session.phase === 'grid' || session.phase === 'countdown'))
+        ? Math.round(session.phaseT * 1000) / 1000 : null,
+      checkpoint: session ? session.cp : 0,
+      checkpoints: session ? session.course.pts.length - 1 : 0,
+      position: session ? playerPosition() : null,
+      playerProgress: session ? Math.round(session.playerProgress) : 0,
+      totalLength: session ? Math.round(session.course.total) : 0,
+      recoveries: session ? session.recoveries : 0,
+      cash: (s && finite(s.cash)) ? s.cash : null,
+      opponents: session ? session.opponents.map(function (o) {
+        return {
+          name: o.name, pace: o.pace, speed: Math.round(o.speed * 10) / 10,
+          distance: Math.round(o.dist), x: Math.round(o.x), z: Math.round(o.z),
+          finished: o.finished, finishTime: o.finishTime
+        };
+      }) : [],
+      result: session && session.result ? session.result : lastResult,
+      error: lastError
+    };
+    return base;
+  }
+
+  function nr2SetEnabled(on) {
+    try { root.localStorage.setItem(KILL_KEY, on ? '1' : '0'); } catch (e) {}
+    buildDom();
+    sweepOld();
+    if (!on) {
+      if (session && session.phase !== 'finished') voidRace('switched-off');
+      else if (session) dismissResults();
+      closePanel();
+    }
+    refreshEntry();
+    return enabled();
+  }
+
+  root.__NRNewRace = {
+    state: raceState,
+    start: function (arg) { return nr2Start(arg); },
+    finish: function () { return nr2Finish('probe'); },
+    open: openPanel,
+    close: closePanel,
+    quit: nr2Quit,
+    recover: recover,
+    pause: function () { return pauseRace(false); },
+    resume: resumeRace,
+    tick: function (dt) { tick(dt, true); },
+    setEnabled: nr2SetEnabled,
+    enabled: enabled
+  };
+
+  /* ================= boot + one ticker ================= */
+  function frame(ts) {
+    rafId = null;
+    var dt = lastFrame ? (ts - lastFrame) / 1000 : 0;
+    lastFrame = ts;
+    tick(dt);
+    schedule();
+  }
+  function schedule() {
+    if (typeof requestAnimationFrame === 'function') rafId = requestAnimationFrame(frame);
+    else if (!rafId) rafId = setInterval(function () { tick(0.05); }, 50);
+  }
+
+  buildDom();
+  sweepOld();
+  refreshEntry();
+  schedule();
+})();
+
 
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
@@ -102909,7 +104106,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'director-contracts-20';
+  var VERSION = 'newrace-contracts-21';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -103062,7 +104259,8 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.mapfixNwCorridorEnabled.v1': 'flag-on',
     'dale.mapfixStadiumFalingeEnabled.v1': 'flag-on',
     'dale.mapfixNordenBamfordEnabled.v1': 'flag-on',
-    'dale.directorBundleEnabled.v1': 'flag-on'
+    'dale.directorBundleEnabled.v1': 'flag-on',
+    'dale.newRaceEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -103417,7 +104615,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 128,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 129,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
