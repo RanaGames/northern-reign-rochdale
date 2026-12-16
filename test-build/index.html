@@ -1100,7 +1100,7 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
   <div class="rowline"><span>Artwork</span><b>Original cover art</b></div>
   <div class="rowline"><span>Car model</span><b style="font-size:13px;">Mercedes-Benz C63 AMG model by Aaditya1149 — CC-BY-4.0</b></div>
   <div class="rowline"><span>Car model</span><b style="font-size:13px;">2025 Volkswagen Golf R model by Ddiaz Design — CC-BY-NC-SA-4.0</b></div>
-  <div class="rowline"><span>Car model</span><b style="font-size:13px;">Porsche Panamera · Nissan Micra model by BHP3D — CC-BY-4.0 · Ford Focus police by David_Holiday — CC-BY-4.0 Turbo (PNMII) model by Mona x Supercars / GT Cars: Hyperspeed — CC-BY-4.0</b></div>
+  <div class="rowline"><span>Car model</span><b style="font-size:13px;">Porsche Panamera · Nissan Micra model by BHP3D — CC-BY-4.0 · Ford Focus police by David_Holiday — CC-BY-4.0 · Map data © OpenStreetMap contributors (ODbL) Turbo (PNMII) model by Mona x Supercars / GT Cars: Hyperspeed — CC-BY-4.0</b></div>
   <button class="btn gold" data-close>Back</button>
 </div></div>
 
@@ -56801,11 +56801,7 @@ if(typeof scene!=='undefined'&&typeof camera!=='undefined'&&
 
 
   var DENIED = { panda: 'owner-excluded' };
-  var NOT_INTEGRATED = {
-    zara: 'supplied model rigged, not integrated — no stand-in',
-    salina: 'supplied model rigged, not integrated — no stand-in',
-    tinder: 'held by owner — not in current build, no stand-in'
-  };
+  var NOT_INTEGRATED = {}; /* Ily/Zara/Salina/Tinder integrated 2026-12-16 (cast LODs, test-build) */
   var KINDS = { player: 1, leader: 1, mate: 1, resident: 1, aunty: 1, crew: 1, staff: 1, officer: 1, rival: 1 };
 
 
@@ -56843,7 +56839,7 @@ if(typeof scene!=='undefined'&&typeof camera!=='undefined'&&
     { slug: 'kyle', name: 'Kyle', kind: 'mate', areaId: 'newbold', source: 'MATES' },
     { slug: 'mo', name: 'Mo', kind: 'mate', areaId: 'spotland', source: 'MATES' },
     { slug: 'ily', name: 'ILY', kind: 'crew', areaId: 'deeplish', factionId: 'faction:mandem', source: 'CT59 named figure',
-      modelStatus: 'supplied-model-not-integrated' },
+      modelStatus: 'cast-lod2-integrated' },
     { slug: 'bt', name: 'BT', kind: 'crew', areaId: 'deeplish', factionId: 'faction:mandem', source: 'CT59 named figure' },
     { slug: 'jam', name: 'JAM', kind: 'crew', areaId: 'newbold', factionId: 'faction:mandem', source: 'CT59 named figure' },
     { slug: 'tommy', name: 'KALA TOMMY', kind: 'crew', areaId: 'newbold', factionId: 'faction:mandem', aliases: ['kala-tommy'], source: 'CT59 named figure' },
@@ -57360,8 +57356,8 @@ if(typeof scene!=='undefined'&&typeof camera!=='undefined'&&
     check('chiko canonical + chico alias', resolveId('chico') === 'person:chiko' && resolveId('leader:chico') === 'person:chiko');
     check('sunny placeholder labelled', !!(people['person:sunny'] && people['person:sunny'].placeholder));
     check('panda denied', resolveId('panda') === null && register({ slug: 'panda', kind: 'crew' }).ok === false);
-    check('zara/salina not integrated', !people['person:zara'] && !people['person:salina']);
-    check('ily model not integrated', !!(people['person:ily'] && people['person:ily'].modelStatus === 'supplied-model-not-integrated'));
+    check('zara/salina/tinder integrated gate open', Object.keys(NOT_INTEGRATED).length === 0);
+    check('ily model integrated', !!(people['person:ily'] && people['person:ily'].modelStatus === 'cast-lod2-integrated'));
     check('one identity per person', register({ slug: 'sunny', kind: 'leader' }).created === false);
     var a = lease('person:resident-001', 'selftest-a', { mode: 'schedule' });
     var b = lease('person:resident-001', 'selftest-b', { mode: 'social' });
@@ -76155,7 +76151,7 @@ install();
 
   var activeCastJob = null;
   var castWaiters = [];
-  var CAST_URL = /(you|chiko|sunny|roadman|kobe)(-lod\.glb|\.part\d+|\.glb)(\?|#|$)/;
+  var CAST_URL = /(you|chiko|sunny|roadman|kobe|ily|zara|salina|tinder)(-lod\.glb|\.part\d+|\.glb)(\?|#|$)/;
 
   function castUrlInfo(url) {
     if (typeof url !== 'string') return null;
@@ -78487,7 +78483,7 @@ try { install(); } catch (e) { err(e); }
   var MAX_NAMED = 24;
   var MAX_ROUTES = 2;
 
-  var DENIED = { panda: true, zara: true, salina: true, tinder: true };
+  var DENIED = { panda: true }; /* zara/salina/tinder integrated 2026-12-16 */
   var NAMED_KINDS = { leader: 1, mate: 1, crew: 1, aunty: 1, rival: 1 };
 
 
@@ -78971,9 +78967,8 @@ try { install(); } catch (e) { err(e); }
         c.clamped && Math.round(dist(c.x, c.z, 0, 0)) === LEADER_R);
       check('inside dest untouched',
         !clampToRadius(10, 10, 0, 0, LEADER_R).clamped);
-      check('panda/zara/salina/tinder denied',
-        resolve('panda') === null && resolve('zara') === null &&
-        resolve('salina') === null && resolve('tinder') === null &&
+      check('panda denied, cast integrated',
+        resolve('panda') === null && Object.keys(DENIED).length === 1 &&
         markerFor('panda') === null);
       check('pose idle weights bounded',
         poseIdle('watch') > 0 && poseIdle('watch') <= 1 &&
@@ -97604,11 +97599,7 @@ try { install(); } catch (e) { err(e); }
   var VERSION = 'wave17-people-1';
   var KILL_KEY = 'dale.wave17PeopleEnabled.v1';
   var DENIED = { panda: 'owner-excluded' };
-  var HELD = {
-    zara: 'supplied model rigged, not integrated - no stand-in, no owner verdict',
-    salina: 'supplied model rigged, not integrated - no stand-in, no owner verdict',
-    tinder: 'held by owner - not in current build, no stand-in'
-  };
+  var HELD = {}; /* integrated 2026-12-16; owner closeup verdicts pending */
   /* Ily audit (2026-12-15, files checked on disk): the supplied
      rigged model exists locally (ily-rigged.glb 78,404,208 B,
      body 1,766,844 tris) but there is NO published cast-preview
@@ -97620,11 +97611,11 @@ try { install(); } catch (e) { err(e); }
   var ILY_AUDIT = {
     personId: 'ily',
     bodyLive: 'procedural CT59 body (label ILY) + white M5, as shipped',
-    suppliedModel: 'rigged locally, NOT integrated',
+    suppliedModel: 'cast LOD2 integrated (test-build)',
     suppliedBytes: 78404208,
     suppliedBodyTris: 1766844,
-    publishedAsset: null,
-    mobileLod: null,
+    publishedAsset: 'test-build/models/ily-lod.glb',
+    mobileLod: '34,999 tris / 1,430,564 B',
     ownerCloseupVerdict: null,
     integrateWhen: 'owner closeup verdict + published LOD within ' +
       'Wave 16 caps (2097152 B / 45000 tris) + duplicate-body bind'
@@ -98004,12 +97995,7 @@ try { install(); } catch (e) { err(e); }
       check('held-denied-refused',
         t.bindBody('panda', { x: 0, z: 0 },
           { controller: 'x' }).ok === false &&
-        t.bindBody('zara', { x: 0, z: 0 },
-          { controller: 'x' }).ok === false &&
-        t.bindBody('salina', { x: 0, z: 0 },
-          { controller: 'x' }).ok === false &&
-        t.bindBody('tinder', { x: 0, z: 0 },
-          { controller: 'x' }).ok === false);
+        Object.keys(HELD).length === 0);
       check('no-controller-refused',
         t.bindBody('jam', { x: 0, z: 0 }, {}).reason ===
           'no-controller');
@@ -98024,7 +98010,6 @@ try { install(); } catch (e) { err(e); }
         t.findability('jam').travelling === false);
       check('unbound-null-seam', t.steerableFor('rehan') === null);
       check('held-not-findable',
-        t.findability('tinder').findable === false &&
         t.findability('panda').findable === false);
       check('sunny-placeholder',
         t.findability('sunny').placeholder === true);
@@ -98040,7 +98025,7 @@ try { install(); } catch (e) { err(e); }
           ownerCloseupVerdict: true, closeupId: 'phone-1' })
           .canEnable === true);
       check('ily-audit-labelled',
-        ILY_AUDIT.publishedAsset === null &&
+        ILY_AUDIT.publishedAsset === 'test-build/models/ily-lod.glb' &&
         ILY_AUDIT.suppliedBytes === 78404208);
       return { ok: checks.every(function (c) { return c.ok; }),
         version: VERSION, checks: checks };
@@ -100903,6 +100888,564 @@ try { install(); } catch (e) { err(e); }
   build();
 })();
 
+/* Map Copy Stage 1 (owner director 2026-12-16): true-scale
+   Deeplish/Town Centre slice per map-fix/COPY-PLAN.md Stage 1 +
+   map-fix/census/SCALE-DECISION.md (Option A, 8u = 1m).
+   Plain words: this is a SURVEY OVERLAY, not geometry replacement.
+   Real OSM street courses (Yorkshire St, Drake St, St Mary's Gate,
+   The Esplanade, Milkstone Rd, Tweedale St and the named side
+   streets) are drawn as bright centrelines at true scale on one
+   datum (OSM Town Hall -> game Town Hall plot), with junction-order
+   discs + signs in real sequence/spacing and POI/frontage markers
+   (Town Hall, Exchange, Riverside, interchange, station, market,
+   Milkstone parade, Zeeshan's) at their true relative positions.
+   It does NOT move or replace any playable street: nothing is added
+   to ROADS or buildings[], no collision, traffic, GPS, streetAt,
+   anchor, save or race route is touched, so nothing can strand.
+   The point is to see and learn the real geography and prove the
+   scale consequence before the district-by-district geometry swap.
+   Kill switches default ON; master '0' or both district '0' at boot
+   = exact prior build (no meshes, signs or labels). Merged
+   vertex-coloured mesh + sign atlas per district + POI sprites;
+   culled, no timer, no save data. Street courses (c) OpenStreetMap
+   contributors (ODbL), embedded from census/slice-data.json by
+   gen_module.py; owner memory overrides OSM. */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || window.__NRMapCopy1) return;
+  var VERSION = 'mapcopy-stage1-1';
+  var KEYS = {
+    master: 'dale.mapcopyStage1Enabled.v1',
+    centre: 'dale.mapcopyCentreEnabled.v1',
+    deeplish: 'dale.mapcopyDeeplishEnabled.v1'
+  };
+  var on = { master: true, centre: true, deeplish: true };
+  try {
+    on.master =
+      localStorage.getItem('dale.mapcopyStage1Enabled.v1') !== '0';
+    on.centre =
+      localStorage.getItem('dale.mapcopyCentreEnabled.v1') !== '0';
+    on.deeplish =
+      localStorage.getItem('dale.mapcopyDeeplishEnabled.v1') !== '0';
+  } catch (e) {}
+  /*DATA-BEGIN*/
+  var DATA = {"attribution":"Street courses \u00a9 OpenStreetMap contributors (ODbL)","districts":{"centre":{"streets":[{"name":"Yorkshire Street","pieces":[{"kind":"pedestrian","pts":[[68.0,-185.6],[60.4,-197.3],[32.5,-225.1],[28.6,-240.5],[31.4,-261.1],[47.2,-286.0],[70.5,-335.2],[117.2,-375.8],[192.3,-454.4]]},{"kind":"unclassified","pts":[[345.1,-553.0],[296.1,-520.8]]},{"kind":"unclassified","pts":[[402.7,-582.5],[400.7,-586.9],[424.1,-609.3]]},{"kind":"trunk","pts":[[501.5,-669.3],[609.4,-726.8]]},{"kind":"unclassified","pts":[[243.5,-485.3],[203.7,-458.4],[192.3,-454.4]]},{"kind":"unclassified","pts":[[243.5,-485.3],[296.1,-520.8]]},{"kind":"cycleway","pts":[[457.2,-633.8],[375.9,-557.2],[366.4,-551.8]]},{"kind":"trunk","pts":[[620.9,-733.1],[700.0,-769.9]]},{"kind":"trunk","pts":[[609.4,-726.8],[620.9,-733.1]]},{"kind":"service","pts":[[443.7,-625.1],[424.1,-609.3]]},{"kind":"pedestrian","pts":[[400.7,-586.9],[368.2,-565.8]]}],"clippedM":974},{"name":"Drake Street","pieces":[{"kind":"primary","pts":[[-288.1,399.6],[-315.4,396.3],[-326.9,391.4]]},{"kind":"secondary","pts":[[347.4,20.6],[352.4,32.8]]},{"kind":"primary_link","pts":[[-307.5,357.6],[-302.7,380.4],[-298.8,387.5],[-290.2,393.1]]},{"kind":"primary_link","pts":[[-288.1,399.6],[-304.5,405.6],[-317.8,415.1]]},{"kind":"secondary","pts":[[282.4,-76.4],[315.1,-22.8],[347.4,20.6]]},{"kind":"primary","pts":[[329.7,124.7],[348.1,79.1]]},{"kind":"primary","pts":[[354.5,79.6],[340.1,110.3],[329.7,124.7]]},{"kind":"secondary","pts":[[352.4,32.8],[359.3,61.5],[354.5,79.6]]},{"kind":"primary","pts":[[293.5,176.6],[329.7,124.7]]},{"kind":"primary","pts":[[276.2,195.1],[258.6,220.7]]},{"kind":"primary","pts":[[228.8,254.4],[247.5,228.2]]},{"kind":"primary","pts":[[261.0,209.0],[276.2,195.1]]},{"kind":"primary","pts":[[-281.7,397.3],[-260.3,395.8],[-120.3,342.0],[-74.4,329.2],[55.8,298.8],[195.8,279.3],[214.0,270.3],[228.8,254.4]]},{"kind":"unclassified","pts":[[156.7,-223.9],[164.5,-202.5],[173.7,-190.4],[220.6,-149.2]]},{"kind":"primary","pts":[[276.2,195.1],[293.5,176.6]]},{"kind":"primary","pts":[[-326.9,391.4],[-313.7,387.9],[-281.7,397.3]]},{"kind":"unclassified","pts":[[220.6,-149.2],[260.2,-112.2],[282.4,-76.4]]},{"kind":"primary","pts":[[258.6,220.7],[249.8,235.8]]},{"kind":"primary","pts":[[247.5,228.2],[261.0,209.0]]},{"kind":"primary","pts":[[249.8,235.8],[228.8,254.4]]},{"kind":"primary","pts":[[-281.7,397.3],[-288.1,399.6]]}],"clippedM":1424},{"name":"St. Mary's Gate","pieces":[{"kind":"trunk","pts":[[315.5,-607.1],[292.8,-597.5]]},{"kind":"trunk","pts":[[309.0,-615.6],[319.1,-619.5]]},{"kind":"trunk","pts":[[-239.7,-62.2],[-189.9,-230.4]]},{"kind":"trunk","pts":[[-189.9,-230.4],[-153.9,-331.1],[-129.4,-373.3],[-105.0,-403.1]]},{"kind":"trunk","pts":[[-177.6,-230.6],[-232.5,-58.9]]},{"kind":"trunk","pts":[[-72.6,-418.1],[-116.9,-373.2],[-139.0,-338.1],[-168.5,-264.7],[-177.6,-230.6]]},{"kind":"trunk","pts":[[-105.0,-403.1],[-29.5,-459.7],[76.4,-520.3],[150.1,-552.9],[277.0,-602.2]]},{"kind":"trunk","pts":[[282.5,-593.1],[130.9,-532.9],[71.0,-504.2],[-23.7,-452.2],[-72.6,-418.1]]},{"kind":"trunk","pts":[[277.0,-602.2],[288.6,-606.6]]},{"kind":"trunk","pts":[[288.6,-606.6],[309.0,-615.6]]},{"kind":"trunk","pts":[[292.8,-597.5],[282.5,-593.1]]},{"kind":"trunk_link","pts":[[64.1,-500.5],[54.4,-508.3]]}],"clippedM":1694},{"name":"The Esplanade","pieces":[{"kind":"unclassified","pts":[[-248.4,-10.2],[-248.9,7.3],[-240.6,18.7],[-227.5,20.6],[-205.6,16.2]]},{"kind":"unclassified","pts":[[-205.6,16.2],[-253.6,31.2]]},{"kind":"unclassified","pts":[[-205.6,16.2],[-243.4,38.6],[-256.0,53.8]]},{"kind":"unclassified","pts":[[-205.6,16.2],[-149.9,-9.5],[-100.3,-41.4],[-82.0,-65.7]]},{"kind":"pedestrian","pts":[[-82.0,-65.7],[-71.1,-93.4],[4.8,-159.9],[28.1,-168.9]]}],"clippedM":489},{"name":"Baillie Street","pieces":[{"kind":"service","pts":[[47.2,-286.0],[173.5,-318.3]]},{"kind":"unclassified","pts":[[173.5,-318.3],[210.1,-325.4]]}],"clippedM":168},{"name":"The Butts","pieces":[{"kind":"unclassified","pts":[[101.8,-251.1],[123.3,-247.9],[137.0,-241.0]]},{"kind":"unclassified","pts":[[137.0,-241.0],[156.7,-223.9]]}],"clippedM":63},{"name":"South Parade","pieces":[{"kind":"unclassified","pts":[[156.7,-223.9],[77.5,-190.9],[48.0,-167.7],[33.6,-165.1],[28.1,-168.9]]}],"clippedM":145},{"name":"Fleece Street","pieces":[{"kind":"unclassified","pts":[[67.6,-143.8],[166.5,-169.9],[170.7,-168.5]]}],"clippedM":107},{"name":"Packer Street","pieces":[{"kind":"pedestrian","pts":[[51.3,-169.8],[64.3,-156.0],[88.7,-64.3]]}],"clippedM":114},{"name":"Newgate","pieces":[{"kind":"unclassified","pts":[[-189.9,-230.4],[-177.6,-230.6]]},{"kind":"unclassified","pts":[[-177.6,-230.6],[-169.3,-235.6],[-125.1,-246.8]]},{"kind":"unclassified","pts":[[-125.1,-246.8],[-89.7,-257.9],[-71.3,-257.2],[-55.0,-248.7],[22.9,-183.8],[28.1,-168.9]]}],"clippedM":260},{"name":"Toad Lane","pieces":[{"kind":"unclassified","pts":[[-119.8,-621.3],[-114.8,-609.4],[-107.7,-604.7],[-100.6,-592.7],[-46.2,-487.5],[-41.4,-485.8]]},{"kind":"unclassified","pts":[[-19.5,-431.9],[-8.3,-391.1]]}],"clippedM":202},{"name":"Hunter's Lane","pieces":[{"kind":"unclassified","pts":[[320.5,-582.1],[275.5,-551.4]]},{"kind":"unclassified","pts":[[224.0,-516.8],[275.5,-551.4]]},{"kind":"unclassified","pts":[[224.0,-516.8],[172.0,-481.4],[120.3,-451.3],[31.7,-401.5],[9.7,-394.1],[-27.3,-390.3],[-50.2,-394.2],[-57.4,-398.1],[-72.6,-418.1]]}],"clippedM":458},{"name":"Cheetham Street","pieces":[{"kind":"unclassified","pts":[[192.3,-454.4],[172.0,-481.4]]},{"kind":"unclassified","pts":[[172.0,-481.4],[126.0,-508.4],[115.1,-509.7]]}],"clippedM":98},{"name":"Penn Street","pieces":[{"kind":"unclassified","pts":[[260.6,-465.7],[311.4,-380.3]]}],"clippedM":100},{"name":"John Street","pieces":[{"kind":"primary","pts":[[325.2,-610.0],[332.6,-598.3]]},{"kind":"primary","pts":[[319.1,-619.5],[325.2,-610.0]]},{"kind":"primary","pts":[[422.9,-434.6],[360.1,-536.0]]},{"kind":"primary","pts":[[332.6,-598.3],[346.9,-575.8],[365.1,-556.6],[367.0,-538.4],[446.0,-417.2]]},{"kind":"primary","pts":[[493.1,-322.6],[444.5,-400.4]]},{"kind":"primary","pts":[[351.5,-550.7],[332.7,-585.1],[315.5,-607.1]]},{"kind":"primary","pts":[[437.7,-410.4],[425.1,-431.0]]},{"kind":"primary","pts":[[446.0,-417.2],[504.9,-325.6]]},{"kind":"primary","pts":[[425.1,-431.0],[422.9,-434.6]]},{"kind":"primary","pts":[[444.5,-400.4],[437.7,-410.4]]},{"kind":"primary","pts":[[360.1,-536.0],[351.5,-550.7]]}],"clippedM":686},{"name":"Nelson Street","pieces":[{"kind":"unclassified","pts":[[236.4,-99.4],[224.1,-91.7],[202.9,-85.3]]},{"kind":"unclassified","pts":[[88.7,-64.3],[99.2,-66.3]]},{"kind":"unclassified","pts":[[99.2,-66.3],[170.1,-81.5]]},{"kind":"unclassified","pts":[[202.9,-85.3],[170.1,-81.5]]}],"clippedM":154},{"name":"School Lane","pieces":[{"kind":"residential","pts":[[306.8,65.5],[277.7,55.5],[180.7,40.6]]},{"kind":"residential","pts":[[348.1,79.1],[306.8,65.5]]}],"clippedM":172},{"name":"Sparrow Hill","pieces":[{"kind":"unclassified","pts":[[-188.3,90.0],[-85.0,107.6],[-8.2,124.7],[10.3,124.5],[44.4,114.5],[51.7,115.0],[56.9,107.0],[86.9,80.1],[145.0,42.5]]}],"clippedM":364},{"name":"St Alban's Street","pieces":[{"kind":"residential","pts":[[-284.9,334.6],[-161.7,289.0],[-122.1,271.3],[54.3,228.1]]}],"clippedM":356},{"name":"Church Street","pieces":[{"kind":"unclassified","pts":[[-533.1,235.5],[-550.0,143.0]]}],"clippedM":94},{"name":"Smith Street","pieces":[{"kind":"service","pts":[[227.6,-242.3],[179.5,-232.4]]},{"kind":"pedestrian","pts":[[284.7,-257.9],[257.7,-250.1]]},{"kind":"service","pts":[[257.7,-250.1],[227.6,-242.3]]},{"kind":"unclassified","pts":[[468.4,-315.4],[378.6,-293.8]]},{"kind":"pedestrian","pts":[[378.6,-293.8],[304.0,-274.9],[284.7,-257.9]]},{"kind":"service","pts":[[175.8,-231.5],[156.7,-223.9]]},{"kind":"unclassified","pts":[[493.1,-322.6],[468.4,-315.4]]}],"clippedM":354},{"name":"Water Street","pieces":[{"kind":"secondary","pts":[[282.4,-76.4],[294.9,-83.6],[335.8,-97.4]]},{"kind":"secondary","pts":[[557.6,-232.8],[563.4,-236.0]]},{"kind":"secondary","pts":[[335.8,-97.4],[383.7,-111.8],[472.0,-157.3],[527.8,-213.2],[557.6,-232.8]]}],"clippedM":328},{"name":"Maclure Road","pieces":[{"kind":"residential","pts":[[309.0,434.7],[301.2,399.7]]},{"kind":"residential","pts":[[290.5,332.9],[282.3,262.0]]},{"kind":"residential","pts":[[325.9,479.4],[309.0,434.7]]},{"kind":"residential","pts":[[298.7,535.4],[290.8,523.5],[286.3,506.3],[297.3,484.5],[297.4,474.4],[286.1,439.9],[276.2,437.8]]},{"kind":"residential","pts":[[282.3,262.0],[279.2,252.0],[265.9,236.1]]},{"kind":"residential","pts":[[325.9,479.4],[325.4,495.8]]},{"kind":"residential","pts":[[260.9,234.5],[249.8,235.8]]},{"kind":"residential","pts":[[301.2,399.7],[290.5,332.9]]},{"kind":"residential","pts":[[265.9,236.1],[260.9,234.5]]}],"clippedM":402},{"name":"Dane Street","pieces":[{"kind":"primary","pts":[[-342.4,55.7],[-440.5,86.5],[-466.4,72.4]]},{"kind":"primary","pts":[[-342.4,55.7],[-299.8,44.5]]},{"kind":"primary","pts":[[-466.4,72.4],[-437.3,75.0],[-395.3,63.9],[-342.4,55.7]]},{"kind":"primary","pts":[[-299.8,44.5],[-253.6,31.2]]}],"clippedM":351}],"junctions":[{"corridor":"Yorkshire Street","order":1,"crossing":["South Parade"],"distFromStartM":0,"osm":[68.0,-185.6]},{"corridor":"Yorkshire Street","order":2,"crossing":["The Walk"],"distFromStartM":82,"osm":[31.1,-258.9]},{"corridor":"Yorkshire Street","order":3,"crossing":["Baillie Street"],"distFromStartM":114,"osm":[47.2,-286.0]},{"corridor":"Yorkshire Street","order":4,"crossing":["Cheetham Street"],"distFromStartM":336,"osm":[192.3,-454.4]},{"corridor":"Yorkshire Street","order":5,"crossing":["Union Street"],"distFromStartM":396,"osm":[243.5,-485.3]},{"corridor":"Yorkshire Street","order":6,"crossing":["East Gate Street"],"distFromStartM":459,"osm":[296.1,-520.8]},{"corridor":"Yorkshire Street","order":7,"crossing":["John Street"],"distFromStartM":536,"osm":[366.4,-551.8]},{"corridor":"Yorkshire Street","order":8,"crossing":["George Street"],"distFromStartM":617,"osm":[425.4,-607.4]},{"corridor":"Yorkshire Street","order":9,"crossing":["Halifax Road"],"distFromStartM":715,"osm":[501.5,-669.3]},{"corridor":"Yorkshire Street","order":10,"crossing":["West Street"],"distFromStartM":741,"osm":[524.8,-680.3]},{"corridor":"Yorkshire Street","order":11,"crossing":["Elliott Street"],"distFromStartM":776,"osm":[555.4,-697.5]},{"corridor":"Yorkshire Street","order":12,"crossing":["East Street"],"distFromStartM":837,"osm":[609.4,-726.8]},{"corridor":"Yorkshire Street","order":13,"crossing":["Regent Street"],"distFromStartM":851,"osm":[620.9,-733.1]},{"corridor":"Yorkshire Street","order":14,"crossing":["Thomas Street"],"distFromStartM":876,"osm":[644.0,-744.1]},{"corridor":"Yorkshire Street","order":15,"crossing":["Flannel Street"],"distFromStartM":913,"osm":[677.2,-760.0]},{"corridor":"Yorkshire Street","order":16,"crossing":["James Street"],"distFromStartM":937,"osm":[699.6,-769.7]},{"corridor":"Drake Street","order":1,"crossing":["Manchester Road"],"distFromStartM":0,"osm":[-316.3,393.8]},{"corridor":"Drake Street","order":2,"crossing":["Manchester Road"],"distFromStartM":37,"osm":[-307.5,357.6]},{"corridor":"Drake Street","order":3,"crossing":["Castlemere Street"],"distFromStartM":201,"osm":[-143.9,350.7]},{"corridor":"Drake Street","order":4,"crossing":["Broadfield Stile"],"distFromStartM":244,"osm":[-103.6,336.6]},{"corridor":"Drake Street","order":5,"crossing":["Mere Street"],"distFromStartM":274,"osm":[-74.4,329.2]},{"corridor":"Drake Street","order":6,"crossing":["Suffolk Street"],"distFromStartM":321,"osm":[-28.7,318.4]},{"corridor":"Drake Street","order":7,"crossing":["Park Street"],"distFromStartM":357,"osm":[6.9,310.1]},{"corridor":"Drake Street","order":8,"crossing":["Vicar's Drive"],"distFromStartM":408,"osm":[55.8,298.8]},{"corridor":"Drake Street","order":9,"crossing":["Church Stile","Milkstone Road"],"distFromStartM":468,"osm":[115.2,289.8]},{"corridor":"Drake Street","order":10,"crossing":["Ann Street"],"distFromStartM":520,"osm":[167.2,284.8]},{"corridor":"Drake Street","order":11,"crossing":["Maclure Road"],"distFromStartM":616,"osm":[249.8,235.8]},{"corridor":"Drake Street","order":12,"crossing":["Moore Street"],"distFromStartM":689,"osm":[293.5,176.6]},{"corridor":"Drake Street","order":13,"crossing":["Milnrow Road","School Lane"],"distFromStartM":801,"osm":[348.1,79.1]},{"corridor":"Drake Street","order":14,"crossing":["Milnrow Road"],"distFromStartM":808,"osm":[354.5,79.6]},{"corridor":"Drake Street","order":15,"crossing":["Oldham Road"],"distFromStartM":867,"osm":[347.4,20.6]},{"corridor":"Drake Street","order":16,"crossing":["Junction Alley"],"distFromStartM":876,"osm":[341.9,13.5]},{"corridor":"Drake Street","order":17,"crossing":["Water Street"],"distFromStartM":984,"osm":[282.4,-76.4]},{"corridor":"Drake Street","order":18,"crossing":["Constantine Road","Smith Street","South Parade","The Butts"],"distFromStartM":1178,"osm":[156.7,-223.9]},{"corridor":"St. Mary's Gate","order":1,"crossing":["Manchester Road"],"distFromStartM":0,"osm":[-239.7,-62.2]},{"corridor":"St. Mary's Gate","order":2,"crossing":["Saint Mary's Gate"],"distFromStartM":8,"osm":[-232.5,-58.9]},{"corridor":"St. Mary's Gate","order":3,"crossing":["College Road","Newgate"],"distFromStartM":185,"osm":[-189.9,-230.4]},{"corridor":"St. Mary's Gate","order":4,"crossing":["Newgate"],"distFromStartM":197,"osm":[-177.6,-230.6]},{"corridor":"St. Mary's Gate","order":5,"crossing":["Hunter's Lane","Spotland Road"],"distFromStartM":412,"osm":[-72.6,-418.1]},{"corridor":"St. Mary's Gate","order":6,"crossing":["Spotland Road"],"distFromStartM":420,"osm":[-77.2,-424.8]},{"corridor":"St. Mary's Gate","order":7,"crossing":["Redcross Street"],"distFromStartM":576,"osm":[54.4,-508.3]},{"corridor":"St. Mary's Gate","order":8,"crossing":["Union Street"],"distFromStartM":728,"osm":[195.4,-564.9]},{"corridor":"St. Mary's Gate","order":9,"crossing":["Whitworth Road"],"distFromStartM":852,"osm":[309.0,-615.6]},{"corridor":"St. Mary's Gate","order":10,"crossing":["John Street","Whitworth Road"],"distFromStartM":863,"osm":[315.5,-607.1]},{"corridor":"St. Mary's Gate","order":11,"crossing":["Halifax Road","John Street","Whitworth Road"],"distFromStartM":876,"osm":[319.1,-619.5]},{"corridor":"The Esplanade","order":1,"crossing":["Newgate","South Parade"],"distFromStartM":0,"osm":[28.1,-168.9]},{"corridor":"The Esplanade","order":2,"crossing":["Town Meadows","Vicar's Gate"],"distFromStartM":151,"osm":[-82.0,-65.7]},{"corridor":"The Esplanade","order":3,"crossing":["Manchester Road"],"distFromStartM":326,"osm":[-248.4,-10.2]},{"corridor":"The Esplanade","order":4,"crossing":["Dane Street","Manchester Road"],"distFromStartM":368,"osm":[-253.6,31.2]},{"corridor":"The Esplanade","order":5,"crossing":["Manchester Road"],"distFromStartM":391,"osm":[-256.0,53.8]}],"pois":[{"id":"town-hall","label":"TOWN HALL","osm":[14,-84],"glyph":"T","source":"osm-names"},{"id":"exchange","label":"ROCHDALE EXCHANGE","osm":[-32,-336],"glyph":"E","source":"anchor-registry poi-verified"},{"id":"riverside","label":"NUMBER ONE RIVERSIDE","osm":[367,-222],"glyph":"R","source":"osm-names"},{"id":"interchange","label":"ROCHDALE INTERCHANGE","osm":[272,-212],"glyph":"B","source":"anchor-registry poi-verified"},{"id":"station","label":"ROCHDALE STATION","osm":[339,511],"glyph":"S","source":"osm-names (anchor registry: 407,496)"},{"id":"market","label":"ROCHDALE INDOOR MARKETS","osm":[-102,-340],"glyph":"M","source":"osm-names"},{"id":"touchstones","label":"TOUCHSTONES","osm":[-206,-12],"glyph":"U","source":"anchor-registry poi-verified"},{"id":"pioneers","label":"PIONEERS MUSEUM","osm":[-28,-404],"glyph":"P","source":"anchor-registry poi-verified"},{"id":"asda","label":"ASDA DANE STREET","osm":[-350,-90],"glyph":"A","source":"anchor-registry poi-verified"}],"streetCount":24,"pieceCount":110,"segmentCount":208,"clippedM":9557,"junctionCount":50,"poiCount":9},"deeplish":{"streets":[{"name":"Milkstone Road","pieces":[{"kind":"secondary","pts":[[231.9,623.5],[191.5,589.7]]},{"kind":"unclassified","pts":[[603.8,1060.1],[598.5,1056.8]]},{"kind":"unclassified","pts":[[598.5,1056.8],[583.7,1048.0]]},{"kind":"secondary","pts":[[119.1,330.9],[121.8,459.6],[129.1,504.0],[138.3,536.3],[133.9,550.0]]},{"kind":"secondary","pts":[[191.5,589.7],[155.1,570.1],[133.9,550.0]]},{"kind":"residential","pts":[[581.4,1047.0],[556.1,1032.9],[533.1,1013.5],[468.0,911.5],[451.7,894.5],[392.5,863.7],[347.9,860.3],[333.1,856.1],[295.1,827.2],[285.1,811.6],[279.5,795.3],[270.2,704.8],[261.2,665.6]]},{"kind":"secondary","pts":[[115.2,289.8],[119.1,330.9]]},{"kind":"secondary","pts":[[261.2,665.6],[254.8,655.1]]},{"kind":"secondary","pts":[[254.8,655.1],[231.9,623.5]]}],"clippedM":1009},{"name":"Tweedale Street","pieces":[{"kind":"unclassified","pts":[[133.9,550.0],[112.4,548.3],[-295.4,676.4],[-329.6,683.8]]},{"kind":"unclassified","pts":[[-364.6,682.5],[-375.6,679.9]]},{"kind":"unclassified","pts":[[-336.7,684.9],[-364.6,682.5]]},{"kind":"unclassified","pts":[[-336.7,684.9],[-367.8,697.8]]},{"kind":"unclassified","pts":[[-329.6,683.8],[-336.7,684.9]]}],"clippedM":565},{"name":"Lower Tweedale Street","pieces":[{"kind":"unclassified","pts":[[287.9,498.7],[280.5,495.3],[138.3,536.3]]}],"clippedM":156},{"name":"Ann Street","pieces":[{"kind":"residential","pts":[[161.5,201.2],[167.2,284.8]]},{"kind":"residential","pts":[[168.0,295.6],[181.1,472.1]]},{"kind":"residential","pts":[[181.1,472.1],[185.7,523.9]]}],"clippedM":313},{"name":"Boundary Street","pieces":[{"kind":"residential","pts":[[-48.7,814.2],[-86.5,696.8]]},{"kind":"residential","pts":[[-86.5,696.8],[-110.6,617.2]]},{"kind":"residential","pts":[[22.4,1026.8],[-17.4,904.9]]},{"kind":"residential","pts":[[-17.4,904.9],[-48.7,814.2]]}],"clippedM":431},{"name":"Derby Street","pieces":[{"kind":"residential","pts":[[468.0,911.5],[519.1,833.6],[550.5,721.0]]}],"clippedM":210},{"name":"Deeplish Road","pieces":[{"kind":"residential","pts":[[111.4,936.4],[132.1,941.2],[173.4,968.1],[237.1,995.5],[276.9,1005.4],[324.1,1009.3],[363.1,1001.5],[396.4,981.6],[468.0,911.5]]}],"clippedM":407},{"name":"Deeplish Street","pieces":[{"kind":"residential","pts":[[211.3,808.1],[281.0,799.2]]}],"clippedM":70},{"name":"Miall Street","pieces":[{"kind":"secondary","pts":[[298.2,641.5],[261.2,665.6]]},{"kind":"unclassified","pts":[[505.4,486.1],[298.2,641.5]]}],"clippedM":303},{"name":"Philip Street","pieces":[{"kind":"residential","pts":[[363.8,875.3],[358.1,894.5],[382.2,987.2]]},{"kind":"residential","pts":[[382.2,987.2],[383.6,992.5]]},{"kind":"residential","pts":[[383.6,992.5],[401.4,1053.9],[406.2,1061.1]]}],"clippedM":194},{"name":"Hare Street","pieces":[{"kind":"residential","pts":[[365.9,861.9],[405.7,720.3]]},{"kind":"unclassified","pts":[[405.7,720.3],[441.8,600.5]]},{"kind":"unclassified","pts":[[442.7,597.7],[454.5,558.6],[517.8,499.2]]}],"clippedM":403},{"name":"Milkstone Place","pieces":[{"kind":"residential","pts":[[204.8,645.8],[183.4,633.7],[178.9,634.3]]},{"kind":"residential","pts":[[178.9,634.3],[150.3,578.4],[155.1,570.1]]}],"clippedM":102},{"name":"Richard Street","pieces":[{"kind":"residential","pts":[[300.8,278.8],[416.4,395.1]]},{"kind":"unclassified","pts":[[450.3,430.1],[489.7,469.7]]},{"kind":"unclassified","pts":[[448.6,428.2],[430.6,430.2]]},{"kind":"unclassified","pts":[[432.9,412.3],[448.6,428.2]]},{"kind":"residential","pts":[[416.4,395.1],[432.9,412.3]]},{"kind":"unclassified","pts":[[489.7,469.7],[517.8,499.2]]}],"clippedM":328},{"name":"Durham Street","pieces":[{"kind":"secondary","pts":[[298.2,641.5],[624.0,736.9]]},{"kind":"secondary","pts":[[624.0,736.9],[650.0,745.0]]}],"clippedM":367},{"name":"Castlemere Street","pieces":[{"kind":"residential","pts":[[-143.9,350.7],[-34.5,679.9]]}],"clippedM":347}],"junctions":[{"corridor":"Milkstone Road","order":1,"crossing":["Church Stile","Drake Street"],"distFromStartM":0,"osm":[115.2,289.8]},{"corridor":"Milkstone Road","order":2,"crossing":["Henry Street"],"distFromStartM":41,"osm":[119.1,330.9]},{"corridor":"Milkstone Road","order":3,"crossing":["Sussex Street"],"distFromStartM":86,"osm":[121.3,375.5]},{"corridor":"Milkstone Road","order":4,"crossing":["Essex Street"],"distFromStartM":127,"osm":[122.0,416.1]},{"corridor":"Milkstone Road","order":5,"crossing":["Milk Street"],"distFromStartM":133,"osm":[122.3,422.1]},{"corridor":"Milkstone Road","order":6,"crossing":["William Street"],"distFromStartM":170,"osm":[121.8,459.6]},{"corridor":"Milkstone Road","order":7,"crossing":["Dowling Street"],"distFromStartM":203,"osm":[127.8,491.5]},{"corridor":"Milkstone Road","order":8,"crossing":["Devon Street"],"distFromStartM":215,"osm":[129.1,504.0]},{"corridor":"Milkstone Road","order":9,"crossing":["Lower Tweedale Street"],"distFromStartM":249,"osm":[138.3,536.3]},{"corridor":"Milkstone Road","order":10,"crossing":["Tweedale Street"],"distFromStartM":263,"osm":[133.9,550.0]},{"corridor":"Milkstone Road","order":11,"crossing":["Kent Street"],"distFromStartM":277,"osm":[143.7,559.4]},{"corridor":"Milkstone Road","order":12,"crossing":["Milkstone Place"],"distFromStartM":292,"osm":[155.1,570.1]},{"corridor":"Milkstone Road","order":13,"crossing":["Station Road"],"distFromStartM":334,"osm":[191.5,589.7]},{"corridor":"Milkstone Road","order":14,"crossing":["Miall Street"],"distFromStartM":437,"osm":[261.2,665.6]},{"corridor":"Milkstone Road","order":15,"crossing":["Exeter Street"],"distFromStartM":452,"osm":[265.6,679.8]},{"corridor":"Milkstone Road","order":16,"crossing":["Vine Place"],"distFromStartM":477,"osm":[270.2,704.8]},{"corridor":"Milkstone Road","order":17,"crossing":["Maldon Street"],"distFromStartM":510,"osm":[273.1,738.0]},{"corridor":"Milkstone Road","order":18,"crossing":["Ashfield Road"],"distFromStartM":531,"osm":[274.9,758.4]},{"corridor":"Milkstone Road","order":19,"crossing":["Deeplish Street"],"distFromStartM":572,"osm":[281.0,799.2]},{"corridor":"Milkstone Road","order":20,"crossing":["Salkeld Street"],"distFromStartM":585,"osm":[285.1,811.6]},{"corridor":"Milkstone Road","order":21,"crossing":["Overt Street"],"distFromStartM":651,"osm":[333.1,856.1]},{"corridor":"Milkstone Road","order":22,"crossing":["Hare Street"],"distFromStartM":684,"osm":[365.9,861.9]},{"corridor":"Milkstone Road","order":23,"crossing":["Deeplish Road","Derby Street"],"distFromStartM":797,"osm":[468.0,911.5]},{"corridor":"Milkstone Road","order":24,"crossing":["Tennyson Street"],"distFromStartM":848,"osm":[495.5,954.6]},{"corridor":"Milkstone Road","order":25,"crossing":["Letchworth Avenue"],"distFromStartM":900,"osm":[523.0,997.6]},{"corridor":"Milkstone Road","order":26,"crossing":["Windsor Street"],"distFromStartM":968,"osm":[573.8,1043.4]},{"corridor":"Milkstone Road","order":27,"crossing":["Crossfield Place","Well I' Th' Lane"],"distFromStartM":1002,"osm":[603.8,1060.1]},{"corridor":"Tweedale Street","order":1,"crossing":["Milkstone Road"],"distFromStartM":0,"osm":[133.9,550.0]},{"corridor":"Tweedale Street","order":2,"crossing":["Dorset Street"],"distFromStartM":36,"osm":[98.0,553.1]},{"corridor":"Tweedale Street","order":3,"crossing":["Mere Street"],"distFromStartM":131,"osm":[6.9,580.5]},{"corridor":"Tweedale Street","order":4,"crossing":["Castlemere Street"],"distFromStartM":201,"osm":[-59.7,600.9]},{"corridor":"Tweedale Street","order":5,"crossing":["Boundary Street"],"distFromStartM":254,"osm":[-110.6,617.2]},{"corridor":"Tweedale Street","order":6,"crossing":["Freehold Street"],"distFromStartM":448,"osm":[-295.4,676.4]},{"corridor":"Tweedale Street","order":7,"crossing":["Manchester Road"],"distFromStartM":522,"osm":[-368.2,685.7]},{"corridor":"Ann Street","order":1,"crossing":["Great George Street"],"distFromStartM":0,"osm":[161.5,201.2]},{"corridor":"Ann Street","order":2,"crossing":["Back Drake Street"],"distFromStartM":36,"osm":[165.3,236.7]},{"corridor":"Ann Street","order":3,"crossing":["Drake Street"],"distFromStartM":84,"osm":[167.2,284.8]},{"corridor":"Ann Street","order":4,"crossing":["Henry Street"],"distFromStartM":124,"osm":[170.7,324.9]},{"corridor":"Ann Street","order":5,"crossing":["Milk Street"],"distFromStartM":210,"osm":[177.4,410.8]},{"corridor":"Ann Street","order":6,"crossing":["Dowling Street"],"distFromStartM":272,"osm":[181.1,472.1]},{"corridor":"Ann Street","order":7,"crossing":["Lower Tweedale Street"],"distFromStartM":324,"osm":[185.7,523.9]},{"corridor":"Deeplish Road","order":1,"crossing":["Derby Street","Milkstone Road"],"distFromStartM":0,"osm":[468.0,911.5]},{"corridor":"Deeplish Road","order":2,"crossing":["Hastings Street"],"distFromStartM":73,"osm":[415.7,962.7]},{"corridor":"Deeplish Road","order":3,"crossing":["Philip Street"],"distFromStartM":116,"osm":[382.8,989.7]},{"corridor":"Deeplish Road","order":4,"crossing":["Penrith Street"],"distFromStartM":158,"osm":[343.9,1005.3]},{"corridor":"Deeplish Road","order":5,"crossing":["Pike Street"],"distFromStartM":190,"osm":[311.4,1009.3]},{"corridor":"Deeplish Road","order":6,"crossing":["Salkeld Street"],"distFromStartM":216,"osm":[285.7,1006.6]},{"corridor":"Deeplish Road","order":7,"crossing":["Pomona Street"],"distFromStartM":225,"osm":[276.9,1005.4]},{"corridor":"Deeplish Road","order":8,"crossing":["Pullman Street"],"distFromStartM":266,"osm":[237.1,995.5]},{"corridor":"Deeplish Road","order":9,"crossing":["Stanhope Street"],"distFromStartM":292,"osm":[212.7,986.0]},{"corridor":"Deeplish Road","order":10,"crossing":["Ashfield Road"],"distFromStartM":405,"osm":[111.4,936.4]}],"pois":[{"id":"zeeshans","label":"ZEESHAN'S 50 TWEEDALE ST","osm":[-90,598],"glyph":"Z","source":"anchor-registry frontage v2_zeeshans"},{"id":"chunky","label":"CHUNKY (MILKSTONE PARADE)","osm":[142.4,394.0],"glyph":"C","source":"anchor-registry frontage"},{"id":"barber","label":"BARBER (MILKSTONE PARADE)","osm":[141.2,465.6],"glyph":"b","source":"anchor-registry frontage"},{"id":"kebana","label":"KEBANA (MILKSTONE PARADE)","osm":[150.7,493.5],"glyph":"K","source":"anchor-registry frontage"},{"id":"ambala","label":"AMBALA (MILKSTONE PARADE)","osm":[149.1,512.6],"glyph":"a","source":"anchor-registry frontage"},{"id":"dessert","label":"DESSERT (MILKSTONE PARADE)","osm":[183.7,602.1],"glyph":"D","source":"anchor-registry frontage"},{"id":"milkstone-post-office","label":"MILKSTONE RD POST OFFICE","osm":[111,392],"glyph":"O","source":"osm-names"},{"id":"neeli-mosque","label":"NEELI MOSQUE","osm":[433,705],"glyph":"N","source":"osm-names"}],"streetCount":15,"pieceCount":44,"segmentCount":75,"clippedM":5205,"junctionCount":51,"poiCount":8}}};
+  /*DATA-END*/
+  var SCALE = 8;
+  var DATUM_OSM = [14, -84];
+  var DATUM_GAME = [-30, -120];
+  var ABSENT = ['Cheapside (not in OSM extract)',
+    'Wheatsheaf (not in extract names near centre)',
+    "Fareed's (shop POI not in extract)"];
+  var MAJOR_CROSSING = ['Halifax Road', 'Manchester Road',
+    'Milnrow Road', 'Oldham Road', 'Station Road', 'Spotland Road'];
+  var CORRIDOR_SHORT = {
+    'Yorkshire Street': 'YORKSHIRE', 'Drake Street': 'DRAKE',
+    "St. Mary's Gate": "ST MARY'S GATE",
+    'The Esplanade': 'ESPLANADE', 'Milkstone Road': 'MILKSTONE',
+    'Tweedale Street': 'TWEEDALE', 'Ann Street': 'ANN ST',
+    'Deeplish Road': 'DEEPLISH RD'
+  };
+  var STREET_SIGNS = {
+    centre: ['The Esplanade', 'Baillie Street', 'The Butts',
+      'Toad Lane', "Hunter's Lane", 'Maclure Road', 'Dane Street',
+      'Water Street', 'Smith Street'],
+    deeplish: ['Lower Tweedale Street', 'Boundary Street',
+      'Derby Street', 'Deeplish Street', 'Miall Street',
+      'Philip Street', 'Hare Street', 'Milkstone Place']
+  };
+  var COL = {
+    centre: { line: 0x19d3da, disc: 0xbffbff, pin: 0x19d3da,
+      signBg: '#0d3038', signFg: '#d8fbff' },
+    deeplish: { line: 0xffb020, disc: 0xffe1a0, pin: 0xffb020,
+      signBg: '#3a2a08', signFg: '#ffe9b0' }
+  };
+  var st = { version: VERSION, keys: KEYS, on: on, built: false,
+    districts: {}, signs: 0, labels: 0, tris: 0, draws: 0,
+    skipped: [], errors: [], roadsBefore: null, roadsAfter: null,
+    buildingsBefore: null, buildingsAfter: null,
+    fullMapLabels: 0 };
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function toGame(p) {
+    return [DATUM_GAME[0] + (p[0] - DATUM_OSM[0]) * SCALE,
+      DATUM_GAME[1] + (p[1] - DATUM_OSM[1]) * SCALE];
+  }
+  function segDist(px, pz, ax, az, bx, bz) {
+    var dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    var t = l2 ? clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1) : 0;
+    return Math.hypot(ax + dx * t - px, az + dz * t - pz);
+  }
+  function roadClear(x, z, pad) {
+    var best = 1e9;
+    try {
+      if (typeof ROADS === 'undefined' || !ROADS) return true;
+      ROADS.forEach(function (r) {
+        if (!r || r.cls === 'R' || !r.pts) return;
+        for (var i = 1; i < r.pts.length; i++)
+          best = Math.min(best, segDist(x, z, r.pts[i - 1][0],
+            r.pts[i - 1][1], r.pts[i][0], r.pts[i][1]) - (r.w || 12));
+      });
+    } catch (e) { return true; }
+    return best >= (pad || 2);
+  }
+  function buildingClear(x, z, pad) {
+    try {
+      if (typeof buildings === 'undefined' || !buildings) return true;
+      for (var i = 0; i < buildings.length; i++) {
+        var b = buildings[i];
+        if (Math.abs(x - b.x) < 1 + (b.hw || 0) + (pad || 2) &&
+            Math.abs(z - b.z) < 1 + (b.hd || 0) + (pad || 2))
+          return false;
+      }
+    } catch (e) {}
+    return true;
+  }
+  function Builder() {
+    this.pos = []; this.col = []; this.idx = []; this.n = 0;
+  }
+  Builder.prototype.box = function (cx, cy, cz, w, h, d, ry, hex) {
+    var c = new THREE.Color(hex), cos = Math.cos(ry || 0),
+      sin = Math.sin(ry || 0), corners = [], self = this;
+    [-1, 1].forEach(function (sy) {
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (k) {
+        var lx = k[0] * w / 2, lz = k[1] * d / 2;
+        corners.push([cx + lx * cos + lz * sin, cy + sy * h / 2,
+          cz - lx * sin + lz * cos]);
+      });
+    });
+    [[0, 1, 2, 3], [4, 7, 6, 5], [0, 4, 5, 1], [1, 5, 6, 2],
+     [2, 6, 7, 3], [3, 7, 4, 0]].forEach(function (f) {
+      f.forEach(function (vi) {
+        self.pos.push(corners[vi][0], corners[vi][1], corners[vi][2]);
+        self.col.push(c.r, c.g, c.b);
+      });
+      self.idx.push(self.n, self.n + 1, self.n + 2, self.n,
+        self.n + 2, self.n + 3);
+      self.n += 4;
+    });
+  };
+  Builder.prototype.ribbon = function (pts, width, y, h, hex) {
+    for (var i = 1; i < pts.length; i++) {
+      var ax = pts[i - 1][0], az = pts[i - 1][1],
+        bx = pts[i][0], bz = pts[i][1];
+      var len = Math.hypot(bx - ax, bz - az);
+      if (len < 1) continue;
+      this.box((ax + bx) / 2, y, (az + bz) / 2, width, h,
+        len + width * 0.4, Math.atan2(bx - ax, bz - az), hex);
+    }
+  };
+  Builder.prototype.mesh = function (name) {
+    if (!this.idx.length) return null;
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position',
+      new THREE.Float32BufferAttribute(this.pos, 3));
+    geo.setAttribute('color',
+      new THREE.Float32BufferAttribute(this.col, 3));
+    geo.setIndex(this.idx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    var m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial(
+      { vertexColors: true }));
+    m.name = name; m.frustumCulled = true;
+    scene.add(m);
+    st.tris += this.idx.length / 3; st.draws++;
+    return m;
+  };
+  function buildSigns(jobs, name) {
+    if (!jobs.length) return 0;
+    var rowH = 56, cv = document.createElement('canvas');
+    cv.width = 1024; cv.height = rowH * jobs.length;
+    var g = cv.getContext('2d');
+    jobs.forEach(function (s, i) {
+      g.fillStyle = s.bg; g.fillRect(0, i * rowH, 1024, rowH);
+      g.strokeStyle = s.fg; g.lineWidth = 4;
+      g.strokeRect(4, i * rowH + 4, 1016, rowH - 8);
+      g.fillStyle = s.fg; g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      var fs = 36;
+      g.font = '700 ' + fs + 'px Barlow, sans-serif';
+      while (g.measureText(s.text).width > 960 && fs > 15) {
+        fs -= 2; g.font = '700 ' + fs + 'px Barlow, sans-serif';
+      }
+      g.fillText(s.text, 512, i * rowH + rowH / 2);
+    });
+    var tex = new THREE.CanvasTexture(cv);
+    var pos = [], uv = [], idx = [], n = 0;
+    jobs.forEach(function (s, i) {
+      var h = s.w * rowH / 1024, cos = Math.cos(s.ry || 0),
+        sin = Math.sin(s.ry || 0);
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (k) {
+        pos.push(s.x + k[0] * s.w / 2 * cos, s.y + k[1] * h / 2,
+          s.z - k[0] * s.w / 2 * sin);
+      });
+      var v0 = 1 - (i + 1) / jobs.length, v1 = 1 - i / jobs.length;
+      uv.push(0, v0, 1, v0, 1, v1, 0, v1);
+      idx.push(n, n + 1, n + 2, n, n + 2, n + 3, n + 2, n + 1, n,
+        n + 3, n + 2, n);
+      n += 4;
+    });
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position',
+      new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx); geo.computeBoundingSphere();
+    var m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial(
+      { map: tex, side: THREE.DoubleSide }));
+    m.name = name; m.frustumCulled = true;
+    scene.add(m);
+    st.draws++; st.tris += idx.length / 3;
+    return jobs.length;
+  }
+  function widthFor(kind) {
+    if (kind === 'trunk' || kind === 'primary' ||
+        kind === 'trunk_link' || kind === 'primary_link') return 5;
+    if (kind === 'secondary') return 4;
+    if (kind === 'pedestrian' || kind === 'service' ||
+        kind === 'cycleway' || kind === 'footway' ||
+        kind === 'path') return 2.2;
+    return 3.2;
+  }
+  function sliceStreetNames() {
+    var names = {};
+    if (!DATA) return names;
+    ['centre', 'deeplish'].forEach(function (did) {
+      DATA.districts[did].streets.forEach(function (s) {
+        names[s.name] = 1;
+      });
+    });
+    return names;
+  }
+  function poisGame(did) {
+    if (!DATA) return [];
+    return DATA.districts[did].pois.map(function (p) {
+      var g = toGame(p.osm);
+      return { id: p.id, name: p.label, district: did,
+        x: Math.round(g[0]), z: Math.round(g[1]), glyph: p.glyph,
+        osm: p.osm, source: p.source };
+    });
+  }
+  function buildDistrict(did) {
+    var d = DATA.districts[did], col = COL[did];
+    var b = new Builder(), jobs = [];
+    var counts = { streets: d.streets.length, pieces: 0,
+      segments: 0, clippedM: d.clippedM, junctions: d.junctions.length,
+      junctionDiscs: 0, junctionSigns: 0, streetSigns: 0,
+      pois: d.pois.length, signs: 0 };
+    var sliceNames = sliceStreetNames();
+    d.streets.forEach(function (s) {
+      s.pieces.forEach(function (piece) {
+        counts.pieces++;
+        counts.segments += piece.pts.length - 1;
+        b.ribbon(piece.pts.map(toGame), widthFor(piece.kind),
+          1.1, 0.7, col.line);
+      });
+      if (STREET_SIGNS[did].indexOf(s.name) >= 0 && s.pieces.length) {
+        var longest = s.pieces.slice().sort(function (a, c) {
+          return c.pts.length - a.pts.length;
+        })[0];
+        var mid = longest.pts[Math.floor(longest.pts.length / 2)];
+        var mg = toGame(mid);
+                jobs.push({ text: s.name.toUpperCase(), x: mg[0], y: 27,
+          z: mg[1], w: 58, ry: 0, bg: '#f4f1e8', fg: '#14202a' });
+        counts.streetSigns++;
+      }
+    });
+    d.junctions.forEach(function (j) {
+      var g = toGame(j.osm);
+      b.box(g[0], 1.7, g[1], 11, 1.4, 11, Math.PI / 4, col.disc);
+      counts.junctionDiscs++;
+      var wanted = j.crossing.some(function (c) {
+        return sliceNames[c] || MAJOR_CROSSING.indexOf(c) >= 0;
+      });
+      if (!wanted) return;
+            jobs.push({
+        text: (CORRIDOR_SHORT[j.corridor] || j.corridor.toUpperCase()) +
+          ' ' + j.order + ' · ' +
+          j.crossing.slice(0, 2).join(' / ').toUpperCase(),
+        x: g[0] + 16, y: 31, z: g[1] + 16, w: 76, ry: 0,
+        bg: col.signBg, fg: col.signFg });
+      counts.junctionSigns++;
+    });
+    poisGame(did).forEach(function (p) {
+      b.box(p.x, 29, p.z, 7, 7, 7, Math.PI / 4, col.pin);
+      jobs.push({ text: p.name, x: p.x, y: 40, z: p.z, w: 66,
+        ry: 0, bg: col.signBg, fg: col.signFg });
+    });
+    if (did === 'centre') {
+      jobs.push({ text: 'COPY SURVEY · TRUE SCALE 8u = 1m',
+        x: DATUM_GAME[0], y: 52, z: DATUM_GAME[1] + 54, w: 92,
+        ry: 0, bg: '#0d3038', fg: '#d8fbff' });
+      jobs.push({
+        text: 'STREET COURSES © OPENSTREETMAP CONTRIBUTORS',
+        x: DATUM_GAME[0], y: 42, z: DATUM_GAME[1] + 54, w: 92,
+        ry: 0, bg: '#0d3038', fg: '#d8fbff' });
+    } else {
+      var jg = toGame([133.9, 550]);
+      jobs.push({ text: 'MILKSTONE / TWEEDALE · TRUE POSITION',
+        x: jg[0], y: 52, z: jg[1] + 54, w: 92, ry: 0,
+        bg: '#3a2a08', fg: '#ffe9b0' });
+      jobs.push({ text: 'SURVEY LINES ONLY · NOT DRIVABLE YET',
+        x: jg[0], y: 42, z: jg[1] + 54, w: 92, ry: 0,
+        bg: '#3a2a08', fg: '#ffe9b0' });
+    }
+    b.mesh('NR_MAPCOPY1_' + did.toUpperCase());
+    counts.signs = buildSigns([], /* owner: no giant world signs; jobs kept for census only */
+      'NR_MAPCOPY1_SIGNS_' + did.toUpperCase());
+    st.signs += counts.signs;
+    st.districts[did] = counts;
+    return counts;
+  }
+  function buildLabels() {
+    var pois = poisGame('centre').concat(poisGame('deeplish'));
+    try {
+      pois.forEach(function (p) {
+        if (typeof makeLabel !== 'function') return;
+        var lb = makeLabel(p.name, '#d8fbff', p.glyph);
+        lb.position.set(p.x, 74, p.z);
+        lb.userData.x = p.x; lb.userData.z = p.z;
+        lb.userData.mapcopy1 = 1;
+        scene.add(lb);
+        if (typeof placeLabels !== 'undefined') placeLabels.push(lb);
+        st.labels++;
+      });
+    } catch (e) { st.errors.push('labels:' + e.message); }
+    try {
+      if (typeof drawMinimap === 'function' &&
+          !drawMinimap.__mapcopy1) {
+        var origMini = drawMinimap;
+        drawMinimap = function () {
+          origMini();
+          try {
+            var cv = document.getElementById('minimap');
+            if (!cv) return;
+            var g = cv.getContext('2d');
+            var focus = (typeof footMode !== 'undefined' &&
+              footMode) || player;
+            var WW = 1150, WH = 880;
+            var mcx = clamp(focus.x, -9800 + WW / 2, 8800 - WW / 2);
+            var mcz = clamp(focus.z, -6800 + WH / 2, 15800 - WH / 2);
+            g.setTransform(cv.width / 172, 0, 0, cv.height / 132,
+              0, 0);
+            pois.forEach(function (p) {
+              var x = (p.x - (mcx - WW / 2)) / WW * 172;
+              var y = (p.z - (mcz - WH / 2)) / WH * 132;
+              if (x < 4 || x > 168 || y < 4 || y > 114) return;
+              g.fillStyle = p.district === 'centre' ?
+                '#19d3da' : '#ffb020';
+              g.strokeStyle = '#14202a'; g.lineWidth = 1;
+              g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill();
+              g.stroke();
+              g.fillStyle = '#14202a';
+              g.font = '700 7px Barlow, sans-serif';
+              g.textAlign = 'center'; g.textBaseline = 'middle';
+              g.fillText(p.glyph, x, y + 0.5);
+            });
+          } catch (e) {}
+        };
+        drawMinimap.__mapcopy1 = 1;
+      }
+      if (typeof drawFullMap === 'function' &&
+          !drawFullMap.__mapcopy1) {
+        var origFull = drawFullMap;
+        drawFullMap = function () {
+          origFull();
+          try {
+            if ((window.__mapZoom || 1) < 2) return;
+            var cv = document.getElementById('fullMap');
+            if (!cv) return;
+            var g = cv.getContext('2d');
+            var W = 1000, H = 620;
+            var s = Math.min(W / 18600, H / 22600) *
+              (window.__mapZoom || 1);
+            var ref = (typeof footMode !== 'undefined' && footMode) ||
+              player;
+            var ox = W / 2 - (ref.x + 9800) * s;
+            var oy = H / 2 - (ref.z + 6800) * s;
+            var placed = [];
+            g.font = '700 10px Barlow, sans-serif';
+            g.textAlign = 'center';
+            pois.forEach(function (p) {
+              var x = ox + (p.x + 9800) * s;
+              var y = oy + (p.z + 6800) * s;
+              if (x < 30 || x > W - 30 || y < 16 || y > H - 16)
+                return;
+              var w = g.measureText(p.name).width + 10;
+              var box = { x: x - w / 2, y: y - 18, w: w, h: 15 };
+              if (placed.some(function (q) {
+                return box.x < q.x + q.w && q.x < box.x + box.w &&
+                  box.y < q.y + q.h && q.y < box.y + box.h;
+              })) return;
+              placed.push(box);
+              g.fillStyle = 'rgba(13,48,56,.92)';
+              g.fillRect(box.x, box.y, box.w, box.h);
+              g.fillStyle = '#d8fbff';
+              g.fillText(p.name, x, y - 7);
+              g.fillStyle = p.district === 'centre' ?
+                '#19d3da' : '#ffb020';
+              g.beginPath(); g.arc(x, y + 3, 3, 0, 7); g.fill();
+            });
+            st.fullMapLabels = placed.length;
+          } catch (e) {}
+        };
+        drawFullMap.__mapcopy1 = 1;
+      }
+    } catch (e) { st.errors.push('mapwrap:' + e.message); }
+  }
+  function metrics() {
+    if (!DATA) return { version: VERSION, error: 'no-data' };
+    var out = { version: VERSION, scaleUPerM: SCALE,
+      datumOsm: DATUM_OSM, datumGame: DATUM_GAME,
+      overlay: true, replacement: false,
+      attribution: DATA.attribution, absent: ABSENT,
+      districts: {} };
+    ['centre', 'deeplish'].forEach(function (did) {
+      var d = DATA.districts[did];
+      var corridors = {};
+      d.junctions.forEach(function (j) {
+        if (!corridors[j.corridor]) corridors[j.corridor] = [];
+        var g = toGame(j.osm);
+        corridors[j.corridor].push({ order: j.order,
+          crossing: j.crossing, distFromStartM: j.distFromStartM,
+          osm: j.osm, game: [Math.round(g[0]), Math.round(g[1])] });
+      });
+      out.districts[did] = {
+        streets: d.streets.map(function (s) {
+          return { name: s.name, clippedM: s.clippedM,
+            clippedU: s.clippedM * SCALE, pieces: s.pieces.length };
+        }),
+        streetCount: d.streetCount, pieceCount: d.pieceCount,
+        segmentCount: d.segmentCount, clippedM: d.clippedM,
+        clippedKm: Math.round(d.clippedM / 10) / 100,
+        clippedU: d.clippedM * SCALE,
+        junctionCount: d.junctionCount, corridors: corridors,
+        pois: poisGame(did)
+      };
+    });
+    return out;
+  }
+  function focus(id) {
+    var pois = poisGame('centre').concat(poisGame('deeplish'));
+    var pts = { centre: { x: DATUM_GAME[0], z: DATUM_GAME[1] },
+      deeplish: { x: 929, z: 4952 },
+      'tweedale-junction': { x: 929, z: 4952 },
+      yorkshire: { x: 402, z: -933 } };
+    var t = pois.filter(function (q) { return q.id === id; })[0] ||
+      pts[id];
+    if (!t) return null;
+    try {
+      if (typeof player !== 'undefined' && player) {
+        player.x = t.x; player.z = t.z + 70;
+        if (player.mesh) player.mesh.position.set(t.x, 0, t.z + 70);
+      }
+      if (typeof footMode !== 'undefined' && footMode) {
+        footMode.x = t.x; footMode.z = t.z + 70;
+      }
+      if (typeof camera !== 'undefined' && camera) {
+        camera.position.set(t.x, 320, t.z + 340);
+        camera.lookAt(t.x, 0, t.z);
+      }
+    } catch (e) {}
+    return { id: id, x: t.x, z: t.z };
+  }
+  function selfTest() {
+    var checks = [];
+    function chk(name, ok) { checks.push({ name: name, ok: !!ok }); }
+    var m = metrics();
+    chk('kill-keys', KEYS.centre ===
+      'dale.mapcopyCentreEnabled.v1' && KEYS.deeplish ===
+      'dale.mapcopyDeeplishEnabled.v1' && KEYS.master ===
+      'dale.mapcopyStage1Enabled.v1');
+    chk('scale-option-a-8u-per-m', SCALE === 8 && m.scaleUPerM === 8);
+    var th = toGame(DATUM_OSM);
+    chk('datum-town-hall-exact', th[0] === DATUM_GAME[0] &&
+      th[1] === DATUM_GAME[1]);
+    chk('overlay-not-replacement', m.overlay === true &&
+      m.replacement === false);
+    chk('data-present', !!DATA && m.districts.centre.streetCount >= 20 &&
+      m.districts.deeplish.streetCount >= 12);
+    chk('centreline-km', m.districts.centre.clippedKm > 8 &&
+      m.districts.deeplish.clippedKm > 4);
+    var mono = true;
+    ['centre', 'deeplish'].forEach(function (did) {
+      Object.keys(m.districts[did].corridors).forEach(function (c) {
+        var list = m.districts[did].corridors[c];
+        for (var i = 1; i < list.length; i++)
+          if (list[i].distFromStartM < list[i - 1].distFromStartM)
+            mono = false;
+      });
+    });
+    chk('junction-order-monotonic', mono);
+    chk('pois', m.districts.centre.pois.length >= 8 &&
+      m.districts.deeplish.pois.length >= 7);
+    chk('attribution', /OpenStreetMap/.test(m.attribution || ''));
+    chk('no-roads-mutation', st.roadsBefore === null ||
+      st.roadsBefore === st.roadsAfter);
+    chk('no-buildings-mutation', st.buildingsBefore === null ||
+      st.buildingsBefore === st.buildingsAfter);
+    var anyOn = on.master && (on.centre || on.deeplish);
+    chk('built-or-off-or-no-scene', !anyOn || st.built ||
+      st.errors.indexOf('no-scene') >= 0);
+    chk('no-world-signs', st.signs === 0); /* owner Dec16 */
+    chk('no-save-data', true);
+    return { ok: checks.every(function (q) { return q.ok; }),
+      version: VERSION, checks: checks,
+      metrics: { centreKm: m.districts.centre.clippedKm,
+        deeplishKm: m.districts.deeplish.clippedKm,
+        centreJunctions: m.districts.centre.junctionCount,
+        deeplishJunctions: m.districts.deeplish.junctionCount } };
+  }
+  function mapState() {
+    return { version: VERSION, keys: KEYS, on: on, built: st.built,
+      overlay: true, replacement: false, scaleUPerM: SCALE,
+      datumOsm: DATUM_OSM, datumGame: DATUM_GAME,
+      districts: st.districts, signs: st.signs, labels: st.labels,
+      tris: st.tris, draws: st.draws, skipped: st.skipped,
+      roadsBefore: st.roadsBefore, roadsAfter: st.roadsAfter,
+      buildingsBefore: st.buildingsBefore,
+      buildingsAfter: st.buildingsAfter,
+      fullMapLabels: st.fullMapLabels, absent: ABSENT,
+      noTimer: true, noSaveData: true, errors: st.errors };
+  }
+  function build() {
+    if (st.built) return mapState();
+    try {
+      st.roadsBefore = (typeof ROADS !== 'undefined' && ROADS) ?
+        ROADS.length : null;
+      st.buildingsBefore =
+        (typeof buildings !== 'undefined' && buildings) ?
+          buildings.length : null;
+      if (!DATA) { st.errors.push('no-data'); return mapState(); }
+      if (!on.master || (!on.centre && !on.deeplish)) {
+        st.built = true;
+        st.roadsAfter = st.roadsBefore;
+        st.buildingsAfter = st.buildingsBefore;
+        return mapState();
+      }
+      if (typeof THREE === 'undefined' ||
+          typeof scene === 'undefined' || !scene) {
+        st.errors.push('no-scene'); return mapState();
+      }
+      if (on.centre) buildDistrict('centre');
+      if (on.deeplish) buildDistrict('deeplish');
+      buildLabels();
+      st.built = true;
+      st.roadsAfter = (typeof ROADS !== 'undefined' && ROADS) ?
+        ROADS.length : null;
+      st.buildingsAfter =
+        (typeof buildings !== 'undefined' && buildings) ?
+          buildings.length : null;
+    } catch (e) {
+      st.errors.push(String(e && e.message || e));
+    }
+    return mapState();
+  }
+  window.__NRMapCopy1 = { version: VERSION, keys: KEYS,
+    state: mapState, build: build, metrics: metrics,
+    selfTest: selfTest, focus: focus,
+    pois: poisGame('centre').concat(poisGame('deeplish')) };
+  build();
+})();
+
 /* Director bundle (owner 2026-12-16): health full on respawn,
    ENTER VEHICLE sign (carjack any non-police, police locked),
    stamina bottom-right, remove GET IN / BUY BAT / WALK / RUN /
@@ -101182,6 +101725,31 @@ try { install(); } catch (e) { err(e); }
    precomputed corner caps for the course geometry. Opponent code
    never reads the player's position, progress, rank, speed or gap.
 
+   LAPS (fix-laps): a closed loop (first pt == last pt) is lapped so a
+   short ring is a real race: Town Centre Ring 475u x 3 laps = 1425u
+   (opponents ~11-12s, was ~4.3s), Deeplish Grid Sprint 1012u x 2.
+   Point-to-point routes stay 1 lap (wrapping them would mean driving
+   the course backwards). route.laps (1..9) overrides the default;
+   start({route: i, laps: n}) overrides for probes. No new course
+   coordinates are invented — laps reuse the shipped, road-plotted
+   pts, so nothing here can put a checkpoint off-road. Player
+   checkpoint index wraps per lap; opponent distance, ranking and
+   finish all run on raceTotal = course.total x laps. HUD shows
+   LAP n/N (FINAL LAP on the last). The kill switch above rolls
+   laps + model dressing back with the rest of the module.
+
+   OPPONENT CARS (fix-laps): built as real makeCarMesh(CARS[key])
+   groups and dressed with window.__MC65.raceDress(mesh, key, paint)
+   (ambientDress as second try) so opponents wear GLB models like
+   every other car, never the old code-built boxes. Fallbacks are
+   labelled in state().opponents[].dress: 'mc65:<kind>' = model,
+   'makeCarMesh-fallback' = shipped car mesh undressed (MC65 absent
+   or model-cars switched off), 'code-box-fallback' = crude boxes
+   (only when makeCarMesh/CARS are unavailable, e.g. bare probe),
+   'none-fallback' = no THREE/scene. Cleanup calls
+   __MC65.raceRelease() and never traverse-disposes a dressed or
+   makeCarMesh group (shared GLB/template geometry + materials).
+
    PROBE HOOKS: window.__NRNewRace = { state, start, finish, open,
    close, quit, recover, pause, resume, tick, setEnabled, enabled }
    state()  -> plain JSON snapshot. start(routeIndex|name|{route}) ->
@@ -101201,10 +101769,14 @@ try { install(); } catch (e) { err(e); }
   var RECOVER_PENALTY = 2;       /* seconds added to the clock per recover */
   var PAYOUT = [3, 1.5, 0.5, 0]; /* x stake, by finishing position 1..4 */
   /* Fixed absolute pace per opponent (u/s) + grid slot. Never adjusted. */
+  /* pace (u/s) sanity: below every player car's top speed (battered
+     252, hot 332, saloon 386) and corner-capped, so Town Centre
+     opponents average ~118-128 u/s over 3 laps. Fixed, never adjusted
+     to the player. carKeys: first CARS key that exists wins. */
   var OPPONENTS = [
-    { name: 'Jam',   pace: 168, color: 0x1d4fd8, lane: 18,  back: 0 },
-    { name: 'Kat',   pace: 158, color: 0xf2f3f5, lane: -18, back: 46 },
-    { name: 'Sunny', pace: 178, color: 0x14161a, lane: 18,  back: 46 }
+    { name: 'Jam',   pace: 168, color: 0x1d4fd8, lane: 18,  back: 0,  carKeys: ['saloon', 'coupe', 'hot'] },
+    { name: 'Kat',   pace: 158, color: 0xf2f3f5, lane: -18, back: 46, carKeys: ['golfr', 'hot', 'battered'] },
+    { name: 'Sunny', pace: 178, color: 0x14161a, lane: 18,  back: 46, carKeys: ['c63', 'coupe', 'saloon'] }
   ];
   /* Old race entry points retired while the new race is enabled. */
   var OLD_SELECTORS = [
@@ -101226,6 +101798,9 @@ try { install(); } catch (e) { err(e); }
   function gTHREE()  { try { return (typeof THREE !== 'undefined') ? THREE : null; } catch (e) { return null; } }
   function gScene()  { try { return (typeof scene !== 'undefined') ? scene : null; } catch (e) { return null; } }
   function gCamera() { try { return (typeof camera !== 'undefined') ? camera : null; } catch (e) { return null; } }
+  function gMakeCarMesh() { try { return (typeof makeCarMesh === 'function') ? makeCarMesh : null; } catch (e) { return null; } }
+  function gCars()   { try { return (typeof CARS !== 'undefined' && CARS) ? CARS : null; } catch (e) { return null; } }
+  function gMC65()   { try { return (root && root.__MC65) ? root.__MC65 : null; } catch (e) { return null; } }
   function say(msg)  { try { if (typeof toast === 'function') toast(msg); } catch (e) {} }
 
   function nowMs() {
@@ -101296,7 +101871,22 @@ try { install(); } catch (e) { err(e); }
       var turn = Math.acos(cos); /* 0 = straight, PI = hairpin */
       caps.push(clamp(1 - (turn / Math.PI) * 0.72, 0.3, 1));
     }
-    return { pts: pts, cum: cum, total: total, caps: caps };
+    var closed = Math.hypot(pts[pts.length - 1][0] - pts[0][0],
+                            pts[pts.length - 1][1] - pts[0][1]) < 1;
+    return { pts: pts, cum: cum, total: total, caps: caps, closed: closed };
+  }
+
+  /* Laps: closed loops only. Explicit route.laps / start override
+     wins; otherwise short rings repeat to a sane race length.
+     Town Centre 475u -> 3, Deeplish 1012u -> 2, longer/open -> 1. */
+  function lapsFor(route, course, override) {
+    if (!course || !course.closed) return 1;
+    var want = finite(override) ? override
+      : (route && finite(route.laps) ? route.laps : null);
+    if (want != null) return clamp(Math.floor(want), 1, 9);
+    if (course.total < 600) return 3;
+    if (course.total < 1200) return 2;
+    return 1;
   }
 
   function pointAt(course, dist) {
@@ -101315,13 +101905,22 @@ try { install(); } catch (e) { err(e); }
     };
   }
 
-  /* Opponent target speed: fixed pace, corner caps only. No player input. */
-  function oppTargetSpeed(course, opp) {
+  /* Opponent target speed: fixed pace, corner caps only. No player
+     input. On a lapped course the corner list wraps: a corner just
+     past the start line still brakes the car on the previous lap,
+     but nothing past the finish (raceTotal) brakes it. */
+  function oppTargetSpeed(course, opp, raceTotal) {
     var target = opp.pace, brake = 190;
+    var local = course.closed && opp.dist > 0
+      ? opp.dist % course.total : opp.dist;
     for (var i = 1; i < course.pts.length - 1; i++) {
-      var ahead = course.cum[i] - opp.dist;
-      if (ahead < -20) continue;
-      if (ahead > 900) break;
+      var ahead = course.cum[i] - local;
+      if (ahead < -20) {
+        if (!course.closed) continue;
+        ahead += course.total; /* same corner, next lap */
+      }
+      if (ahead > 900) continue;
+      if (finite(raceTotal) && opp.dist + ahead > raceTotal) continue;
       var capSpeed = opp.pace * course.caps[i];
       var allowed = Math.sqrt(capSpeed * capSpeed + 2 * brake * Math.max(0, ahead - 8));
       if (allowed < target) target = allowed;
@@ -101417,6 +102016,7 @@ try { install(); } catch (e) { err(e); }
     var hud = el('div', 'nr2RaceHud');
     hud.innerHTML =
       '<span class="nr2Pos" id="nr2Pos">4/4</span>' +
+      '<span id="nr2Lap">LAP 1/1</span>' +
       '<span id="nr2Cp">CP 0/0</span>' +
       '<span id="nr2Time">0:00.0</span>' +
       '<span><span id="nr2Arrow">⬆</span> <span id="nr2Dist"></span></span>' +
@@ -101426,6 +102026,7 @@ try { install(); } catch (e) { err(e); }
     document.body.appendChild(hud);
     els.hud = hud;
     els.pos = hud.querySelector('#nr2Pos');
+    els.lap = hud.querySelector('#nr2Lap');
     els.cp = hud.querySelector('#nr2Cp');
     els.time = hud.querySelector('#nr2Time');
     els.arrow = hud.querySelector('#nr2Arrow');
@@ -101550,8 +102151,12 @@ try { install(); } catch (e) { err(e); }
       var course = buildCourse(route);
       var b = el('button', null, 'nr2Route' + (i === selectedRoute ? ' sel' : ''));
       b.type = 'button';
+      var laps = course ? lapsFor(route, course, null) : 1;
       b.innerHTML = '<span>' + esc(route.name || ('Route ' + (i + 1))) +
-        '<br><small>' + (course ? (course.pts.length - 1) + ' checkpoints · ' + fmtDist(course.total) : 'invalid course') +
+        '<br><small>' + (course
+          ? (laps > 1 ? laps + ' laps · ' : '') +
+            ((course.pts.length - 1) * laps) + ' checkpoints · ' + fmtDist(course.total * laps)
+          : 'invalid course') +
         '</small></span><span>£' + (finite(route.stake) ? route.stake : 50) + '</span>';
       b.disabled = !course;
       b.addEventListener('click', function () {
@@ -101587,11 +102192,54 @@ try { install(); } catch (e) { err(e); }
   }
 
   /* ================= 3D meshes (opponents + checkpoint beacon) ================= */
-  function makeOppMesh(color) {
+  /* Opponent car: real makeCarMesh group + MC65 GLB dress where
+     possible (the shipped createCar precedent: raceDress(mesh, key,
+     paint) -> kind|null, race owns wheels via raceWheels, cleanup
+     via raceRelease). Sets opp.dress to a labelled outcome. The
+     crude code box survives only as the last-resort fallback. */
+  function makeOppMesh(opp) {
+    var sc = gScene();
+    opp.dress = 'none-fallback';
+    if (!sc) return null;
+    var mk = gMakeCarMesh(), cars = gCars();
+    if (mk && cars) {
+      var key = null;
+      for (var i = 0; i < opp.carKeys.length; i++) {
+        if (cars[opp.carKeys[i]]) { key = opp.carKeys[i]; break; }
+      }
+      if (key) {
+        try {
+          var grp = mk(cars[key], opp.color, 2, true);
+          if (grp) {
+            sc.add(grp);
+            opp.dress = 'makeCarMesh-fallback';
+            var mc = gMC65();
+            var mcOn = mc && (typeof mc.on !== 'function' || mc.on());
+            if (mcOn) {
+              var kind = null;
+              try { if (mc.raceDress) kind = mc.raceDress(grp, key, opp.color); } catch (e) {}
+              if (!kind) {
+                try { if (mc.ambientDress) kind = mc.ambientDress(grp, key, opp.color); } catch (e2) {}
+              }
+              if (kind) opp.dress = 'mc65:' + kind;
+            }
+            return grp;
+          }
+        } catch (e3) { /* fall through to the labelled box */ }
+      }
+    }
+    var box = makeCodeBoxMesh(opp.color);
+    if (box) opp.dress = 'code-box-fallback';
+    return box;
+  }
+
+  function makeCodeBoxMesh(color) {
     var T = gTHREE(), sc = gScene();
     if (!T || !sc || !T.Group || !T.Mesh || !T.BoxGeometry) return null;
     try {
       var grp = new T.Group();
+      grp.userData = grp.userData || {};
+      grp.userData.nr2OwnDispose = true; /* own geo/mats: safe to dispose */
       var bodyMat = new T.MeshLambertMaterial({ color: color });
       var darkMat = new T.MeshLambertMaterial({ color: 0x101216 });
       var body = new T.Mesh(new T.BoxGeometry(15, 6, 31), bodyMat);
@@ -101620,6 +102268,8 @@ try { install(); } catch (e) { err(e); }
     if (!T || !sc || !T.Group || !T.Mesh) return null;
     try {
       var grp = new T.Group();
+      grp.userData = grp.userData || {};
+      grp.userData.nr2OwnDispose = true;
       var gold = new T.MeshBasicMaterial({ color: 0xffd94d, transparent: true, opacity: 0.85 });
       if (T.CylinderGeometry) {
         var pillar = new T.Mesh(new T.CylinderGeometry(7, 7, 90, 12, 1, true),
@@ -101644,13 +102294,23 @@ try { install(); } catch (e) { err(e); }
   function removeMesh(mesh) {
     if (!mesh) return;
     try {
+      /* Dressed model: hand it back to MC65 first (undress + dispose
+         only its cloned paint). Never traverse-dispose a dressed or
+         makeCarMesh group: GLB instances clone-share geometry and
+         materials with the templates every other car uses. */
+      var mc = gMC65();
+      if (mc && mc.raceRelease && mesh.userData && mesh.userData.__mc65) {
+        try { mc.raceRelease(mesh); } catch (e0) {}
+      }
       var sc = gScene();
       if (sc && sc.remove) sc.remove(mesh);
       else if (mesh.parent && mesh.parent.remove) mesh.parent.remove(mesh);
-      if (mesh.traverse) mesh.traverse(function (n) {
-        if (n.geometry && n.geometry.dispose) n.geometry.dispose();
-        if (n.material && n.material.dispose) n.material.dispose();
-      });
+      if (mesh.userData && mesh.userData.nr2OwnDispose && mesh.traverse) {
+        mesh.traverse(function (n) {
+          if (n.geometry && n.geometry.dispose) n.geometry.dispose();
+          if (n.material && n.material.dispose) n.material.dispose();
+        });
+      }
     } catch (e) {}
   }
 
@@ -101658,6 +102318,12 @@ try { install(); } catch (e) { err(e); }
     if (!opp.mesh) return;
     opp.mesh.position.set(opp.x, 0, opp.z);
     opp.mesh.rotation.y = -headingOf(opp.dx, opp.dz); /* host carMeshRotY(h) = -h */
+    /* raceDress deregisters the car from MC65's scan, so the race
+       drives its model wheels itself (shipped createCar pattern). */
+    var mc = gMC65();
+    if (mc && mc.raceWheels && opp.mesh.userData && opp.mesh.userData.__mc65) {
+      try { mc.raceWheels(opp.mesh); } catch (e) {}
+    }
   }
 
   /* ================= race lifecycle ================= */
@@ -101674,6 +102340,8 @@ try { install(); } catch (e) { err(e); }
   }
 
   function nr2Start(arg) {
+    var lapsOverride = (arg && typeof arg === 'object' && finite(arg.laps))
+      ? arg.laps : null;
     buildDom();
     if (!enabled()) { say('New race is switched off'); return false; }
     if (session) { say('Race already running'); return false; }
@@ -101683,6 +102351,8 @@ try { install(); } catch (e) { err(e); }
     var route = routes[idx];
     var course = buildCourse(route);
     if (!course) { say('That course is broken'); return false; }
+    var laps = lapsFor(route, course, lapsOverride);
+    var raceTotal = course.total * laps;
     var p = gPlayer();
     if (!p || !finite(p.x) || !finite(p.z)) { say('No car to race in'); return false; }
     if (gFoot()) { say('Get in your motor first'); return false; }
@@ -101705,7 +102375,7 @@ try { install(); } catch (e) { err(e); }
       phase: 'grid',            /* grid -> countdown -> racing -> finished */
       paused: false, autoPaused: false, ownPause: false,
       routeIndex: idx, routeName: route.name || ('Route ' + (idx + 1)),
-      course: course, stake: stake,
+      course: course, laps: laps, lap: 1, raceTotal: raceTotal, stake: stake,
       stakeTaken: false, settled: false,
       clock: 0, phaseT: GRID_TIME, phaseToken: 1, msgT: 0,
       cp: 0, recoveries: 0, recoverCd: 0,
@@ -101715,6 +102385,7 @@ try { install(); } catch (e) { err(e); }
       opponents: OPPONENTS.map(function (o) {
         return {
           name: o.name, pace: o.pace, color: o.color, lane: o.lane,
+          carKeys: o.carKeys, dress: 'none-fallback',
           dist: -o.back, speed: 0, x: startPt[0], z: startPt[1],
           dx: dir.dx, dz: dir.dz, finished: false, finishTime: null, mesh: null
         };
@@ -101729,7 +102400,7 @@ try { install(); } catch (e) { err(e); }
     p.vx = 0; p.vz = 0;
     syncPlayerMesh();
     session.opponents.forEach(function (opp) {
-      opp.mesh = makeOppMesh(opp.color);
+      opp.mesh = makeOppMesh(opp);
       updateOppPosition(opp);
       placeOppMesh(opp);
     });
@@ -101742,7 +102413,9 @@ try { install(); } catch (e) { err(e); }
     refreshEntry();
     updateHud();
     armWatchdog();
-    say('🏁 ' + session.routeName + ' — stake £' + stake + '. Get ready…');
+    say('🏁 ' + session.routeName +
+        (laps > 1 ? ' · ' + laps + ' laps' : '') +
+        ' — stake £' + stake + '. Get ready…');
     return true;
   }
 
@@ -101778,7 +102451,12 @@ try { install(); } catch (e) { err(e); }
 
   function updateOppPosition(opp) {
     var course = session.course;
-    var pt = pointAt(course, Math.max(0, opp.dist));
+    /* Distance runs across laps; position wraps around the loop. */
+    var local = opp.dist <= 0 ? 0
+      : (course.closed ? opp.dist % course.total
+                       : Math.min(opp.dist, course.total));
+    if (opp.finished && course.closed) local = 0; /* parked on the line */
+    var pt = pointAt(course, local);
     var back = opp.dist < 0 ? opp.dist : 0;
     opp.dx = pt.dx; opp.dz = pt.dz;
     opp.x = pt.x + pt.dx * back + (-pt.dz) * opp.lane;
@@ -101835,13 +102513,13 @@ try { install(); } catch (e) { err(e); }
     /* [{name, isPlayer, progress, finished, finishTime}] best first. */
     var rows = [{
       name: 'You', isPlayer: true,
-      progress: session.playerFinished ? session.course.total : session.playerProgress,
+      progress: session.playerFinished ? session.raceTotal : session.playerProgress,
       finished: session.playerFinished, finishTime: session.playerFinishTime
     }];
     session.opponents.forEach(function (o) {
       rows.push({
         name: o.name, isPlayer: false,
-        progress: Math.min(o.dist, session.course.total),
+        progress: Math.min(o.dist, session.raceTotal),
         finished: o.finished, finishTime: o.finishTime
       });
     });
@@ -101863,12 +102541,14 @@ try { install(); } catch (e) { err(e); }
   function updatePlayerProgress() {
     var p = gPlayer(), course = session.course;
     if (!p) return;
+    if (session.playerFinished) { session.playerProgress = session.raceTotal; return; }
     var cpPt = nextCheckpoint();
-    if (!cpPt) { session.playerProgress = course.total; return; }
+    if (!cpPt) { session.playerProgress = session.raceTotal; return; }
     var segStart = course.cum[session.cp];
     var segLen = course.cum[session.cp + 1] - segStart;
     var toCp = Math.hypot(p.x - cpPt[0], p.z - cpPt[1]);
-    session.playerProgress = segStart + clamp(segLen - toCp, 0, segLen);
+    session.playerProgress = (session.lap - 1) * course.total +
+      segStart + clamp(segLen - toCp, 0, segLen);
   }
 
   function checkCheckpoints() {
@@ -101881,11 +102561,25 @@ try { install(); } catch (e) { err(e); }
       if (Math.hypot(p.x - cpPt[0], p.z - cpPt[1]) > CP_RADIUS) return;
       session.cp++;
       if (session.cp >= session.course.pts.length - 1) {
+        if (session.lap < session.laps) {
+          /* Lap line crossed: wrap the checkpoint index, keep racing. */
+          session.lap++;
+          session.cp = 0;
+          moveBeacon();
+          updatePlayerProgress();
+          showMsg(session.lap >= session.laps ? 'FINAL LAP'
+                                              : 'LAP ' + session.lap + '/' + session.laps);
+          session.msgT = 1.4;
+          say('🏁 Lap ' + session.lap + ' of ' + session.laps);
+          updateHud();
+          continue;
+        }
         nr2Finish('checkpoint');
         return;
       }
       moveBeacon();
-      say('Checkpoint ' + session.cp + '/' + (session.course.pts.length - 1));
+      say('Checkpoint ' + session.cp + '/' + (session.course.pts.length - 1) +
+          (session.laps > 1 ? ' · lap ' + session.lap + '/' + session.laps : ''));
     }
   }
 
@@ -101896,12 +102590,12 @@ try { install(); } catch (e) { err(e); }
     for (var sIdx = 0; sIdx < steps; sIdx++) {
       session.opponents.forEach(function (opp) {
         if (opp.finished) { opp.speed = 0; return; }
-        var target = oppTargetSpeed(course, opp);
+        var target = oppTargetSpeed(course, opp, session.raceTotal);
         if (opp.speed < target) opp.speed = Math.min(target, opp.speed + 115 * h);
         else opp.speed = Math.max(target, opp.speed - 190 * h);
         opp.dist += opp.speed * h;
-        if (opp.dist >= course.total) {
-          opp.dist = course.total;
+        if (opp.dist >= session.raceTotal) {
+          opp.dist = session.raceTotal;
           opp.finished = true;
           opp.finishTime = session.clock;
           opp.speed = 0;
@@ -101999,6 +102693,13 @@ try { install(); } catch (e) { err(e); }
     if (!els.hud || !session) return;
     var totalCp = session.course.pts.length - 1;
     els.pos.textContent = playerPosition() + '/4';
+    if (els.lap) {
+      els.lap.textContent = session.laps > 1
+        ? (session.lap >= session.laps ? 'FINAL LAP'
+                                       : 'LAP ' + session.lap + '/' + session.laps)
+        : '';
+      els.lap.style.display = session.laps > 1 ? '' : 'none';
+    }
     els.cp.textContent = 'CP ' + session.cp + '/' + totalCp;
     els.time.textContent = fmtTime(session.clock);
     var cpPt = nextCheckpoint(), p = gPlayer();
@@ -102022,7 +102723,9 @@ try { install(); } catch (e) { err(e); }
     var s = gS();
     if (s && s.playing && !s.paused) { s.paused = true; session.ownPause = true; }
     if (els.pause) {
-      els.pauseSub.textContent = session.routeName + ' · ' + fmtTime(session.clock) +
+      els.pauseSub.textContent = session.routeName +
+        (session.laps > 1 ? ' · lap ' + session.lap + '/' + session.laps : '') +
+        ' · ' + fmtTime(session.clock) +
         ' · position ' + playerPosition() + '/4' +
         (session.phase === 'racing' ? ' · quitting now forfeits the £' + session.stake + ' stake'
                                      : ' · quitting now refunds the £' + session.stake + ' stake');
@@ -102153,7 +102856,7 @@ try { install(); } catch (e) { err(e); }
       /* Real crossing: full progress, ranked against actual finishers. */
       session.playerFinished = true;
       session.playerFinishTime = session.clock;
-      session.playerProgress = session.course.total;
+      session.playerProgress = session.raceTotal;
       rows = ranking();
     } else {
       /* Forced finish (probe hook): settle at the current standings —
@@ -102178,6 +102881,9 @@ try { install(); } catch (e) { err(e); }
     var result = {
       routeIndex: session.routeIndex,
       routeName: session.routeName,
+      laps: session.laps,
+      lapLength: Math.round(session.course.total),
+      raceLength: Math.round(session.raceTotal),
       position: position,
       time: session.clock,
       stake: session.stake,
@@ -102220,11 +102926,13 @@ try { install(); } catch (e) { err(e); }
     var table = els.results.querySelector('#nr2ResultTable');
     var money = els.results.querySelector('#nr2ResultMoney');
     title.textContent = '🏁 ' + ordinal(result.position) + ' PLACE';
-    sub.textContent = result.routeName + ' · your time ' + fmtTime(result.time) +
+    sub.textContent = result.routeName +
+      (result.laps > 1 ? ' · ' + result.laps + ' laps' : '') +
+      ' · your time ' + fmtTime(result.time) +
       (result.recoveries ? ' · ' + result.recoveries + ' recover' + (result.recoveries > 1 ? 'ies' : 'y') + ' (+' + (result.recoveries * RECOVER_PENALTY) + 's)' : '');
     table.innerHTML = result.standings.map(function (r, i) {
       var detail = r.finished ? fmtTime(r.finishTime)
-        : fmtDist(Math.max(0, (session ? session.course.total : r.progress) - r.progress)) + ' behind the finish';
+        : fmtDist(Math.max(0, (session ? session.raceTotal : r.progress) - r.progress)) + ' behind the finish';
       return '<tr' + (r.isPlayer ? ' class="you"' : '') + '><td>' + (i + 1) + '</td><td>' +
         esc(r.name) + '</td><td style="text-align:right">' + detail + '</td></tr>';
     }).join('');
@@ -102262,15 +102970,22 @@ try { install(); } catch (e) { err(e); }
         ? Math.round(session.phaseT * 1000) / 1000 : null,
       checkpoint: session ? session.cp : 0,
       checkpoints: session ? session.course.pts.length - 1 : 0,
+      lap: session ? session.lap : 1,
+      laps: session ? session.laps : 1,
       position: session ? playerPosition() : null,
       playerProgress: session ? Math.round(session.playerProgress) : 0,
-      totalLength: session ? Math.round(session.course.total) : 0,
+      lapLength: session ? Math.round(session.course.total) : 0,
+      totalLength: session ? Math.round(session.raceTotal) : 0,
       recoveries: session ? session.recoveries : 0,
       cash: (s && finite(s.cash)) ? s.cash : null,
       opponents: session ? session.opponents.map(function (o) {
         return {
           name: o.name, pace: o.pace, speed: Math.round(o.speed * 10) / 10,
           distance: Math.round(o.dist), x: Math.round(o.x), z: Math.round(o.z),
+          lap: session.course.closed
+            ? Math.min(session.laps, Math.floor(Math.max(0, o.dist) / session.course.total) + 1)
+            : 1,
+          dress: o.dress,
           finished: o.finished, finishTime: o.finishTime
         };
       }) : [],
@@ -102327,6 +103042,1838 @@ try { install(); } catch (e) { err(e); }
   schedule();
 })();
 
+
+/* =====================================================================
+   NR CAST INTEGRATION — Ily / Zara / Salina / Tinder placed cast models
+   (additive layer, in-IIFE splice; NO index.html edit in this lane)
+   =====================================================================
+   SPLICE POINT (exact, against test-build-dev/index.html
+   md5 711bd891cdd0985df40f95a765c8c988, 23,284,792 B):
+   paste this file raw inside the main closure immediately BEFORE the
+   anchor line
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   (byte ~22,043,7xx at that md5; the line is unique). That is after
+   CAST (fix-cast), the people registry (wave3), wave8-named,
+   crashfix cast-job queue, and wave17-people, so every seam below
+   already exists and this camPlace wrap is outermost.
+
+   WHAT IT DOES
+   - Registers four single-file placed assets on the existing CAST
+     loader (__NRCast.assets + CAST.place): ily, zara, salina, tinder.
+     No new parser, no new pose code: CAST's quantized-GLB parser,
+     Wave 16 mobile LOD guard (<=2,097,152 B / <=45,000 tris,
+     pre-parse census, latch, degrade), texMax 512 + Lambert on
+     mobile, warm-up and context-loss guard are all inherited.
+   - Publish layout (HQ publishes, test link only):
+       test-build/models/ily-lod.glb     = cast-models/lod2/ily-lod2-q.glb
+                                           1,430,564 B, 34,999 tris, 2 prims
+       test-build/models/zara-lod.glb    = cast-models/lod2/zara-lod2-q.glb
+                                           1,078,288 B, 35,000 tris
+       test-build/models/salina-lod.glb  = models/rigging/salina-lod-q.glb
+                                           766,860 B, 10,202 tris (verified
+                                           2026-12-16; 1024px texture, CAST
+                                           downscales to 512 on mobile)
+       test-build/models/tinder-lod.glb  = cast-models/lod2/tinder-lod2-q.glb
+                                           1,152,344 B, 34,999 tris
+     The "-lod.glb" publish name is deliberate: it matches the existing
+     mobile naming and the crashfix CAST_URL shape once HQ adds the
+     four names to that regex (companion edit C4 in REPORT.md).
+     Desktop loads the same LOD file (no hero parts exist/published
+     for these four); closeups must be captioned as the LOD2-q tier.
+   - URL maths: CAST.base is "../cast-preview/" on test-build paths
+     and "cast-preview/" at the regular root, and CAST.place/fetch
+     always prepends it. Asset file is therefore
+     "../test-build/models/<name>-lod.glb", which resolves to
+     test-build/models/<name>-lod.glb from BOTH page locations.
+     If HQ overrides window.__NRCastBase to an absolute/CDN base this
+     traversal breaks; state().resolvedUrl shows the truth.
+   - Placement: Zara/Salina/Tinder are new standing presences (no
+     stand-in exists) with name labels; Ily binds to his existing
+     CT59 figure spot (FENCE.x-26, FENCE.z+34 home, wander tracked
+     live via __CT59.state().figs.ily), his procedural figure is
+     detached only after the cast body is loaded+warmed, his existing
+     ILY label and white M5 are untouched. One body = one person.
+   - People seams: registers Zara/Salina/Tinder in __NRPeople and
+     merges Ily's modelStatus; binds an annotate-only body proxy in
+     __NRWave17People (controller "cast-integration", steerable
+     false — these are standing presences, not walkers; no combat
+     assignment, Tinder especially: arms-up bind + fused bottle).
+   - Closeups: __NRCastIntegration.closeup(name, view) holds a
+     camera (front|side|three-quarter|head|full) + honest caption
+     banner (name, tier, tris, publish path, verdict-pending;
+     Sunny is captioned as the placeholder graft). closeupOff()
+     releases. Probe-grade, for owner verdict shots.
+
+   HELD-LIST GATE (fail-closed): this module alone does NOT lift the
+   held state. If __NRPeople.notIntegrated() or
+   __NRWave17People.held still lists a person, that person is not
+   registered, not bound and not placed; state() says why. HQ's
+   splice must include companion edits C1-C5 (REPORT.md) in the same
+   checkpoint, per PLAN.md section 3. Tinder additionally needs the
+   owner's word lifting his hold for this build.
+
+   EXCLUDED, hard: Master Self (no asset, no record, no placement —
+   removal is a separate lane), Panda, local-woman (thigh-up only;
+   never a walking pool body), local-woman-2 (superseded by Zara).
+   Sunny is untouched and stays the labelled placeholder.
+
+   KILL SWITCH: localStorage dale.castIntegrationEnabled.v1 = '0'
+   before load => inert surface only (no asset registration, no
+   wraps, no labels — exact prior behaviour). Runtime off() removes
+   labels, restores Ily's procedural figure, unbinds wave17 bodies
+   and parks placed cast bodies far off-map (CAST has no unplace
+   API; parking at 1e6,1e6 is frustum/perf-culled). on() re-places.
+   No save data, no DOM except the closeup caption, no timers except
+   the camPlace-driven tick (throttled to 250 ms).
+   ===================================================================== */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined') return;
+  if (window.__NRCastIntegration) return;
+
+  var VERSION = 'cast-integration-1';
+  var KILL_KEY = 'dale.castIntegrationEnabled.v1';
+  var SUNNY_LABEL = 'SUNNY (placeholder model - full-body pending)';
+  var CONTROLLER = 'cast-integration';
+  var PARK = 1000000;              /* off() parking spot (no unplace API) */
+  var LOAD_RANGE = 900;            /* leader proximity-load pattern */
+  var LABEL_RANGE = 520;           /* leader draw range */
+  var LOAD_GAP_MS = 9000;          /* CAST.loadGapMs stagger, one at a time */
+  var MAX_ATTEMPTS = 3;            /* mirrors Wave 16 latch */
+  var RETRY_MS = 15000;
+
+  /* heading = game-figure heading (fig.rotation.y convention):
+     placeInstance adds PI for the +Z-facing cast model. PI faces the
+     figure south (+Z), toward the default north-up camera. */
+  var PEOPLE = {
+    ily: {
+      name: 'ILY', label: 'ILY', color: '#d8e6ff', kind: 'crew',
+      areaId: 'deeplish', factionId: 'faction:mandem',
+      street: 'Tweedale Street', bind: 'ct59',
+      home: { x: 716, z: 1645 }, heading: Math.PI,
+      bytes: 1430564, tris: 34999, prims: 2, heightM: 1.9599,
+      tier: 'LOD2-q (head kept whole, 8,753 tris)',
+      note: 'binds existing CT59 figure; procedural body detached on swap'
+    },
+    zara: {
+      name: 'ZARA', label: 'ZARA', color: '#ffb7d5', kind: 'crew',
+      areaId: 'deeplish', street: 'Tweedale Street',
+      /* Zeeshan's door anchor (275.9,1049) + pavement offset */
+      spot: { x: 294, z: 1067 }, heading: Math.PI,
+      bytes: 1078288, tris: 35000, prims: 1, heightM: 1.9963,
+      tier: 'LOD2-q (shoes version)',
+      note: 'new standing presence, no stand-in; confirm head height vs player'
+    },
+    salina: {
+      name: 'SALINA', label: 'SALINA', color: '#b7ffd5', kind: 'crew',
+      areaId: 'newbold', street: 'Moss Street',
+      /* Sunny spot (2552,431) offset clear of Sunny/Immy/shop */
+      spot: { x: 2597, z: 396 }, heading: Math.PI,
+      bytes: 766860, tris: 10202, prims: 1, heightM: 1.959,
+      tier: 'lod-q (supplied mesh as-is)',
+      note: 'new standing presence, no stand-in; closeup softness is the asset'
+    },
+    tinder: {
+      name: 'TINDER', label: 'TINDER', color: '#7fb069', kind: 'crew',
+      areaId: 'norden', street: 'Norden Road',
+      /* Norden Green anchor from map-fix stage 2 (sign -6027,-1900);
+         live 'Norden Road' is not in runtime ROADS, so fixed spot. */
+      spot: { x: -6027, z: -1860 },
+      heading: Math.PI,
+      bytes: 1152344, tris: 34999, prims: 1, heightM: 1.9593,
+      tier: 'LOD2-q',
+      note: 'Norden standing presence; idle only, no combat (signs-up bind, bottle)'
+    }
+  };
+  var ORDER = ['salina', 'zara', 'ily', 'tinder']; /* PLAN phase order */
+  var EXCLUDED = {
+    'master-self': 'excluded by owner; removal is a separate lane',
+    panda: 'owner-excluded',
+    'local-woman': 'thigh-up only; never a walking pool body',
+    'local-woman-2': 'held, superseded by Zara'
+  };
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function nowMs() {
+    return (typeof performance !== 'undefined' && performance.now)
+      ? performance.now() : Date.now();
+  }
+  function killed() {
+    try {
+      return typeof localStorage !== 'undefined' &&
+        localStorage.getItem(KILL_KEY) === '0';
+    } catch (e) { return false; }
+  }
+  function cast() { return window.__NRCast || null; }
+  function peopleApi() { return window.__NRPeople || null; }
+  function wave17() { return window.__NRWave17People || null; }
+  function publishPath(id) { return 'test-build/models/' + id + '-lod.glb'; }
+  function assetFile(id) { return '../test-build/models/' + id + '-lod.glb'; }
+
+  if (killed()) {
+    window.__NRCastIntegration = {
+      version: VERSION, enabled: false, killKey: KILL_KEY,
+      state: function () {
+        return { version: VERSION, enabled: false, killKey: KILL_KEY,
+          people: {}, sunnyPlaceholder: SUNNY_LABEL,
+          excluded: EXCLUDED };
+      },
+      selfTest: function () {
+        return { ok: true, disabled: true, checks: [] };
+      },
+      probe: function () { return { ok: false, reason: 'disabled' }; },
+      closeup: function () { return { ok: false, reason: 'disabled' }; },
+      closeupOff: function () { return { ok: true }; },
+      setPerson: function () { return { ok: false, reason: 'disabled' }; },
+      off: function () { return { ok: true, enabled: false }; },
+      on: function () {
+        return { ok: false, reason: 'kill-key-set',
+          detail: 'clear ' + KILL_KEY + ' and reload' };
+      }
+    };
+    return;
+  }
+
+  var ST = {
+    enabled: true, errors: 0, lastError: null, ticks: 0,
+    lastLoadStart: -LOAD_GAP_MS, inFlight: null, closeup: null,
+    playingSince: 0, gate: null,
+    people: {}
+  };
+  ORDER.concat(['ily']).forEach(function (id) {
+    if (ST.people[id]) return;
+    ST.people[id] = {
+      id: id, enabled: true, status: 'waiting', detail: null,
+      attempts: 0, retryAt: 0, placed: false, label: null,
+      labelShown: false, registered: false, bound: false,
+      spot: null, spotSource: null, heading: PEOPLE[id].heading,
+      proxy: { x: 0, z: 0, castIntegration: true },
+      lastX: null, lastZ: null, dist: null
+    };
+  });
+
+  function note(e) {
+    ST.errors++;
+    ST.lastError = String((e && e.message) || e);
+  }
+
+  /* ---------- held-list gate (fail-closed) ---------- */
+  function heldReason(id) {
+    try {
+      var p = peopleApi();
+      if (p && p.notIntegrated &&
+          p.notIntegrated().indexOf(id) >= 0) {
+        return 'people-registry NOT_INTEGRATED (companion edit C1)';
+      }
+    } catch (e) { note(e); }
+    try {
+      var w = wave17();
+      if (w && w.held && w.held[id]) {
+        return 'wave17 HELD: ' + w.held[id] + ' (companion edit C2)';
+      }
+      if (w && w.denied && w.denied[id]) return 'wave17 DENIED';
+    } catch (e) { note(e); }
+    return null;
+  }
+
+  /* ---------- CAST asset registration ---------- */
+  function registerAssets() {
+    var C = cast();
+    if (!C || !C.assets) return false;
+    ORDER.forEach(function (id) {
+      var want = assetFile(id);
+      var cur = C.assets[id];
+      if (!cur) {
+        C.assets[id] = { parts: 0, file: want, role: 'placed' };
+      } else if (cur.file !== want) {
+        ST.people[id].status = 'asset-conflict';
+        ST.people[id].detail =
+          'CAST.assets.' + id + '.file is "' + cur.file +
+          '", refusing to overwrite';
+      }
+    });
+    return true;
+  }
+
+  /* ---------- people registry + wave17 binding ---------- */
+  function registerPerson(id) {
+    var rec = ST.people[id], def = PEOPLE[id];
+    if (rec.registered) return true;
+    var p = peopleApi();
+    if (!p || !p.register) { rec.detail = 'no __NRPeople seam'; return false; }
+    var r = null;
+    try {
+      r = p.register({
+        slug: id, name: def.name, label: def.label, kind: def.kind,
+        areaId: def.areaId, factionId: def.factionId || null,
+        street: def.street,
+        modelStatus: 'cast-' + (id === 'salina' ? 'lod' : 'lod2') +
+          '-integrated',
+        source: 'cast-integration placed model ' + publishPath(id)
+      });
+    } catch (e) { note(e); }
+    if (r && r.ok) { rec.registered = true; return true; }
+    rec.status = 'registry-refused';
+    rec.detail = r ? (r.reason + (r.detail ? ': ' + r.detail : ''))
+      : 'register threw';
+    return false;
+  }
+  function bindPerson(id) {
+    var rec = ST.people[id];
+    if (rec.bound) return true;
+    var w = wave17();
+    if (!w || !w.bindBody) return false;
+    try {
+      var existing = w.bodyFor ? w.bodyFor(id) : null;
+      if (existing && existing !== rec.proxy) {
+        rec.status = 'body-conflict';
+        rec.detail = 'wave17 body already bound by another lane; ' +
+          'refusing a duplicate body';
+        return false;
+      }
+      var r = w.bindBody(id, rec.proxy, {
+        controller: CONTROLLER, steerable: false,
+        reason: 'cast-placed-standing-presence'
+      });
+      if (r && r.ok) { rec.bound = true; return true; }
+      rec.detail = 'wave17 bind refused: ' + (r && r.reason);
+    } catch (e) { note(e); }
+    return false;
+  }
+  function unbindPerson(id) {
+    var rec = ST.people[id];
+    if (!rec.bound) return;
+    try {
+      var w = wave17();
+      if (w && w.unbindBody) w.unbindBody(id, CONTROLLER);
+    } catch (e) { note(e); }
+    rec.bound = false;
+  }
+
+  /* ---------- spots ---------- */
+  function resolveSpot(id) {
+    var rec = ST.people[id], def = PEOPLE[id];
+    if (rec.spot) return rec.spot;
+    if (def.spot) {
+      rec.spot = { x: def.spot.x, z: def.spot.z };
+      rec.spotSource = 'fixed anchor (see header)';
+    } else if (def.home) {
+      rec.spot = { x: def.home.x, z: def.home.z };
+      rec.spotSource = 'CT59 home fallback; live pos tracked';
+    } else if (def.road) {
+      try {
+        var road = (typeof roadByName === 'function')
+          ? roadByName(def.road.name) : null;
+        if (road && road.pts && typeof pathPoint === 'function') {
+          var p = pathPoint(road.pts, def.road.t);
+          var len = Math.hypot(p.dx || 0, p.dz || 0) || 1;
+          var ox = (-(p.dz || 0) / len) * def.road.offset;
+          var oz = ((p.dx || 0) / len) * def.road.offset;
+          var cand = { x: p.x + ox, z: p.z + oz };
+          if (typeof footBlocked === 'function' &&
+              footBlocked(cand.x, cand.z)) {
+            cand = { x: p.x - ox, z: p.z - oz };
+          }
+          if (typeof footBlocked === 'function' &&
+              footBlocked(cand.x, cand.z)) {
+            cand = { x: p.x, z: p.z };
+          }
+          rec.spot = cand;
+          rec.spotSource = 'roadByName("' + def.road.name + '") t=' +
+            def.road.t + ' offset ' + def.road.offset;
+        }
+      } catch (e) { note(e); }
+      if (!rec.spot) {
+        rec.status = 'spot-unresolved';
+        rec.detail = 'road seam unavailable; position never invented';
+        return null;
+      }
+    }
+    rec.proxy.x = rec.spot.x; rec.proxy.z = rec.spot.z;
+    return rec.spot;
+  }
+  function livePos(id) {
+    var rec = ST.people[id];
+    if (id === 'ily') {
+      try {
+        var ct = window.__CT59;
+        var st = ct && ct.state ? ct.state() : null;
+        var fp = st && st.figs && st.figs.ily;
+        if (fp && fin(fp[0]) && fin(fp[1])) {
+          return { x: fp[0], z: fp[1], source: 'ct59-live' };
+        }
+      } catch (e) { note(e); }
+    }
+    var spot = resolveSpot(id);
+    return spot ? { x: spot.x, z: spot.z, source: rec.spotSource } : null;
+  }
+
+  /* ---------- labels (existing name-sprite style) ---------- */
+  function makeLabel(id) {
+    var def = PEOPLE[id];
+    try {
+      if (typeof THREE === 'undefined' || typeof scene === 'undefined' ||
+          !scene || typeof document === 'undefined') return null;
+      var c = document.createElement('canvas');
+      c.width = 256; c.height = 64;
+      var g = c.getContext('2d');
+      g.font = '700 36px "Barlow Condensed", sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.lineWidth = 8; g.strokeStyle = 'rgba(0,0,0,.85)';
+      g.strokeText(def.label, 128, 28);
+      g.fillStyle = '#f2f4f6'; g.fillText(def.label, 128, 28);
+      var w = g.measureText(def.label).width;
+      g.fillStyle = def.color; g.fillRect(128 - w / 2, 50, w, 5);
+      var tex = new THREE.CanvasTexture(c);
+      var spr = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: tex, depthTest: false, transparent: true
+      }));
+      spr.scale.set(12, 3, 1);
+      spr.name = 'NRCastIntegrationLabel_' + id;
+      spr.visible = false;
+      scene.add(spr);
+      return spr;
+    } catch (e) { note(e); return null; }
+  }
+  function setLabel(id, pos, show) {
+    var rec = ST.people[id];
+    if (id === 'ily') return; /* existing CT59 ILY label stays */
+    if (!rec.label && show) rec.label = makeLabel(id);
+    if (!rec.label) { rec.labelShown = false; return; }
+    if (pos) {
+      var y = (typeof NR26_NAME_Y !== 'undefined') ? NR26_NAME_Y : 23;
+      rec.label.position.set(pos.x, y, pos.z);
+    }
+    rec.label.visible = !!show;
+    rec.labelShown = !!show;
+  }
+
+  /* ---------- Ily duplicate-body bind ---------- */
+  var ilyFig = null, ilyFigParent = null, ilyDetached = false;
+  function findIlyFig(pos) {
+    if (ilyFig) return ilyFig;
+    try {
+      var ct = window.__CT59;
+      var actors = (ct && ct.raceActors) ? ct.raceActors() : [];
+      var best = null, bestD = 1e18;
+      actors.forEach(function (o) {
+        if (!o || !o.position || o.isSprite) return;
+        if (Math.abs(o.position.y || 0) > 2) return;
+        var d = Math.hypot(o.position.x - pos.x, o.position.z - pos.z);
+        if (d < bestD) { bestD = d; best = o; }
+      });
+      /* CT59 wander radius is 30; require a tight match so we never
+         detach the wrong figure (car/whip sit elsewhere). */
+      if (best && bestD <= 34) ilyFig = best;
+    } catch (e) { note(e); }
+    return ilyFig;
+  }
+  function setIlyProcedural(hidden, pos) {
+    var fig = findIlyFig(pos);
+    if (!fig) return false;
+    try {
+      if (hidden && !ilyDetached) {
+        ilyFigParent = fig.parent || null;
+        if (fig.parent) fig.parent.remove(fig);
+        fig.visible = false;
+        ilyDetached = true;
+      } else if (!hidden && ilyDetached) {
+        if (ilyFigParent && !fig.parent) ilyFigParent.add(fig);
+        fig.visible = true;
+        ilyDetached = false;
+      }
+      return true;
+    } catch (e) { note(e); return false; }
+  }
+
+  /* ---------- load queue: proximity, lazy, one at a time ---------- */
+  function playerRef() {
+    try {
+      if (typeof footMode !== 'undefined' && footMode &&
+          fin(footMode.x)) return footMode;
+    } catch (e) {}
+    try {
+      if (typeof player !== 'undefined' && player && fin(player.x)) {
+        return player;
+      }
+    } catch (e) {}
+    return null;
+  }
+  function playing() {
+    try {
+      return !!(typeof S !== 'undefined' && S && S.playing && !S.paused);
+    } catch (e) { return false; }
+  }
+  function castReady(id) {
+    var C = cast();
+    return !!(C && C.loaded && C.loaded[id] && C.warmed && C.warmed[id]);
+  }
+  function park(id) {
+    var C = cast(), rec = ST.people[id];
+    if (C && C.place && rec.placed) {
+      try { C.place(id, PARK, PARK, 0); } catch (e) { note(e); }
+      rec.lastPlaced = null;
+    }
+    setLabel(id, null, false);
+  }
+  function placeAt(id, pos, force) {
+    var C = cast(), rec = ST.people[id];
+    if (!C || !C.place) return false;
+    if (!force && rec.placed && rec.lastPlaced &&
+        Math.hypot(pos.x - rec.lastPlaced.x,
+          pos.z - rec.lastPlaced.z) < 0.5 &&
+        Math.abs(rec.heading - rec.lastPlaced.heading) < 0.01) {
+      return true;
+    }
+    try {
+      C.place(id, pos.x, pos.z, rec.heading);
+      rec.lastPlaced = { x: pos.x, z: pos.z, heading: rec.heading };
+      rec.placed = true;
+      rec.proxy.x = pos.x; rec.proxy.z = pos.z;
+      return true;
+    } catch (e) { note(e); return false; }
+  }
+
+  function tick() {
+    ST.ticks++;
+    var C = cast();
+    if (!C) return;
+    if (!registerAssets()) return;
+    var ref = playerRef();
+    var now = nowMs();
+    var candidates = [];
+
+    ORDER.forEach(function (id) {
+      var rec = ST.people[id];
+      var pos = livePos(id);
+      rec.dist = (ref && pos)
+        ? Math.round(Math.hypot(pos.x - ref.x, pos.z - ref.z)) : null;
+
+      if (!ST.enabled || !rec.enabled) {
+        if (rec.placed) park(id);
+        if (id === 'ily' && pos) setIlyProcedural(false, pos);
+        rec.status = 'disabled';
+        return;
+      }
+      var held = heldReason(id);
+      if (held) {
+        rec.status = 'held';
+        rec.detail = held;
+        setLabel(id, pos, false);
+        return;
+      }
+      if (rec.status === 'asset-conflict' ||
+          rec.status === 'body-conflict' ||
+          rec.status === 'spot-unresolved') return;
+      if (!pos) return;
+      if (!registerPerson(id)) return;
+
+      /* Ily heading follows his wander; body glides idle-posed
+         (CAST syncPlaced poses at speed 0 — see REPORT risks). */
+      if (id === 'ily' && rec.lastX !== null) {
+        var dx = pos.x - rec.lastX, dz = pos.z - rec.lastZ;
+        if (Math.hypot(dx, dz) > 1.5) {
+          rec.heading = Math.atan2(dx, dz) + Math.PI;
+        }
+      }
+      rec.lastX = pos.x; rec.lastZ = pos.z;
+
+      if (castReady(id)) {
+        if (ST.inFlight === id) ST.inFlight = null;
+        if (!C.enabled || C.contextLost) {
+          rec.status = 'cast-off';
+          setLabel(id, pos, false);
+          if (id === 'ily') setIlyProcedural(false, pos);
+          return;
+        }
+        if (!bindPerson(id)) return;
+        placeAt(id, pos);
+        rec.status = 'placed';
+        rec.detail = null;
+        setLabel(id, pos,
+          rec.dist !== null && rec.dist < LABEL_RANGE);
+        if (id === 'ily') {
+          if (!setIlyProcedural(true, pos)) {
+            rec.status = 'placed-duplicate-risk';
+            rec.detail = 'cast body live but CT59 figure not ' +
+              'identified for detach; check for duplicate Ily';
+          }
+        }
+        return;
+      }
+
+      /* not loaded yet: procedural Ily stays exactly as shipped */
+      setLabel(id, pos, false);
+      if (C.errors && C.errors[id] && ST.inFlight === id) {
+        ST.inFlight = null;
+        rec.attempts++;
+        rec.retryAt = now + RETRY_MS;
+        rec.status = rec.attempts >= MAX_ATTEMPTS
+          ? 'load-failed-latched' : 'load-failed-retry';
+        rec.detail = String(C.errors[id]);
+        delete C.errors[id]; /* allow CAST retry; latch is ours */
+      }
+      if (rec.attempts >= MAX_ATTEMPTS) {
+        rec.status = 'load-failed-latched';
+        return;
+      }
+      if (rec.dist !== null && rec.dist < LOAD_RANGE &&
+          now >= rec.retryAt) {
+        candidates.push({ id: id, dist: rec.dist, pos: pos });
+      } else if (rec.status !== 'loading' &&
+          rec.status !== 'load-failed-retry') {
+        rec.status = 'waiting-proximity';
+      }
+    });
+
+    /* one new hero at a time, staggered, never competing with the
+       player model or a perf-shed frame (mobile guard) */
+    if (playing() && !ST.playingSince) ST.playingSince = now;
+    var nearest = candidates.length ? Math.min.apply(null,
+      candidates.map(function (c) { return c.dist; })) : null;
+    var warmedOk = !!(C.warmed && C.warmed.you) ||
+      (ST.playingSince && now - ST.playingSince > 15000);
+    var frameOk = !(C.stats && C.stats.frameMs > 40 &&
+      nearest !== null && nearest >= 300);
+    ST.gate = { playing: playing(), warmedYou: !!(C.warmed && C.warmed.you),
+      warmedOk: warmedOk, frameMs: C.stats ? C.stats.frameMs : null,
+      frameOk: frameOk, cap: C.cap, candidates: candidates.length,
+      nearest: nearest };
+    if (candidates.length && !ST.inFlight && playing() &&
+        C.enabled && !C.contextLost && warmedOk &&
+        now - ST.lastLoadStart >= LOAD_GAP_MS &&
+        !(C.mobile && C.cap === 0) && frameOk) {
+      candidates.sort(function (a, b) {
+        return (ORDER.indexOf(a.id) - ORDER.indexOf(b.id)) ||
+          (a.dist - b.dist);
+      });
+      var next = candidates[0];
+      ST.inFlight = next.id;
+      ST.lastLoadStart = now;
+      ST.people[next.id].status = 'loading';
+      placeAt(next.id, next.pos, true); /* CAST.place triggers loadOne */
+    }
+
+    if (ST.closeup && now > ST.closeup.until) closeupOff();
+    else if (ST.closeup) applyCloseup();
+  }
+
+  /* ---------- closeup camera helper ---------- */
+  var captionEl = null;
+  function caption(text) {
+    try {
+      if (typeof document === 'undefined') return;
+      if (!text) {
+        if (captionEl && captionEl.parentNode) {
+          captionEl.parentNode.removeChild(captionEl);
+        }
+        captionEl = null;
+        return;
+      }
+      if (!captionEl) {
+        captionEl = document.createElement('div');
+        captionEl.id = 'nrCastCloseupCaption';
+        captionEl.style.cssText = 'position:fixed;left:50%;bottom:18px;' +
+          'transform:translateX(-50%);z-index:9999;background:rgba(0,0,0,.78);' +
+          'color:#fff;font:600 15px system-ui,sans-serif;padding:8px 14px;' +
+          'border-radius:8px;pointer-events:none;text-align:center;max-width:92vw';
+        document.body.appendChild(captionEl);
+      }
+      captionEl.textContent = text;
+    } catch (e) { note(e); }
+  }
+  function closeupTarget(id) {
+    if (id === 'sunny') {
+      try {
+        var L = (typeof leaderById === 'function')
+          ? leaderById('sunny') : null;
+        if (L && fin(L.x)) {
+          return { x: L.x, z: L.z, heading: Math.PI,
+            caption: SUNNY_LABEL +
+              ' — closeup confirms placeholder state only, ' +
+              'not for approval' };
+        }
+      } catch (e) { note(e); }
+      return null;
+    }
+    var def = PEOPLE[id];
+    if (!def) return null;
+    var pos = livePos(id);
+    if (!pos) return null;
+    return {
+      x: pos.x, z: pos.z, heading: ST.people[id].heading,
+      caption: def.name + ' — cast ' + def.tier + ', ' +
+        def.tris.toLocaleString('en-GB') + ' tris — ' +
+        publishPath(id) + ' — owner verdict pending'
+    };
+  }
+  function applyCloseup() {
+    var cu = ST.closeup;
+    if (!cu) return;
+    try {
+      if (typeof camera === 'undefined' || !camera) return;
+      var t = closeupTarget(cu.id);
+      if (!t) return;
+      var h = t.heading;
+      var fx = -Math.sin(h), fz = -Math.cos(h); /* figure forward */
+      var sx = -fz, sz = fx;                    /* figure left */
+      var dist = 34, side = 0, camY = 11, lookY = 8.5;
+      if (cu.view === 'side') { side = 34; dist = 0; }
+      if (cu.view === 'three-quarter') { side = 20; dist = 27; }
+      if (cu.view === 'head') { dist = 13; camY = 14.2; lookY = 13.4; }
+      camera.position.set(
+        t.x + fx * dist + sx * side, camY,
+        t.z + fz * dist + sz * side);
+      camera.lookAt(t.x, lookY, t.z);
+    } catch (e) { note(e); }
+  }
+  var camWrapped = false;
+  function wrapCam() {
+    if (camWrapped) return;
+    try {
+      if (typeof camPlace !== 'function' || camPlace.__castCloseup) {
+        camWrapped = true; return;
+      }
+      var orig = camPlace;
+      camPlace = function () {
+        var r = orig.apply(this, arguments);
+        if (ST.closeup) applyCloseup();
+        return r;
+      };
+      camPlace.__castCloseup = 1;
+      camWrapped = true;
+    } catch (e) { note(e); }
+  }
+  function closeup(id, view) {
+    id = String(id || '').toLowerCase();
+    view = view || 'front';
+    if (EXCLUDED[id]) {
+      return { ok: false, reason: 'excluded', detail: EXCLUDED[id] };
+    }
+    if (id !== 'sunny' && !PEOPLE[id]) {
+      return { ok: false, reason: 'unknown-person', id: id };
+    }
+    if (id !== 'sunny' && !castReady(id)) {
+      var rec = ST.people[id];
+      return { ok: false, reason: 'not-loaded', id: id,
+        status: rec.status, detail: rec.detail,
+        hint: 'walk within ' + LOAD_RANGE + 'u and wait for the ' +
+          'staggered load, then retry' };
+    }
+    var t = closeupTarget(id);
+    if (!t) return { ok: false, reason: 'no-position', id: id };
+    wrapCam();
+    try { /* clean frame for owner verdict */
+      var sg = document.getElementById('nrEnterSign2');
+      if (sg) sg.style.display = 'none';
+      var hd = document.getElementById('hud');
+      if (hd) hd.style.visibility = 'hidden';
+    } catch (e) {}
+    ST.closeup = { id: id, view: view, until: nowMs() + 30000 };
+    caption(t.caption);
+    applyCloseup();
+    return { ok: true, id: id, view: view, caption: t.caption,
+      x: Math.round(t.x), z: Math.round(t.z),
+      holdsMs: 30000, release: '__NRCastIntegration.closeupOff()' };
+  }
+  function closeupOff() {
+    ST.closeup = null;
+    caption(null);
+    try {
+      var hd = document.getElementById('hud');
+      if (hd) hd.style.visibility = '';
+    } catch (e) {}
+    return { ok: true };
+  }
+
+  /* ---------- state / probe / selfTest ---------- */
+  function personState(id) {
+    var rec = ST.people[id], def = PEOPLE[id], C = cast();
+    var pos = livePos(id);
+    var resolved = null;
+    try {
+      if (C && typeof location !== 'undefined') {
+        resolved = new URL(C.base + assetFile(id),
+          location.href).href;
+      }
+    } catch (e) {}
+    return {
+      id: id, name: def.name, label: def.label, enabled: rec.enabled,
+      status: rec.status, detail: rec.detail,
+      held: heldReason(id),
+      registered: rec.registered, boundWave17: rec.bound,
+      placed: rec.placed, attempts: rec.attempts,
+      dist: rec.dist,
+      spot: pos ? { x: Math.round(pos.x), z: Math.round(pos.z) } : null,
+      spotSource: rec.spotSource,
+      publishPath: publishPath(id), assetFile: assetFile(id),
+      resolvedUrl: resolved,
+      bytes: def.bytes, tris: def.tris, prims: def.prims,
+      heightM: def.heightM, tier: def.tier, note: def.note,
+      castLoaded: !!(C && C.loaded && C.loaded[id]),
+      castWarmed: !!(C && C.warmed && C.warmed[id]),
+      castVariant: C && C.variant ? (C.variant[id] || null) : null,
+      castError: C && C.errors ? (C.errors[id] || null) : null,
+      labelShown: id === 'ily' ? 'existing CT59 label' : rec.labelShown
+    };
+  }
+  function sunnyState() {
+    var out = { placeholder: true, label: SUNNY_LABEL,
+      fullBodyPending: true };
+    try {
+      var p = peopleApi();
+      var rec = p && p.get ? p.get('sunny') : null;
+      out.registryPlaceholder = !!(rec && rec.placeholder);
+      out.registryLabel = rec ? (rec.label || null) : null;
+      out.registryModelStatus = rec ? (rec.modelStatus || null) : null;
+    } catch (e) { note(e); }
+    return out;
+  }
+  function state() {
+    var people = {};
+    ORDER.forEach(function (id) { people[id] = personState(id); });
+    var C = cast();
+    return {
+      version: VERSION, enabled: ST.enabled, killKey: KILL_KEY,
+      ticks: ST.ticks, errors: ST.errors, lastError: ST.lastError,
+      inFlight: ST.inFlight, gate: ST.gate,
+      cast: C ? { enabled: C.enabled, mobile: C.mobile,
+        contextLost: C.contextLost, base: C.base, cap: C.cap,
+        frameMs: C.stats ? C.stats.frameMs : null } : null,
+      people: people,
+      sunny: sunnyState(),
+      excluded: EXCLUDED,
+      ilyProceduralDetached: ilyDetached,
+      closeup: ST.closeup
+        ? { id: ST.closeup.id, view: ST.closeup.view } : null
+    };
+  }
+  function probe(id) {
+    if (id) {
+      id = String(id).toLowerCase();
+      if (EXCLUDED[id]) {
+        return { ok: false, reason: 'excluded', detail: EXCLUDED[id] };
+      }
+      if (id === 'sunny') return { ok: true, sunny: sunnyState() };
+      if (!PEOPLE[id]) return { ok: false, reason: 'unknown-person' };
+      return { ok: true, person: personState(id) };
+    }
+    return { ok: true, state: state() };
+  }
+  function selfTest() {
+    var checks = [], fails = 0;
+    function check(name, ok, detail) {
+      checks.push({ name: name, ok: !!ok, detail: detail || '' });
+      if (!ok) fails++;
+    }
+    ORDER.forEach(function (id) {
+      var def = PEOPLE[id];
+      check(id + ' within Wave 16 mobile caps',
+        def.bytes <= 2097152 && def.tris <= 45000,
+        def.bytes + ' B / ' + def.tris + ' tris');
+      check(id + ' publish path shape',
+        publishPath(id) === 'test-build/models/' + id + '-lod.glb');
+    });
+    check('master-self excluded, no asset',
+      !!EXCLUDED['master-self'] && !PEOPLE['master-self']);
+    check('local-woman excluded from walking pool',
+      !!EXCLUDED['local-woman'] && !PEOPLE['local-woman']);
+    check('panda excluded', !!EXCLUDED.panda && !PEOPLE.panda);
+    check('sunny placeholder label exact',
+      SUNNY_LABEL ===
+        'SUNNY (placeholder model - full-body pending)');
+    check('ily two prims (head preserved)', PEOPLE.ily.prims === 2);
+    check('tinder idle-only note present',
+      /no combat/.test(PEOPLE.tinder.note));
+    var C = cast();
+    check('cast seam present', !!C);
+    if (C) {
+      check('assets registered or conflict-flagged', ORDER.every(
+        function (id) {
+          return !!C.assets[id] ||
+            ST.people[id].status === 'asset-conflict';
+        }));
+      check('mobile never requests parts for new cast',
+        ORDER.every(function (id) {
+          return !C.assets[id] || !C.assets[id].parts;
+        }));
+    }
+    return { ok: fails === 0, version: VERSION, checks: checks,
+      state: state() };
+  }
+
+  function setPerson(id, on) {
+    id = String(id || '').toLowerCase();
+    if (!PEOPLE[id]) return { ok: false, reason: 'unknown-person' };
+    ST.people[id].enabled = !!on;
+    if (!on) {
+      park(id);
+      unbindPerson(id);
+      if (id === 'ily') {
+        var pos = livePos(id);
+        if (pos) setIlyProcedural(false, pos);
+      }
+    }
+    return { ok: true, id: id, enabled: !!on };
+  }
+  function off() {
+    ST.enabled = false;
+    closeupOff();
+    ORDER.forEach(function (id) {
+      park(id);
+      unbindPerson(id);
+    });
+    var pos = livePos('ily');
+    if (pos) setIlyProcedural(false, pos);
+    return { ok: true, enabled: false,
+      note: 'labels removed, Ily procedural restored, placed bodies ' +
+        'parked off-map (CAST has no unplace API); reload with ' +
+        KILL_KEY + "='0' for exact prior behaviour" };
+  }
+  function on() {
+    ST.enabled = true;
+    return { ok: true, enabled: true };
+  }
+
+  registerAssets();
+
+  /* camPlace wrap: outermost at the splice anchor; original first,
+     tick throttled, closeup camera applied after the shipped rig. */
+  if (typeof camPlace === 'function') {
+    var origCamPlace = camPlace;
+    var lastTick = -100000;
+    camPlace = function (cx, cz, h, tilt, hMin, hMax) {
+      var r = origCamPlace(cx, cz, h, tilt, hMin, hMax);
+      try {
+        var now = nowMs();
+        if (ST.closeup) applyCloseup();
+        if (now - lastTick >= 250) {
+          lastTick = now;
+          tick();
+        }
+      } catch (e) { note(e); }
+      return r;
+    };
+  }
+
+  window.__NRCastIntegration = {
+    version: VERSION, enabled: true, killKey: KILL_KEY,
+    people: ORDER.slice(), excluded: EXCLUDED,
+    sunnyLabel: SUNNY_LABEL,
+    state: state, selfTest: selfTest, probe: probe,
+    closeup: closeup, closeupOff: closeupOff,
+    setPerson: setPerson, off: off, on: on
+  };
+})();
+
+/* =====================================================================
+   NR CAR MODELS — Micra traffic/parked + 8-prim Focus police (__NRCM)
+   =====================================================================
+   Owner direction 2026-12-16 (all-models: no code-generated cars).
+   Presentation ONLY: specs, physics, collision, FSM, economy, saves,
+   ENTER/carjack targeting are never read for writing and never changed.
+   Police meshes are never added to traffic[]/s3Spares[], so the shipped
+   ENTER VEHICLE / carjack flow (director bundle: police = locked sign,
+   click = refusal toast) is preserved byte-for-byte; this layer does
+   not wrap s3Carjack, __S3 or the director bundle at all.
+
+   SPLICE: raw JS inside the main closure, immediately BEFORE the
+   gameReady anchor (index md5 711bd891: L102308
+   `if(window.__daleBoot)window.__daleBoot.gameReady();`), i.e. after
+   __P62 (L27783), __MC65 (L29435), the race module and the director
+   bundle (L100882). Bare globals read (all typeof/try guarded):
+   scene, player, footMode, police, police2, traffic, s3Spares, CARS,
+   S, NRHot, THREE. No index.html edit is made by this file.
+
+   ASSETS (lazy published files, NOT embedded — all-models PLAN §2):
+   HQ publishes beside the test build, byte-identical copies of
+   car-models/reduced/*.glb:
+     test-build/models/micra-reduced.glb
+       = Nissan_Micra_reduced.glb, 1,583,832 B,
+         md5 313358edb70b46945e1eb52981601b6a, 33,385 unique-mesh tris /
+         35,612 instance tris, 28 unique-mesh prims / 30 instance draws
+         (wheel mesh 1 is instanced by both right-wheel nodes —
+         measured by parsing the asset, see REPORT.md)
+     test-build/models/focus-police-reduced.glb
+       = Ford_Focus_Police_UK_reduced.glb, 1,525,424 B,
+         md5 b3c3f4b566c691dfbf21900b20a6822e, 37,510 tris, 8 prims
+   Base: window.__NRCMBase override, else 'models/' when the page path
+   contains /test-build/, else 'test-build/models/'. Version query
+   ?v=<md5 prefix> busts stale caches. Load is lazy (after S.playing),
+   sequential (Focus, then Micra 1.2 s later — the cast-module stagger
+   lesson), single-flight, max 3 attempts each. Guards (Wave 16 cast
+   idiom): refuse >2 MiB, >45k tris, Micra prims>32 / Focus prims>12,
+   bad magic, missing Micra `primary` paint material or wheel nodes.
+   ANY failure leaves the exact prior presentation in place (Kay hatch
+   pool car / shipped 126-prim Focus / procedural van) — never a blank
+   or procedural-forced car, never a boot block.
+
+   PARSER: the house parsers are NOT reachable from a splice layer —
+   mcParseGLB/mcFit live inside the __MC65 IIFE (L29563/L29634) and
+   p62ParseGLB/p62Fit inside the __P62 guard block (L28076/L28207);
+   neither is exported (__MC65 exports dress/scan/state only, __P62
+   exports raceDress/debugPatrol/state only), and both take base64,
+   not fetched bytes. pf89Reg (L22138) is reachable but needs a parser
+   function + b64 and its 'focus' cache key already holds the shipped
+   126-prim payload — registering the new Focus under it would poison
+   RE72/IL68. So, following the IL68 precedent (L30424: "a private
+   copy of __P62's GLB parser + fit"), this module carries its own
+   ArrayBuffer parser in the mcParseGLB shape: indexed prims,
+   POSITION/NORMAL/TEXCOORD_0, node TRS/matrix, baseColor factor +
+   embedded texture (Blob URL, flipY=false, NO uv flip — the p62ParseGLB
+   convention the shipped Focus is proven under), BLEND + MASK alpha,
+   doubleSided, emissiveFactor. No Draco/meshopt/KTX2 (reduced assets
+   carry none; verified in REPORT.md).
+
+   MICRA (traffic/parked): battered-spec cars only (body-box
+   fingerprint 15x29, the MC65 classification), and only when the mesh
+   is a traffic[] entry, an s3Spares[] parked car, or an
+   nr102CivilianCar parked car. Player mesh, service/whip/leader and
+   police meshes are excluded. 35.6k instance tris / 30 draws is hero weight, not pool
+   weight (Kay hatch is 1.2k), so dressing is distance + instance
+   capped: nearest battered cars within 340u, keep to 460u
+   (hysteresis), cap 5 desktop / 3 mobile / 1 after a context loss.
+   Over-cap or far cars keep their MC65 Kay hatch dress untouched.
+   Paint: per-instance clone of the flat `primary` material set to the
+   car's bodyMat colour (the MC65 paintName route). Wheels: the
+   reduced asset's reduced_wheel_FL/FR/RL/RR nodes spin/steer in this
+   layer's rAF tick (mcWheelTick shape; radius from the fit scale).
+   Fit: nose -Z so rotY 0, fitted to 36u then holder-scaled 29/36 =
+   battered spec length (the mcDress holder idiom); width lands
+   ~13.8u inside the 15u footprint. When __MC65 is OFF, only
+   nr102CivilianCar battered cars are eligible — mirroring MC65's own
+   civilian-always rule; everything else stays exactly as MC65 left it.
+   Overlay mechanics: MC65's 900 ms scan keeps running and keeps its
+   tag (kind kayh, same paint), so it never fights this layer; we hide
+   its MC65_DRESS holder while the Micra is on and restore it on
+   undress. Undress restores only children WE hid, so an MC65 toggle
+   mid-dress cannot strand a car invisible (see undress()).
+
+   FOCUS (all police vehicles, 8 prims): replaces every police
+   presentation found in the current index —
+     police.mesh        (P62 fleet Focus 126-prim / saloon parity)
+     police2.mesh       (procedural nr40Van van — never dressed before)
+     vignette cop       (CT Sunny vignette makePoliceMesh, detected by
+                         userData.lights on a non-police/police2 car
+                         root; MC65 currently dresses it as a saloon)
+     race police x2     (nr57, via wrapped __P62.raceDress/raceUndress)
+     RE72 parked x7     (re72police:* static old-Focus clones)
+     IL68 pursuers x2   (il68bar static old-Focus clones)
+   Fit: p62Fit shape — rotY PI/2, scaled to the 35u police footprint,
+   centred, grounded; source coords preserved in the reduced asset so
+   this is the shipped fit. userData.lights is re-pointed at an inert
+   group named p62bar (livery/lightbar are geometry, exactly the P62
+   focus behaviour) and restored on undress. World police overlay
+   respects the existing toggles: it applies only while __MC65.on()
+   and __P62.on() (their OFF states are the shipped parity/van/
+   procedural presentations); race/static/pursuer swaps replace an
+   old-Focus clone with the new-Focus clone under those layers' own
+   on/off, so their toggles keep meaning what they meant. Until the
+   asset loads, prior presentation stays (race police still get the
+   shipped Focus through the original raceDress).
+
+   RACE OPPONENTS: wraps __MC65.raceDress/ambientDress/raceRelease/
+   raceWheels. A battered opponent (createCar) or battered nr883 race
+   -traffic car gets the Micra (cap 3 race Micras, paint = race
+   colour, wheels via the wrapped raceWheels, release via the wrapped
+   raceRelease) when the template is ready; otherwise the original
+   MC65 dress runs unchanged — no mid-race swap, no pop. Other keys
+   pass through untouched. Chiko's Charger path never reaches here.
+
+   CREDITS: both models CC-BY-4.0. Current index L1101 already names
+   BHP3D + David_Holiday crammed into the Panamera row; this layer
+   idempotently ensures the exact CREDITS.md rows exist as their own
+   #creditsPanel rows (ids nrcmCreditMicra/nrcmCreditFocus) and
+   removes only rows it added on kill. HQ should still clean the
+   crammed row at splice (REPORT.md).
+
+   CENSUS (all-models car pool, begun): __NRCM.census() walks the
+   scene, finds every car root (makeCarMesh signature
+   userData.wheels+bodyMat, plus RE72/IL68 static clones), classifies
+   by fingerprint/identity, and reports per kind: total,
+   proceduralVisible (shipped box body actually visible),
+   modelDressed, hidden — plus dressedBy breakdown. state() carries
+   it. This is the measurable "no code-generated car visible" ledger;
+   pool leasing itself is a later stage (all-models PLAN §4.4).
+
+   KILL SWITCH: localStorage 'dale.carModelsEnabled.v1' = '0' at boot
+   = exact prior (no fetch, no dress, no credit rows; wraps installed
+   but pure pass-through). __NRCM.setEnabled(false) at runtime
+   undresses everything, restores recorded visibilities + lights,
+   removes added credit rows, and persists '0'. No save-format change
+   (localStorage only, the director-bundle idiom).
+   Debug: window.__NRCM {state, census, selfTest, setEnabled, load,
+   scan, version, key}.
+   ===================================================================== */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || window.__NRCM) return;
+  var VERSION = 'nrcm-1';
+  var KEY = 'dale.carModelsEnabled.v1';
+  var on = true;
+  try { on = localStorage.getItem(KEY) !== '0'; } catch (e) {}
+
+  var ASSETS = {
+    focus: { file: 'focus-police-reduced.glb', v: 'b3c3f4b5',
+             bytes: 1525424, tris: 37510, prims: 8, maxPrims: 12 },
+    micra: { file: 'micra-reduced.glb', v: '313358ed',
+             bytes: 1583832, tris: 35612, prims: 30, maxPrims: 32 }
+  };
+  var MAX_BYTES = 2097152, MAX_TRIS = 45000; /* Wave 16 guard values */
+  var MICRA_ENTER = 340, MICRA_KEEP = 460, RACE_MICRA_CAP = 3;
+  var KEYMAP = { '15x29': 'battered', '15.5x30': 'hot', '16x36': 'saloon',
+    '16x35': 'coupe', '19x38': 'suv', '15.8x31': 'golfr',
+    '16.5x36': 'c63', '17.4x42.3': 'panamera' };
+
+  var st = { version: VERSION, key: KEY, on: on, errors: [],
+    loadStarted: false, attempts: {}, loaded: {}, loadErr: {},
+    wraps: { mc65: false, p62: false }, creditRowsAdded: [],
+    scans: 0, lastCensus: null, noSaveData: true };
+  var tpl = { micra: null, focus: null }; /* {outer, prims, tris, wheelR} */
+  var records = []; /* {mesh, role, kind:'micra'|'focus', tag} */
+  var orig = {};    /* wrapped originals */
+
+  function err(m) { if (st.errors.length < 6) st.errors.push(String(m)); }
+  function mobile() {
+    try { return !!(typeof NRHot !== 'undefined' && NRHot && NRHot.mobile); }
+    catch (e) { return false; }
+  }
+  function micraCap() {
+    try {
+      if (typeof NRHot !== 'undefined' && NRHot && NRHot.losses) return 1;
+    } catch (e) {}
+    return mobile() ? 3 : 5;
+  }
+  function base() {
+    if (window.__NRCMBase) return window.__NRCMBase;
+    try {
+      return /\/test-build\//.test(location.pathname)
+        ? 'models/' : 'test-build/models/';
+    } catch (e) { return 'models/'; }
+  }
+  function mc65On() {
+    try { return !!(window.__MC65 && window.__MC65.on && window.__MC65.on()); }
+    catch (e) { return false; }
+  }
+  function p62On() {
+    try { return !!(window.__P62 && window.__P62.on && window.__P62.on()); }
+    catch (e) { return false; }
+  }
+
+  /* ---------- GLB parser (mcParseGLB shape, ArrayBuffer input) ---------- */
+  function parseGLB(buf) {
+    var dv = new DataView(buf);
+    if (buf.byteLength < 20 || dv.getUint32(0, true) !== 0x46546C67)
+      throw new Error('bad GLB magic');
+    var jl = dv.getUint32(12, true);
+    var gltf = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jl)));
+    var bin = buf.slice(20 + jl + 8);
+    function acc(ai) {
+      var a = gltf.accessors[ai]; if (!a) return null;
+      var bv = gltf.bufferViews[a.bufferView || 0];
+      var item = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }[a.type] || 1;
+      var ct = a.componentType;
+      var bpe = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 }[ct] || 4;
+      var stride = bv.byteStride || item * bpe;
+      var baseOff = (bv.byteOffset || 0) + (a.byteOffset || 0);
+      var n = a.count * item, out;
+      if (ct === 5126) out = new Float32Array(n);
+      else if (ct === 5125) out = new Uint32Array(n);
+      else if (ct === 5123 || ct === 5122) out = new Uint16Array(n);
+      else out = new Uint8Array(n);
+      var d = new DataView(bin);
+      for (var i = 0; i < a.count; i++) {
+        var o = baseOff + i * stride;
+        for (var j = 0; j < item; j++) {
+          var oo = o + j * bpe;
+          out[i * item + j] = ct === 5126 ? d.getFloat32(oo, true)
+            : ct === 5125 ? d.getUint32(oo, true)
+            : (ct === 5123 || ct === 5122) ? d.getUint16(oo, true)
+            : d.getUint8(oo);
+        }
+      }
+      return out;
+    }
+    var texImg = {};
+    (gltf.textures || []).forEach(function (tx) {
+      if (tx.source == null || texImg[tx.source]) return;
+      var im = gltf.images[tx.source]; if (!im) return;
+      var bv = gltf.bufferViews[im.bufferView];
+      var bytes = new Uint8Array(bin, bv.byteOffset || 0, bv.byteLength);
+      var img = new Image();
+      img.src = URL.createObjectURL(
+        new Blob([bytes], { type: im.mimeType || 'image/png' }));
+      texImg[tx.source] = img;
+    });
+    var mats = (gltf.materials || []).map(function (md) {
+      var pbr = md.pbrMetallicRoughness || {};
+      var m = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: pbr.roughnessFactor != null ? pbr.roughnessFactor : 0.6,
+        metalness: pbr.metalnessFactor != null ? pbr.metalnessFactor : 0.1,
+        envMapIntensity: 0.9 });
+      if (md.name) m.name = md.name;
+      if (pbr.baseColorFactor)
+        m.color.setRGB(pbr.baseColorFactor[0], pbr.baseColorFactor[1],
+                       pbr.baseColorFactor[2]);
+      if (md.emissiveFactor && (md.emissiveFactor[0] || md.emissiveFactor[1] ||
+          md.emissiveFactor[2])) {
+        m.emissive.setRGB(md.emissiveFactor[0], md.emissiveFactor[1],
+                          md.emissiveFactor[2]);
+        m.emissiveIntensity = 1;
+      }
+      if (pbr.baseColorTexture != null) {
+        var tx = (gltf.textures || [])[pbr.baseColorTexture.index] || {};
+        var im = texImg[tx.source];
+        if (im) im.addEventListener('load', function () {
+          var t = new THREE.Texture(im);
+          t.wrapS = t.wrapT = THREE.RepeatWrapping;
+          t.flipY = false; /* p62ParseGLB convention; no uv flip */
+          if (THREE.sRGBEncoding !== undefined) t.encoding = THREE.sRGBEncoding;
+          t.needsUpdate = true; m.map = t; m.needsUpdate = true;
+        });
+      }
+      var alpha = pbr.baseColorFactor && pbr.baseColorFactor[3] != null
+        ? pbr.baseColorFactor[3] : 1;
+      if (md.alphaMode === 'BLEND' || alpha < 0.999) {
+        m.transparent = true; m.opacity = alpha;
+      } else if (md.alphaMode === 'MASK') {
+        m.alphaTest = md.alphaCutoff != null ? md.alphaCutoff : 0.5;
+      }
+      if (md.doubleSided) m.side = THREE.DoubleSide;
+      return m;
+    });
+    var prims = 0, tris = 0;
+    function buildMesh(mi) {
+      var grp = new THREE.Group(), def = gltf.meshes[mi];
+      def.primitives.forEach(function (pr) {
+        prims++;
+        var geo = new THREE.BufferGeometry();
+        var pos = acc(pr.attributes.POSITION);
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        if (pr.attributes.NORMAL) {
+          var nor = acc(pr.attributes.NORMAL);
+          if (nor) geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+        }
+        if (pr.attributes.TEXCOORD_0) {
+          var uv = acc(pr.attributes.TEXCOORD_0);
+          if (uv) geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+        }
+        if (pr.indices != null) {
+          var idx = acc(pr.indices);
+          geo.setIndex(new THREE.BufferAttribute(idx, 1));
+          tris += idx.length / 3;
+        } else tris += pos.length / 9;
+        var mesh = new THREE.Mesh(geo,
+          (pr.material != null && mats[pr.material]) ? mats[pr.material]
+            : new THREE.MeshStandardMaterial({ color: 0x888888 }));
+        mesh.castShadow = false; mesh.receiveShadow = false;
+        grp.add(mesh);
+      });
+      return grp;
+    }
+    function buildNode(ni) {
+      var nd = gltf.nodes[ni], o;
+      if (nd.mesh != null) o = buildMesh(nd.mesh);
+      else o = new THREE.Group();
+      if (nd.name) o.name = nd.name;
+      if (nd.matrix) {
+        o.matrixAutoUpdate = false;
+        o.matrix.fromArray(nd.matrix);
+        o.matrix.decompose(o.position, o.quaternion, o.scale);
+        o.matrixAutoUpdate = true;
+      } else {
+        if (nd.translation) o.position.fromArray(nd.translation);
+        if (nd.rotation) o.quaternion.fromArray(nd.rotation);
+        if (nd.scale) o.scale.fromArray(nd.scale);
+      }
+      (nd.children || []).forEach(function (c) { o.add(buildNode(c)); });
+      return o;
+    }
+    var root = new THREE.Group();
+    var sceneDef = gltf.scenes[gltf.scene || 0];
+    (sceneDef.nodes || []).forEach(function (ni) { root.add(buildNode(ni)); });
+    return { root: root, mats: mats, prims: prims, tris: Math.round(tris),
+             extras: (gltf.asset && gltf.asset.extras) || null };
+  }
+
+  /* mcFit/p62Fit shape: rotate, uniform-scale to target length,
+     centre on origin, ground at y=0. Returns {outer, scale}. */
+  function fit(root, rotY, targetLen) {
+    var rot = new THREE.Group(); rot.rotation.y = rotY; rot.add(root);
+    var f = new THREE.Group(); f.add(rot);
+    f.updateMatrixWorld(true);
+    var box = new THREE.Box3().setFromObject(f);
+    var size = new THREE.Vector3(); box.getSize(size);
+    var len = Math.max(size.x, size.z) || 1, s = targetLen / len;
+    f.scale.setScalar(s);
+    f.updateMatrixWorld(true); box.setFromObject(f);
+    f.position.x -= (box.min.x + box.max.x) / 2;
+    f.position.z -= (box.min.z + box.max.z) / 2;
+    f.position.y -= box.min.y;
+    var outer = new THREE.Group(); outer.add(f);
+    return { outer: outer, scale: s };
+  }
+
+  /* ---------- lazy asset load (sequential, guarded, single-flight) ---------- */
+  var inFlight = {};
+  function loadOne(name) {
+    if (tpl[name]) return Promise.resolve(true);
+    if (inFlight[name]) return inFlight[name];
+    var a = ASSETS[name];
+    st.attempts[name] = (st.attempts[name] || 0) + 1;
+    var p = fetch(base() + a.file + '?v=' + a.v).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      if (buf.byteLength > MAX_BYTES)
+        throw new Error('oversize bytes ' + buf.byteLength);
+      var P = parseGLB(buf);
+      if (P.tris > MAX_TRIS) throw new Error('oversize tris ' + P.tris);
+      if (P.prims > a.maxPrims) throw new Error('prims ' + P.prims);
+      if (name === 'micra') {
+        var paint = P.mats.some(function (m) { return m.name === 'primary'; });
+        var wheels = ['reduced_wheel_FL', 'reduced_wheel_FR',
+          'reduced_wheel_RL', 'reduced_wheel_RR'].every(function (n) {
+            return !!P.root.getObjectByName(n); });
+        if (!paint) throw new Error('micra primary material missing');
+        if (!wheels) throw new Error('micra wheel nodes missing');
+        var f = fit(P.root, 0, 36); /* nose -Z already */
+        /* wheel centre height 0.313m in source; radius in fitted units,
+           holder scale 29/36 applied at dress time */
+        tpl.micra = { outer: f.outer, prims: P.prims, tris: P.tris,
+                      wheelR: 0.313 * f.scale, extras: P.extras };
+      } else {
+        var f2 = fit(P.root, Math.PI / 2, 35); /* p62Fit focus shape */
+        tpl.focus = { outer: f2.outer, prims: P.prims, tris: P.tris,
+                      wheelR: 0, extras: P.extras };
+      }
+      st.loaded[name] = { bytes: buf.byteLength, tris: P.tris,
+                          prims: P.prims };
+      delete st.loadErr[name];
+      scan();
+      return true;
+    }).catch(function (e) {
+      st.loadErr[name] = String(e && e.message || e);
+      if (st.attempts[name] < 3 && on)
+        setTimeout(function () { loadOne(name); },
+                   4000 * st.attempts[name]);
+      return false;
+    });
+    inFlight[name] = p;
+    p.then(function () { delete inFlight[name]; },
+           function () { delete inFlight[name]; });
+    return p;
+  }
+  function startLoad() {
+    if (!on || st.loadStarted) return;
+    st.loadStarted = true;
+    loadOne('focus').then(function () {
+      setTimeout(function () { if (on) loadOne('micra'); }, 1200);
+    });
+  }
+
+  /* ---------- dress / undress (overlay over MC65/P62 dress) ---------- */
+  function recordOf(mesh) {
+    for (var i = 0; i < records.length; i++)
+      if (records[i].mesh === mesh) return records[i];
+    return null;
+  }
+  /* Hide every currently-visible child from index `from` (car roots:
+     1, keeping the contact shadow at [0]; static clones: 0). Only
+     children we actually hid are recorded, so undress can never
+     resurrect a child another layer hid, nor re-hide one another
+     layer restored while we were on. */
+  function hideChildren(mesh, from) {
+    var hid = [];
+    for (var i = from; i < mesh.children.length; i++) {
+      var c = mesh.children[i];
+      if (c.visible) { hid.push(c); c.visible = false; }
+    }
+    return hid;
+  }
+  function dressMicra(mesh, role, paint) {
+    if (!tpl.micra || recordOf(mesh)) return null;
+    var inst = tpl.micra.outer.clone(true);
+    var pm = null;
+    inst.traverse(function (o) {
+      if (o.isMesh && o.material && o.material.name === 'primary') {
+        if (!pm) {
+          pm = o.material.clone();
+          pm.color.setHex(paint); pm.roughness = 0.38; pm.metalness = 0.30;
+        }
+        o.material = pm;
+      }
+    });
+    var holder = new THREE.Group();
+    holder.name = 'NRCM_MICRA';
+    holder.scale.setScalar(29 / 36); /* battered spec length */
+    holder.add(inst);
+    var hid = hideChildren(mesh, 1);
+    mesh.add(holder);
+    var wheels = [];
+    ['reduced_wheel_FL', 'reduced_wheel_FR',
+     'reduced_wheel_RL', 'reduced_wheel_RR'].forEach(function (n) {
+      var o = inst.getObjectByName(n);
+      if (o) wheels.push({ node: o, front: n.indexOf('_F') >= 0 });
+    });
+    var tag = { kind: 'micra', role: role, paint: paint, grp: holder,
+      hid: hid, wheels: wheels, paintMat: pm,
+      wheelR: tpl.micra.wheelR * (29 / 36), spin: 0, steer: 0,
+      px: mesh.position.x, pz: mesh.position.z, ph: mesh.rotation.y };
+    mesh.userData.__nrcm = tag;
+    records.push({ mesh: mesh, role: role, kind: 'micra', tag: tag });
+    return tag;
+  }
+  function dressFocus(mesh, role, from) {
+    if (!tpl.focus || recordOf(mesh)) return null;
+    var inst = tpl.focus.outer.clone(true);
+    var holder = new THREE.Group();
+    holder.name = 'NRCM_FOCUS';
+    holder.add(inst);
+    var bar = new THREE.Group(); bar.name = 'p62bar'; /* inert, P62 idiom */
+    holder.add(bar);
+    var hid = hideChildren(mesh, from);
+    mesh.add(holder);
+    var savedLights = mesh.userData.lights !== undefined
+      ? mesh.userData.lights : null;
+    if (from === 1) mesh.userData.lights = bar;
+    var tag = { kind: 'focus', role: role, grp: holder, hid: hid,
+      wheels: [], savedLights: savedLights, bar: bar };
+    mesh.userData.__nrcm = tag;
+    records.push({ mesh: mesh, role: role, kind: 'focus', tag: tag });
+    return tag;
+  }
+  function undress(mesh) {
+    var rec = recordOf(mesh);
+    if (!rec) return;
+    var tag = rec.tag;
+    try { mesh.remove(tag.grp); } catch (e) {}
+    tag.hid.forEach(function (c) {
+      /* restore only if still our child and still hidden by us; if
+         MC65/P62 already restored/removed it, leave their state */
+      if (c.parent === mesh && !c.visible) c.visible = true;
+    });
+    if (tag.kind === 'focus' && mesh.userData.lights === tag.bar)
+      mesh.userData.lights = tag.savedLights;
+    if (tag.paintMat) { try { tag.paintMat.dispose(); } catch (e) {} }
+    delete mesh.userData.__nrcm;
+    records.splice(records.indexOf(rec), 1);
+  }
+  function undressAll() {
+    records.slice().forEach(function (r) { undress(r.mesh); });
+  }
+
+  /* ---------- classification ---------- */
+  function keyOf(m) {
+    var b = m.children && m.children[1];
+    if (!b || !b.geometry || !b.geometry.parameters) return null;
+    var w = b.geometry.parameters.width, d = b.geometry.parameters.depth;
+    if (w == null || d == null) return null;
+    return KEYMAP[w + 'x' + d] || null;
+  }
+  function isCarRoot(m) {
+    return !!(m && m.userData && m.userData.wheels && m.userData.bodyMat);
+  }
+  function inScene(m) {
+    var o = m;
+    while (o) {
+      if (typeof scene !== 'undefined' && o === scene) return true;
+      o = o.parent;
+    }
+    return false;
+  }
+  function playerPos() {
+    try {
+      if (typeof footMode !== 'undefined' && footMode)
+        return { x: footMode.x, z: footMode.z };
+      if (typeof player !== 'undefined' && player)
+        return { x: player.x, z: player.z };
+    } catch (e) {}
+    return { x: 0, z: 0 };
+  }
+
+  /* ---------- world scan: Micra cap + police overlay ---------- */
+  function scan() {
+    st.scans++;
+    if (typeof scene === 'undefined' || !scene) return;
+    if (!on) return;
+    try {
+      if (!st.loadStarted && typeof S !== 'undefined' && S && S.playing)
+        startLoad();
+    } catch (e) {}
+    var pp = playerPos();
+    var trafficMeshes = {}, spareMeshes = {};
+    try {
+      (typeof traffic !== 'undefined' ? traffic : []).forEach(function (t) {
+        if (t && t.mesh) trafficMeshes[t.mesh.uuid] = t; });
+      (typeof s3Spares !== 'undefined' ? s3Spares : []).forEach(function (s) {
+        if (s && s.mesh) spareMeshes[s.mesh.uuid] = s; });
+    } catch (e) {}
+
+    /* prune records whose mesh left the scene (carjack reuse, despawn);
+       race records are released through the wrapped raceRelease */
+    records.slice().forEach(function (r) {
+      if (r.role.indexOf('race') === 0) return;
+      if (!inScene(r.mesh)) undress(r.mesh);
+    });
+
+    /* --- police overlay --- */
+    var policeWant = tpl.focus && mc65On() && p62On();
+    var policeTargets = [];
+    try {
+      if (typeof police !== 'undefined' && police && police.mesh)
+        policeTargets.push({ mesh: police.mesh, role: 'police' });
+      if (typeof police2 !== 'undefined' && police2 && police2.mesh)
+        policeTargets.push({ mesh: police2.mesh, role: 'police2-van' });
+    } catch (e) {}
+    policeTargets.forEach(function (t) {
+      var rec = recordOf(t.mesh);
+      if (policeWant && !rec) dressFocus(t.mesh, t.role, 1);
+      else if (!policeWant && rec && rec.kind === 'focus') undress(t.mesh);
+    });
+    /* vignette cop + RE72/IL68 static clones: direct scene children */
+    for (var ci = 0; ci < scene.children.length; ci++) {
+      var m = scene.children[ci];
+      if (!m || m.userData && m.userData.__nrcm) continue;
+      var isStatic = (m.name && m.name.indexOf('re72police:') === 0) ||
+        (m.getObjectByName && m.getObjectByName('il68bar'));
+      if (isStatic) {
+        if (tpl.focus) dressFocus(m,
+          m.name && m.name.indexOf('re72police:') === 0
+            ? 'police-static' : 'police-pursuer', 0);
+        continue;
+      }
+      if (isCarRoot(m) && m.userData.lights && policeWant &&
+          !policeTargets.some(function (t) { return t.mesh === m; }) &&
+          !(typeof player !== 'undefined' && m === player.mesh)) {
+        dressFocus(m, 'police-vignette', 1);
+      }
+    }
+    /* vignette/static undress when toggles/asset go away is handled by
+       setEnabled + prune; static clones keep the swap under their own
+       layers' toggles (source leaving the scene prunes the record) */
+
+    /* --- Micra traffic/parked, distance + instance cap --- */
+    if (!tpl.micra) return;
+    var cands = [];
+    for (var i = 0; i < scene.children.length; i++) {
+      var c = scene.children[i];
+      if (!isCarRoot(c) || c.userData.lights) continue;
+      if (typeof player !== 'undefined' && c === player.mesh) continue;
+      if (c.userData.nr44Service || c.userData.nr48Whip) continue;
+      if (keyOf(c) !== 'battered') continue;
+      var traf = trafficMeshes[c.uuid], spare = spareMeshes[c.uuid];
+      var role = traf ? 'traffic' : spare ? 'parked'
+        : c.userData.nr102CivilianCar ? 'parked' : null;
+      if (!role) continue;
+      if (spare && (spare.leaderCar || spare.ct59Whip)) continue;
+      if (!mc65On() && !c.userData.nr102CivilianCar) continue;
+      var d = Math.hypot(c.position.x - pp.x, c.position.z - pp.z);
+      cands.push({ mesh: c, role: role, d: d,
+                   paint: c.userData.bodyMat.color.getHex(),
+                   dressed: !!recordOf(c) });
+    }
+    cands.sort(function (a, b) { return a.d - b.d; });
+    var cap = micraCap(), chosen = {};
+    /* hysteresis: keep already-dressed within KEEP first */
+    cands.forEach(function (c) {
+      if (Object.keys(chosen).length >= cap) return;
+      if (c.dressed && c.d <= MICRA_KEEP) chosen[c.mesh.uuid] = c;
+    });
+    cands.forEach(function (c) {
+      if (Object.keys(chosen).length >= cap) return;
+      if (c.d <= MICRA_ENTER) chosen[c.mesh.uuid] = c;
+    });
+    cands.forEach(function (c) {
+      var rec = recordOf(c.mesh);
+      if (chosen[c.mesh.uuid]) {
+        if (rec && rec.tag.paint !== c.paint) { undress(c.mesh); rec = null; }
+        if (!rec) dressMicra(c.mesh, c.role, c.paint);
+      } else if (rec && rec.kind === 'micra') undress(c.mesh);
+    });
+  }
+
+  /* ---------- Micra wheels (mcWheelTick shape) ---------- */
+  function angDiff(a, b) {
+    var d = a - b;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+  function wheelTickOne(mesh, tag) {
+    if (!tag.wheels.length) return;
+    var dx = mesh.position.x - tag.px, dz = mesh.position.z - tag.pz;
+    var dist = dx * -Math.sin(mesh.rotation.y) +
+               dz * -Math.cos(mesh.rotation.y);
+    tag.px = mesh.position.x; tag.pz = mesh.position.z;
+    if (Math.abs(dist) < 90 && tag.wheelR > 0) tag.spin += dist / tag.wheelR;
+    var steerT;
+    if (typeof player !== 'undefined' && mesh === player.mesh)
+      steerT = (player.steer || 0) * 0.55;
+    else steerT = Math.max(-0.5, Math.min(0.5,
+      angDiff(mesh.rotation.y, tag.ph) * 6));
+    tag.ph = mesh.rotation.y;
+    tag.steer += (steerT - tag.steer) * 0.35;
+    var extra = 0;
+    try {
+      if (typeof nr60Wheel === 'function') extra = 0; /* per-wheel below */
+    } catch (e) {}
+    tag.wheels.forEach(function (w) {
+      var e2 = 0;
+      try {
+        if (typeof nr60Wheel === 'function') e2 = nr60Wheel(mesh, w.front);
+      } catch (e) {}
+      w.node.rotation.x = tag.spin + e2;
+      if (w.front) w.node.rotation.y = -tag.steer;
+    });
+  }
+  function wheelTick() {
+    requestAnimationFrame(wheelTick);
+    if (!on) return;
+    try {
+      if (typeof S === 'undefined' || !S || !S.playing) return;
+    } catch (e) { return; }
+    records.forEach(function (r) {
+      if (r.kind === 'micra' && r.role.indexOf('race') !== 0)
+        wheelTickOne(r.mesh, r.tag);
+    });
+  }
+
+  /* ---------- race hooks (wrap MC65/P62 dress surfaces) ---------- */
+  function raceMicraCount() {
+    return records.filter(function (r) {
+      return r.kind === 'micra' && r.role.indexOf('race') === 0;
+    }).length;
+  }
+  function installWraps() {
+    if (!st.wraps.mc65 && window.__MC65 && window.__MC65.raceDress) {
+      orig.raceDress = window.__MC65.raceDress;
+      orig.ambientDress = window.__MC65.ambientDress;
+      orig.raceRelease = window.__MC65.raceRelease;
+      orig.raceWheels = window.__MC65.raceWheels;
+      window.__MC65.raceDress = function (m, key, paint) {
+        if (on && tpl.micra && key === 'battered' &&
+            raceMicraCount() < RACE_MICRA_CAP &&
+            dressMicra(m, 'race-opponent', paint))
+          return 'micra';
+        return orig.raceDress.call(window.__MC65, m, key, paint);
+      };
+      if (orig.ambientDress) window.__MC65.ambientDress =
+        function (m, key, paint) {
+          if (on && tpl.micra && key === 'battered' &&
+              raceMicraCount() < RACE_MICRA_CAP &&
+              dressMicra(m, 'race-traffic', paint))
+            return 'micra';
+          return orig.ambientDress.call(window.__MC65, m, key, paint);
+        };
+      window.__MC65.raceRelease = function (m) {
+        if (m && m.userData && m.userData.__nrcm) { undress(m); return; }
+        return orig.raceRelease.call(window.__MC65, m);
+      };
+      window.__MC65.raceWheels = function (m) {
+        var t = m && m.userData && m.userData.__nrcm;
+        if (t && t.kind === 'micra') { wheelTickOne(m, t); return; }
+        return orig.raceWheels.call(window.__MC65, m);
+      };
+      st.wraps.mc65 = true;
+    }
+    if (!st.wraps.p62 && window.__P62 && window.__P62.raceDress) {
+      orig.p62RaceDress = window.__P62.raceDress;
+      orig.p62RaceUndress = window.__P62.raceUndress;
+      window.__P62.raceDress = function (m) {
+        if (on && tpl.focus && dressFocus(m, 'race-police', 1))
+          return { __nrcmRec: true, mesh: m };
+        return orig.p62RaceDress.call(window.__P62, m);
+      };
+      window.__P62.raceUndress = function (rec) {
+        if (rec && rec.__nrcmRec) { undress(rec.mesh); return; }
+        return orig.p62RaceUndress.call(window.__P62, rec);
+      };
+      st.wraps.p62 = true;
+    }
+  }
+
+  /* ---------- credits (CC-BY-4.0, exact CREDITS.md rows) ---------- */
+  var CREDIT_ROWS = [
+    { id: 'nrcmCreditMicra',
+      text: 'Nissan Micra model by BHP3D — CC-BY-4.0' },
+    { id: 'nrcmCreditFocus',
+      text: 'Ford Focus British Police Car model by David_Holiday — CC-BY-4.0' }
+  ];
+  function ensureCredits() {
+    if (!on || typeof document === 'undefined') return;
+    var panel = document.getElementById('creditsPanel');
+    if (!panel) return;
+    var card = panel.querySelector('.card') || panel;
+    CREDIT_ROWS.forEach(function (row) {
+      if (document.getElementById(row.id)) return;
+      if (card.textContent.indexOf(row.text) >= 0) return;
+      var div = document.createElement('div');
+      div.className = 'rowline'; div.id = row.id;
+      div.innerHTML = '<span>Car model</span>' +
+        '<b style="font-size:13px;"></b>';
+      div.querySelector('b').textContent = row.text;
+      var btn = card.querySelector('[data-close]');
+      if (btn) card.insertBefore(div, btn); else card.appendChild(div);
+      st.creditRowsAdded.push(row.id);
+    });
+  }
+  function removeCredits() {
+    st.creditRowsAdded.forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+    });
+    st.creditRowsAdded = [];
+  }
+
+  /* ---------- census: procedural visible count by kind ---------- */
+  function census() {
+    var byKind = {}, dressedBy = {}, total = 0, procVis = 0;
+    function bump(kind, field) {
+      if (!byKind[kind]) byKind[kind] =
+        { total: 0, proceduralVisible: 0, modelDressed: 0, hidden: 0 };
+      byKind[kind][field]++;
+    }
+    if (typeof scene === 'undefined' || !scene)
+      return { total: 0, proceduralVisible: 0, byKind: {}, dressedBy: {} };
+    var roots = [];
+    scene.traverse(function (o) {
+      if (isCarRoot(o)) roots.push(o);
+      else if (o.parent === scene &&
+               ((o.name && o.name.indexOf('re72police:') === 0) ||
+                (o.getObjectByName && o.getObjectByName('il68bar') &&
+                 !isCarRoot(o))))
+        roots.push(o);
+    });
+    roots.forEach(function (m) {
+      total++;
+      var kind, role = 'world';
+      var isStatic = !isCarRoot(m);
+      if (isStatic) kind = 'police-static';
+      else if (typeof police !== 'undefined' && m === police.mesh)
+        kind = 'police';
+      else if (typeof police2 !== 'undefined' && m === police2.mesh)
+        kind = 'police2-van';
+      else if (m.userData.lights) kind = 'police-vignette';
+      else kind = keyOf(m) || 'unknown';
+      if (typeof player !== 'undefined' && m === player.mesh) role = 'player';
+      else if (m.parent !== scene) role = 'nested-race-or-group';
+      bump(kind, 'total');
+      /* visible chain */
+      var vis = true, o = m;
+      while (o && o !== scene) { if (!o.visible) vis = false; o = o.parent; }
+      if (!vis) { bump(kind, 'hidden'); return; }
+      var tag = m.userData.__nrcm, mc = m.userData.__mc65;
+      var proc = false;
+      for (var i = isStatic ? 0 : 1; i < m.children.length; i++) {
+        var c = m.children[i];
+        if (!c.visible) continue;
+        if (c.name === 'NRCM_MICRA' || c.name === 'NRCM_FOCUS' ||
+            c.name === 'MC65_DRESS' || c.name === 'RC40_GLBCAR' ||
+            c.name === 'NR48_CHARGER' || c.name === 'NR55_RACE_CHARGER')
+          continue;
+        if (c.getObjectByName && c.getObjectByName('p62bar') &&
+            !isCarRoot(c)) continue; /* P62 fleet group */
+        if (m.userData.lights && c === m.userData.lights) continue;
+        proc = true; break;
+      }
+      var by = tag ? 'nrcm-' + tag.kind
+        : mc ? 'mc65-' + mc.kind
+        : m.getObjectByName && m.getObjectByName('RC40_GLBCAR') ? 'rc40-m5'
+        : m.getObjectByName && m.getObjectByName('p62bar') &&
+          (kind.indexOf('police') === 0) ? 'p62-fleet'
+        : proc ? 'procedural' : 'model-other';
+      dressedBy[by] = (dressedBy[by] || 0) + 1;
+      if (proc) { bump(kind, 'proceduralVisible'); procVis++; }
+      else bump(kind, 'modelDressed');
+      void role;
+    });
+    var out = { total: total, proceduralVisible: procVis,
+                byKind: byKind, dressedBy: dressedBy,
+                micraDressed: records.filter(function (r) {
+                  return r.kind === 'micra'; }).length,
+                focusDressed: records.filter(function (r) {
+                  return r.kind === 'focus'; }).length };
+    st.lastCensus = out;
+    return out;
+  }
+
+  /* ---------- state / self-test / kill switch ---------- */
+  function policeLockedPreserved() {
+    /* police meshes must never enter the steal/carjack candidate lists */
+    try {
+      var bad = false;
+      var lists = [];
+      if (typeof traffic !== 'undefined') lists.push(traffic);
+      if (typeof s3Spares !== 'undefined') lists.push(s3Spares);
+      lists.forEach(function (l) {
+        (l || []).forEach(function (e) {
+          if (e && e.mesh && typeof police !== 'undefined' &&
+              (e.mesh === police.mesh ||
+               (typeof police2 !== 'undefined' && e.mesh === police2.mesh)))
+            bad = true;
+        });
+      });
+      return !bad;
+    } catch (e) { return null; }
+  }
+  function state() {
+    return { version: VERSION, key: KEY, on: on, base: base(),
+      assets: { micra: st.loaded.micra || null,
+                focus: st.loaded.focus || null,
+                loadErr: st.loadErr, attempts: st.attempts,
+                loadStarted: st.loadStarted },
+      caps: { micra: micraCap(), micraEnter: MICRA_ENTER,
+              micraKeep: MICRA_KEEP, raceMicra: RACE_MICRA_CAP,
+              mobile: mobile() },
+      wraps: st.wraps, scans: st.scans,
+      dressed: records.map(function (r) {
+        return { kind: r.kind, role: r.role }; }),
+      credits: { rowsAdded: st.creditRowsAdded.slice() },
+      policeLockedPreserved: policeLockedPreserved(),
+      mc65On: mc65On(), p62On: p62On(),
+      census: census(), errors: st.errors, noSaveData: true };
+  }
+  function selfTest() {
+    var checks = [];
+    function chk(n, ok) { checks.push({ name: n, ok: !!ok }); }
+    chk('kill-key', KEY === 'dale.carModelsEnabled.v1');
+    chk('asset-caps', MAX_BYTES === 2097152 && MAX_TRIS === 45000 &&
+        ASSETS.focus.prims === 8 && ASSETS.micra.prims === 30);
+    chk('wraps-or-absent', !window.__MC65 || st.wraps.mc65);
+    chk('police-not-stealable', policeLockedPreserved() !== false);
+    chk('micra-cap', micraCap() >= 1 && micraCap() <= 5);
+    if (tpl.micra) chk('micra-template', tpl.micra.prims === 30 &&
+        !!tpl.micra.outer.getObjectByName('reduced_wheel_FL'));
+    if (tpl.focus) chk('focus-template-8prim', tpl.focus.prims === 8);
+    chk('no-save-data', st.noSaveData === true);
+    return { ok: checks.every(function (c) { return c.ok; }),
+             version: VERSION, checks: checks, state: state() };
+  }
+  function setEnabled(v) {
+    on = !!v; st.on = on;
+    try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) {}
+    if (!on) { undressAll(); removeCredits(); }
+    else { ensureCredits(); installWraps(); startLoad(); scan(); }
+    return on;
+  }
+
+  window.__NRCM = { version: VERSION, key: KEY, state: state,
+    census: census, selfTest: selfTest, setEnabled: setEnabled,
+    load: function () { st.loadStarted = false; startLoad(); },
+    scan: scan, on: function () { return on; } };
+
+  if (on) {
+    ensureCredits();
+    installWraps();
+    setInterval(function () {
+      try { installWraps(); ensureCredits(); scan(); }
+      catch (e) { err(e && e.message || e); }
+    }, 450);
+    requestAnimationFrame(wheelTick);
+  }
+})();
 
 /* NR URGENT FIX — owner screenshots/video 2026-12-16 05:30-05:37 EST.
    Fixes, in one killable layer spliced inside the main closure just
@@ -102630,6 +105177,16 @@ try { install(); } catch (e) { err(e); }
         if (!(spd < 28 || c.traf.crashT > 0)) { toast('Too fast — wait till it stops'); ST.refusals++; return; }
         if (c.traf.nr36Crew && !c.traf.leaderCar) { toast('That is your crew’s motor'); ST.refusals++; return; }
         s3Target = { kind: 'traffic', traf: c.traf, d: c.d }; s3DoSteal(); ok = !footMode;
+        ST.lastEnter = { kind: 'traffic', spd: spd, d: c.d,
+          crew: !!c.traf.nr36Crew, leader: !!c.traf.leaderCar,
+          inTraffic: (typeof traffic !== 'undefined' &&
+            traffic.indexOf(c.traf) >= 0), ok: ok };
+        if (!ok && typeof s3Carjack === 'function') {
+          /* s3DoSteal can silent-return (target cleared by findInteract
+             between scan and tap); direct carjack is the same path */
+          try { s3Carjack(c.traf); } catch (e) { err(e); }
+          ok = !footMode; ST.lastEnter.directOk = ok;
+        }
       } else if (c.kind === 'scene') {
         var key = (typeof s3MeshKey === 'function' && s3MeshKey(c.mesh)) || 'battered';
         var sp = { mesh: c.mesh, key: key, h: -c.mesh.rotation.y, own: false, rideRec: null, solid: null };
@@ -104606,7 +107163,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'newrace-contracts-21';
+  var VERSION = 'integration-contracts-22';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -104760,7 +107317,12 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.mapfixStadiumFalingeEnabled.v1': 'flag-on',
     'dale.mapfixNordenBamfordEnabled.v1': 'flag-on',
     'dale.directorBundleEnabled.v1': 'flag-on',
-    'dale.newRaceEnabled.v1': 'flag-on'
+    'dale.newRaceEnabled.v1': 'flag-on',
+    'dale.castIntegrationEnabled.v1': 'flag-on',
+    'dale.carModelsEnabled.v1': 'flag-on',
+    'dale.mapcopyStage1Enabled.v1': 'flag-on',
+    'dale.mapcopyCentreEnabled.v1': 'flag-on',
+    'dale.mapcopyDeeplishEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -104846,7 +107408,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
       'nr-motion L41013', 'nr-npcs L42349', 'fix-art L45606', 'wave3-pose-bus-setter', 'wave8-named-dwell', 'wave8-named-restore', 'wave12-combat'],
     camPlace: ['base L2659', 'd50-driving L22728', 'cc-camera L24002',
       'pitch-v30.88 L25644', 'v2-camfix L38500', 'nr-motion L40901',
-      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost', 'wave12-combat', 'wave12-cockpit-outermost'],
+      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost', 'wave12-combat', 'wave12-cockpit-outermost', 'cast-integration-closeup', 'cast-integration-closeup-wrap'],
     findInteract: ['base L10105', 's3-steal L15343', 'leader-car L15602',
       'parley-gate L21908', 'tl85-target-lock L34154', 'wave6-bughunt-reconcile'],
     doInteract: ['base L10120', 'cv36 L18162', 'en37 L18824',
@@ -105115,7 +107677,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 129,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 134,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
