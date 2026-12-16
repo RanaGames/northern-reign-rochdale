@@ -56710,7 +56710,8 @@ if(typeof scene!=='undefined'&&typeof camera!=='undefined'&&
   var DENIED = { panda: 'owner-excluded' };
   var NOT_INTEGRATED = {
     zara: 'supplied model rigged, not integrated — no stand-in',
-    salina: 'supplied model rigged, not integrated — no stand-in'
+    salina: 'supplied model rigged, not integrated — no stand-in',
+    tinder: 'held by owner — not in current build, no stand-in'
   };
   var KINDS = { player: 1, leader: 1, mate: 1, resident: 1, aunty: 1, crew: 1, staff: 1, officer: 1, rival: 1 };
 
@@ -78897,6 +78898,14 @@ try { install(); } catch (e) { err(e); }
 
 
           try {
+            if (root.__NRWave17People && root.__NRWave17People.bodyFor) {
+              var bound17 = root.__NRWave17People.bodyFor(id);
+              if (bound17 && fin(bound17.x) && fin(bound17.z)) {
+                return bound17;
+              }
+            }
+          } catch (e) {}
+          try {
             if (root.__CT59 && root.__CT59.state) {
               var fp = root.__CT59.state().figs;
               var key = slug(id);
@@ -78972,6 +78981,13 @@ try { install(); } catch (e) { err(e); }
           return null;
         },
         steerableFor: function (id, body, rec) {
+          try {
+            if (root.__NRWave17People &&
+                root.__NRWave17People.steerableFor) {
+              var seam17 = root.__NRWave17People.steerableFor(id, body);
+              if (seam17) return seam17;
+            }
+          } catch (e) {}
           if (rec.kind === 'leader') return { ok: true };
           if (rec.kind === 'aunty') {
             return { ok: false, reason: 'witness-static' };
@@ -97380,6 +97396,801 @@ try { install(); } catch (e) { err(e); }
   }, 500);
 })();
 
+
+/* Wave 17 Lane PEOPLE — cast/people completion seams.
+   Plain words: Wave 8 could only steer leaders, because no non-leader
+   named body was bound through a sanctioned seam (crew bodies are
+   CT59 closure-private, mates are invite-owned, aunties are static
+   witnesses). This module is that seam, and it does not fake the
+   rest: a lane that owns a real walker body binds it here with its
+   controller name, and only then does __NRNamedMove steer it to the
+   schedule place. Until a lane binds, findability says exactly why
+   not (annotated-closure-private etc.), never "travelling".
+   Guards: one body = one person (duplicate body/figure refused),
+   Panda owner-excluded, Zara/Salina/Tinder held with no stand-in
+   and no owner verdict yet, Sunny stays the labelled placeholder,
+   Ily's supplied model stays NOT integrated (audit below).
+   Cast combat deltas stay calibration-gated default OFF: this lane
+   adds the safe-enable criteria, it does not open the gate.
+   No timer, no geometry, no textures, no DOM, no save data. */
+(function () {
+  'use strict';
+  var VERSION = 'wave17-people-1';
+  var KILL_KEY = 'dale.wave17PeopleEnabled.v1';
+  var DENIED = { panda: 'owner-excluded' };
+  var HELD = {
+    zara: 'supplied model rigged, not integrated - no stand-in, no owner verdict',
+    salina: 'supplied model rigged, not integrated - no stand-in, no owner verdict',
+    tinder: 'held by owner - not in current build, no stand-in'
+  };
+  /* Ily audit (2026-12-15, files checked on disk): the supplied
+     rigged model exists locally (ily-rigged.glb 78,404,208 B,
+     body 1,766,844 tris) but there is NO published cast-preview
+     ily asset and NO mobile LOD, and no owner in-game closeup
+     verdict. Integrating it now would put a 78 MB / 1.77M-tri
+     parse on the phone path the Wave 16 LOD guard exists to stop.
+     So: seam + labelled status only. His procedural CT59 body,
+     label and white M5 stay exactly as shipped. */
+  var ILY_AUDIT = {
+    personId: 'ily',
+    bodyLive: 'procedural CT59 body (label ILY) + white M5, as shipped',
+    suppliedModel: 'rigged locally, NOT integrated',
+    suppliedBytes: 78404208,
+    suppliedBodyTris: 1766844,
+    publishedAsset: null,
+    mobileLod: null,
+    ownerCloseupVerdict: null,
+    integrateWhen: 'owner closeup verdict + published LOD within ' +
+      'Wave 16 caps (2097152 B / 45000 tris) + duplicate-body bind'
+  };
+  var SUNNY_LABEL = 'SUNNY (placeholder model - full-body pending)';
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function slug(any) {
+    var s = String(any == null ? '' : any).trim().toLowerCase()
+      .replace(/^(person|leader|mate|aunty|res|resident|crew|officer)[:_]/, '')
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (s === 'chico') s = 'chiko'; /* leader def id chico = Chiko */
+    return s;
+  }
+  function deniedReason(s) {
+    if (DENIED[s]) return 'denied-' + DENIED[s];
+    if (HELD[s]) return 'held-not-integrated';
+    return null;
+  }
+
+  /* Pure cast-gate criteria. Default OFF is the shipped truth;
+     opening needs every row, including an explicit owner closeup
+     verdict supplied by the caller - sandbox evidence alone can
+     never open it. */
+  function evaluateCastGate(ev) {
+    ev = ev || {};
+    var rows = [
+      { id: 'gate-default-off', ok: ev.gateOpen === false,
+        note: 'castCalibrated false at audit time' },
+      { id: 'pose-bus-core', ok: ev.poseBusCore === true,
+        note: 'pose-bus castDeltas core present' },
+      { id: 'cast-group-in-scene', ok: fin(ev.castGroups) &&
+          ev.castGroups >= 1,
+        note: 'at least one NRCastModel group (Chiko closeup)' },
+      { id: 'bones-known', ok: fin(ev.bones) && ev.bones > 0,
+        note: 'cast bone table non-empty' },
+      { id: 'chiko-loaded', ok: ev.chikoLoaded === true,
+        note: 'chiko cast asset loaded (lod on mobile, full desktop)' },
+      { id: 'owner-closeup-verdict',
+        ok: ev.ownerCloseupVerdict === true &&
+          typeof ev.closeupId === 'string' && ev.closeupId.length > 0,
+        note: 'owner saw the Chiko closeup and said the bind is right' }
+    ];
+    var missing = rows.filter(function (r) { return !r.ok; })
+      .map(function (r) { return r.id; });
+    return { canEnable: missing.length === 0, missing: missing,
+      rows: rows, defaultOff: true };
+  }
+
+  function create(env) {
+    env = env || {};
+    var root = env.root || null;
+    var enabled = env.enabled !== false;
+    var bindings = {}; /* slug -> {body, visual, controller, steerable, reason} */
+    var counts = { binds: 0, rebinds: 0, unbinds: 0,
+      refusedDuplicate: 0, refusedDenied: 0, refusedBadBody: 0,
+      gateRefusals: 0, gateOpens: 0, audits: 0, errors: 0 };
+    function host(name) {
+      try { return root ? root[name] : null; } catch (e) { return null; }
+    }
+    function visualOf(body) {
+      return (body && (body.fig || body.mesh || body.visual)) || null;
+    }
+    function bindBody(anyId, body, opts) {
+      opts = opts || {};
+      if (!enabled) return { ok: false, reason: 'disabled' };
+      var s = slug(anyId);
+      if (!s) { counts.refusedBadBody++;
+        return { ok: false, reason: 'bad-id' }; }
+      var deny = deniedReason(s);
+      if (deny) { counts.refusedDenied++;
+        return { ok: false, reason: deny, detail: DENIED[s] || HELD[s] }; }
+      if (!body || typeof body !== 'object' ||
+          !fin(body.x) || !fin(body.z)) {
+        counts.refusedBadBody++;
+        return { ok: false, reason: 'bad-body',
+          detail: 'body needs finite x/z; position is never invented' };
+      }
+      var controller = typeof opts.controller === 'string' &&
+        opts.controller ? opts.controller : null;
+      if (!controller) { counts.refusedBadBody++;
+        return { ok: false, reason: 'no-controller',
+          detail: 'binding lane must name itself as controller' }; }
+      var steerable = opts.steerable === true;
+      if (steerable && (!fin(body.tx) || !fin(body.tz))) {
+        counts.refusedBadBody++;
+        return { ok: false, reason: 'no-walker-target',
+          detail: 'steerable needs a walker with finite tx/tz' };
+      }
+      var visual = visualOf(body), other;
+      for (other in bindings) {
+        if (other === s) continue;
+        if (bindings[other].body === body) {
+          counts.refusedDuplicate++;
+          return { ok: false, reason: 'duplicate-body',
+            detail: 'body already bound to ' + other };
+        }
+        if (visual && bindings[other].visual === visual) {
+          counts.refusedDuplicate++;
+          return { ok: false, reason: 'duplicate-figure',
+            detail: 'figure already bound to ' + other };
+        }
+      }
+      var prev = bindings[s];
+      if (prev && prev.body !== body && opts.replace !== true) {
+        counts.refusedDuplicate++;
+        return { ok: false, reason: 'already-bound',
+          detail: s + ' already bound by ' + prev.controller +
+            '; pass replace:true to hand over' };
+      }
+      if (prev && prev.body === body) {
+        prev.controller = controller; prev.steerable = steerable;
+        prev.reason = opts.reason || prev.reason || null;
+        counts.rebinds++;
+        return { ok: true, personId: s, idempotent: true,
+          steerable: steerable, controller: controller };
+      }
+      bindings[s] = { body: body, visual: visual,
+        controller: controller, steerable: steerable,
+        reason: opts.reason || null };
+      counts.binds++;
+      return { ok: true, personId: s, steerable: steerable,
+        controller: controller,
+        replaced: prev ? prev.controller : null };
+    }
+    function unbindBody(anyId, controller) {
+      var s = slug(anyId), prev = bindings[s];
+      if (!prev) return { ok: false, reason: 'not-bound' };
+      if (controller && controller !== prev.controller) {
+        return { ok: false, reason: 'not-controller',
+          detail: 'bound by ' + prev.controller };
+      }
+      delete bindings[s]; counts.unbinds++;
+      return { ok: true, personId: s };
+    }
+    function bodyFor(anyId) {
+      if (!enabled) return null;
+      var b = bindings[slug(anyId)];
+      return b ? b.body : null;
+    }
+    /* Host seam for __NRNamedMove: null = no binding, shipped
+       reasons stand. A binding is the only way a non-leader
+       becomes steerable, and only while its walker target lives. */
+    function steerableFor(anyId, body) {
+      if (!enabled) return null;
+      var s = slug(anyId), b = bindings[s];
+      if (!b) return null;
+      if (body && body !== b.body) {
+        return { ok: false, reason: 'bound-body-mismatch',
+          source: 'wave17-binding' };
+      }
+      if (!b.steerable) {
+        return { ok: false,
+          reason: b.reason || 'bound-annotate-only',
+          source: 'wave17-binding', controller: b.controller };
+      }
+      if (!fin(b.body.tx) || !fin(b.body.tz)) {
+        return { ok: false, reason: 'walker-target-lost',
+          source: 'wave17-binding', controller: b.controller };
+      }
+      return { ok: true, source: 'wave17-binding',
+        controller: b.controller };
+    }
+    function castEvidence(extra) {
+      var combat = host('__NRWave12Combat');
+      var cast = host('__NRCast');
+      var cal = null, cst = null, gateOpen = null;
+      try { cal = combat && combat.calibration ?
+        combat.calibration() : null; } catch (e) { counts.errors++; }
+      try { gateOpen = combat && combat.state ?
+        combat.state().castCalibrated : null; } catch (e) {}
+      try { cst = cast && cast.state ? cast.state() : null; }
+      catch (e) {}
+      var ev = {
+        gateOpen: gateOpen,
+        poseBusCore: cal ? cal.poseBusCore === true : false,
+        castGroups: cal && fin(cal.castGroups) ? cal.castGroups : 0,
+        bones: cal && fin(cal.bones) ? cal.bones : 0,
+        chikoLoaded: !!(cst && cst.loaded && cst.loaded.chiko),
+        chikoVariant: cst && cst.variant ? cst.variant.chiko || null
+          : null,
+        ownerCloseupVerdict: !!(extra &&
+          extra.ownerCloseupVerdict === true),
+        closeupId: extra && extra.closeupId ? String(extra.closeupId)
+          : null
+      };
+      return ev;
+    }
+    function castGateAudit(extra) {
+      var ev = castEvidence(extra);
+      var verdict = evaluateCastGate(ev);
+      return { version: VERSION, gateOpen: ev.gateOpen,
+        defaultOff: true, evidence: ev,
+        canEnable: verdict.canEnable, missing: verdict.missing,
+        rows: verdict.rows,
+        note: 'gate stays OFF until every row passes; ' +
+          'sandbox proof alone never opens it' };
+    }
+    function enableCastDeltas(extra) {
+      if (!enabled) return { ok: false, reason: 'disabled' };
+      var audit = castGateAudit(extra);
+      if (!audit.canEnable) {
+        counts.gateRefusals++;
+        return { ok: false, reason: 'criteria-unmet',
+          missing: audit.missing, gateOpen: audit.gateOpen };
+      }
+      var combat = host('__NRWave12Combat');
+      if (!combat || !combat.calibrateCast) {
+        counts.gateRefusals++;
+        return { ok: false, reason: 'no-combat-seam' };
+      }
+      combat.calibrateCast(true); counts.gateOpens++;
+      return { ok: true, gateOpen: true, runtimeOnly: true,
+        closeupId: audit.evidence.closeupId };
+    }
+    function disableCastDeltas() {
+      var combat = host('__NRWave12Combat');
+      if (combat && combat.calibrateCast) combat.calibrateCast(false);
+      return { ok: true, gateOpen: false };
+    }
+    /* Truthful findability: exact only with a real body position,
+       travelling/dwelling only from the named-move status, held
+       and denied people are not findable and get no stand-in. */
+    function findability(anyId) {
+      var s = slug(anyId);
+      var deny = deniedReason(s);
+      if (deny) return { personId: s, findable: false,
+        reason: deny, detail: DENIED[s] || HELD[s],
+        exact: false, travelling: false, dwelling: false };
+      var named = host('__NRNamedMove');
+      var m = null;
+      try { m = named && named.findability ?
+        named.findability(s) : null; } catch (e) { counts.errors++; }
+      var b = bindings[s] || null;
+      var status = m ? m.status : 'intended';
+      var out = {
+        personId: s,
+        findable: !!(m || b),
+        name: m ? m.name : s,
+        kind: m ? m.kind : null,
+        placeholder: s === 'sunny' ? true :
+          !!(m && m.placeholder),
+        label: s === 'sunny' ? SUNNY_LABEL :
+          (m ? m.label : s),
+        status: status,
+        exact: !!(b || (m && m.exact)),
+        x: b ? b.body.x : (m ? m.x : null),
+        z: b ? b.body.z : (m ? m.z : null),
+        radius: b ? 0 : (m ? m.radius : null),
+        street: m ? m.street : null,
+        areaLabel: m && !b ? (m.areaLabel || null) : null,
+        activity: m ? m.activity : null,
+        intentPlace: m ? m.intentPlace : null,
+        bound: !!b,
+        controller: b ? b.controller : null,
+        steerable: b ? steerableFor(s).ok : false,
+        bodySource: b ? 'wave17-binding' :
+          (m && m.exact ? 'shipped-body' :
+            (m ? 'taught-spot-area' : 'none')),
+        travelling: status === 'travelling' ||
+          status === 'returning-home' ||
+          status === 'returning-overbound',
+        dwelling: status === 'dwelling' ||
+          status === 'dwelling-home' ||
+          status === 'bounded-nr46'
+      };
+      if (s === 'ily') out.modelStatus = ILY_AUDIT.suppliedModel;
+      return out;
+    }
+    /* Gossip/parley identity coherence: same canonical person
+       across registry, named marker, social axes and parley brief;
+       parley stays prompt-only (tap), never auto-pop. */
+    function identityAudit(anyId) {
+      counts.audits++;
+      var s = slug(anyId);
+      var deny = deniedReason(s);
+      var people = host('__NRPeople');
+      var gossip = host('__NRWave8Gossip');
+      var social = host('__NRSocial');
+      var explain = null, brief = null, descriptor = null;
+      try { explain = people && people.explainId ?
+        people.explainId(s) : null; } catch (e) { counts.errors++; }
+      if (!deny) {
+        try { brief = gossip && gossip.parleyBrief ?
+          gossip.parleyBrief(s) : null; } catch (e) {}
+        try { descriptor = social && social.descriptor ?
+          social.descriptor('leader:' + (s === 'chiko' ? 'chico' : s))
+          : null; } catch (e) {}
+      }
+      var briefId = brief && (brief.personId || brief.id) ?
+        slug(brief.personId || brief.id) : null;
+      var issues = [];
+      if (deny && explain && explain.ok) {
+        issues.push('registry resolves a denied/held person');
+      }
+      if (brief && brief.promptOnly !== true &&
+          brief.ok !== false) {
+        issues.push('parley brief is not prompt-only');
+      }
+      if (briefId && briefId !== s) {
+        issues.push('parley brief id ' + briefId + ' != ' + s);
+      }
+      var f = findability(s);
+      if (deny && f.findable) issues.push('held/denied findable');
+      if (s === 'sunny' && !f.placeholder) {
+        issues.push('sunny placeholder label lost');
+      }
+      return { personId: s, canonical: s,
+        leaderDefId: s === 'chiko' ? 'chico' : null,
+        denied: deny, registry: explain,
+        findability: f,
+        parley: brief ? { promptOnly: brief.promptOnly === true,
+          ok: brief.ok !== false, personId: briefId } : null,
+        parleyTapOnly: true,
+        descriptor: descriptor,
+        coherent: issues.length === 0, issues: issues };
+    }
+    function castAudit() {
+      var cast = host('__NRCast');
+      var cst = null;
+      try { cst = cast && cast.state ? cast.state() : null; }
+      catch (e) {}
+      return {
+        assets: cst && cst.assets ? Object.keys(cst.assets) :
+          ['you', 'chiko', 'sunny', 'roadman', 'kobe'],
+        loaded: cst ? cst.loaded : null,
+        variant: cst ? cst.variant : null,
+        sunny: { placeholder: true, label: SUNNY_LABEL,
+          fullBodyPending: true },
+        chiko: { proper: true, leaderDefId: 'chico' },
+        ily: ILY_AUDIT,
+        held: HELD, denied: DENIED,
+        castGate: castGateAudit()
+      };
+    }
+    function peopleState() {
+      var rows = [], s;
+      for (s in bindings) {
+        rows.push({ personId: s,
+          controller: bindings[s].controller,
+          steerable: bindings[s].steerable,
+          x: Math.round(bindings[s].body.x),
+          z: Math.round(bindings[s].body.z) });
+      }
+      return { version: VERSION, killKey: KILL_KEY,
+        enabled: enabled, bindings: rows, counts: counts,
+        held: Object.keys(HELD), denied: Object.keys(DENIED),
+        sunnyPlaceholder: true, ily: ILY_AUDIT,
+        castGateDefaultOff: true, noTimer: true, noSaveData: true };
+    }
+    function selfTest() {
+      var checks = [];
+      function check(name, ok) {
+        checks.push({ name: name, ok: !!ok });
+      }
+      var t = create({ enabled: true, root: {} });
+      var bodyA = { x: 10, z: 20, tx: 10, tz: 20, fig: { id: 'a' } };
+      var bodyB = { x: 30, z: 40, tx: 30, tz: 40, fig: { id: 'b' } };
+      check('bind-steerable',
+        t.bindBody('ily', bodyA,
+          { controller: 'test-lane', steerable: true }).ok &&
+        t.steerableFor('person:ily').ok === true &&
+        t.bodyFor('ily') === bodyA);
+      check('duplicate-body-refused',
+        t.bindBody('bt', bodyA, { controller: 'x' }).reason ===
+          'duplicate-body');
+      check('duplicate-figure-refused',
+        t.bindBody('bt', { x: 1, z: 2, fig: bodyA.fig },
+          { controller: 'x' }).reason === 'duplicate-figure');
+      check('already-bound-refused',
+        t.bindBody('ily', bodyB, { controller: 'x' }).reason ===
+          'already-bound');
+      check('replace-handover',
+        t.bindBody('ily', bodyB,
+          { controller: 'x', replace: true }).ok &&
+        t.bodyFor('ily') === bodyB);
+      check('held-denied-refused',
+        t.bindBody('panda', { x: 0, z: 0 },
+          { controller: 'x' }).ok === false &&
+        t.bindBody('zara', { x: 0, z: 0 },
+          { controller: 'x' }).ok === false &&
+        t.bindBody('salina', { x: 0, z: 0 },
+          { controller: 'x' }).ok === false &&
+        t.bindBody('tinder', { x: 0, z: 0 },
+          { controller: 'x' }).ok === false);
+      check('no-controller-refused',
+        t.bindBody('jam', { x: 0, z: 0 }, {}).reason ===
+          'no-controller');
+      check('steerable-needs-walker',
+        t.bindBody('jam', { x: 0, z: 0 },
+          { controller: 'x', steerable: true }).reason ===
+          'no-walker-target');
+      check('annotate-only-binding',
+        t.bindBody('jam', { x: 5, z: 6 },
+          { controller: 'x' }).ok &&
+        t.steerableFor('jam').ok === false &&
+        t.findability('jam').travelling === false);
+      check('unbound-null-seam', t.steerableFor('rehan') === null);
+      check('held-not-findable',
+        t.findability('tinder').findable === false &&
+        t.findability('panda').findable === false);
+      check('sunny-placeholder',
+        t.findability('sunny').placeholder === true);
+      check('chico-alias', slug('leader:chico') === 'chiko');
+      check('cast-gate-default-off',
+        evaluateCastGate({ gateOpen: false }).canEnable === false &&
+        evaluateCastGate({ gateOpen: false, poseBusCore: true,
+          castGroups: 1, bones: 19, chikoLoaded: true })
+          .missing.join() === 'owner-closeup-verdict');
+      check('cast-gate-full-evidence',
+        evaluateCastGate({ gateOpen: false, poseBusCore: true,
+          castGroups: 1, bones: 19, chikoLoaded: true,
+          ownerCloseupVerdict: true, closeupId: 'phone-1' })
+          .canEnable === true);
+      check('ily-audit-labelled',
+        ILY_AUDIT.publishedAsset === null &&
+        ILY_AUDIT.suppliedBytes === 78404208);
+      return { ok: checks.every(function (c) { return c.ok; }),
+        version: VERSION, checks: checks };
+    }
+    return { version: VERSION, killKey: KILL_KEY,
+      enabled: enabled, bindBody: bindBody,
+      unbindBody: unbindBody, bodyFor: bodyFor,
+      steerableFor: steerableFor, findability: findability,
+      identityAudit: identityAudit, castAudit: castAudit,
+      castGateAudit: castGateAudit,
+      enableCastDeltas: enableCastDeltas,
+      disableCastDeltas: disableCastDeltas,
+      canonicalId: slug, state: peopleState, selfTest: selfTest,
+      off: function () { enabled = false; bindings = {};
+        return { ok: true, enabled: false }; } };
+  }
+
+  var core = { version: VERSION, killKey: KILL_KEY, create: create,
+    slug: slug, evaluateCastGate: evaluateCastGate,
+    ilyAudit: ILY_AUDIT, held: HELD, denied: DENIED };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = core; return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave17People) return;
+  var killed = false;
+  try {
+    killed = typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killed = false; }
+  window.__NRWave17People = create({
+    enabled: !killed, root: window });
+})();
+
+
+/* Wave 17 Lane RACEHUD — single top bar solver for Street Circuit.
+   Wave 16 only hid chips during the countdown and moved nothing:
+   in every other phase feed + timing sat stacked top-centre while
+   rival / checkpoint / turn chips, the Tasks panel (top-right)
+   and the minimap all competed for the same top band.
+   This lane solves one top bar: feed and timing share a single
+   row inside the free interval between minimap and Tasks, rival /
+   checkpoint / turn take a second row inside that same interval,
+   and countdown-like phases (entry/meet/countdown) declutter to
+   the big message + rank/time/controls. Nothing is moved while
+   Edit HUD is open, original inline styles are restored when the
+   race ends or the kill switch is off, and no race number, pace,
+   course or balance value is touched. No timer: a MutationObserver
+   plus resize, writes only on change. */
+(function () {
+  'use strict';
+  var VERSION = 'wave17-racehud-1';
+  var KILL_KEY = 'dale.wave17RaceHudEnabled.v1';
+  var GAP = 8, TOP = 6, ROW_H = 26;
+  var COUNT_PHASES = { countdown: 1, entry: 1, meet: 1 };
+  /* priority: timing survives a narrow bar, feed drops first */
+  var CHIPS = [
+    { id: 'nr81RaceTiming', row: 0, priority: 1 },
+    { id: 'nr81RaceFeed', row: 0, priority: 2 },
+    { id: 'dscCP', row: 1, priority: 3 },
+    { id: 'nr55Rival', row: 1, priority: 4 },
+    { id: 'nr54Turn', row: 1, priority: 5 }
+  ];
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, lo, hi) {
+    return hi < lo ? lo : Math.max(lo, Math.min(hi, v));
+  }
+  function overlapsTop(rect, topBand) {
+    return !!rect && fin(rect.x) && fin(rect.w) &&
+      rect.y < topBand && rect.y + rect.h > 0;
+  }
+  /* Pure solver. Input rects are viewport px. Output: free
+     interval + one placement per chip (or hidden:true). The bar
+     never crosses the minimap or Tasks rects when they occupy
+     the top band; rows are centred in the free interval. */
+  function solveTopBar(inp) {
+    inp = inp || {};
+    var rootW = fin(inp.rootW) ? inp.rootW : 844;
+    var top = fin(inp.safeTop) ? Math.max(TOP, inp.safeTop) : TOP;
+    var left = GAP, right = rootW - GAP;
+    var band = top + ROW_H * 2 + GAP;
+    if (overlapsTop(inp.minimap, band)) {
+      left = Math.max(left, inp.minimap.x + inp.minimap.w + GAP);
+    }
+    if (overlapsTop(inp.tasks, band)) {
+      right = Math.min(right, inp.tasks.x - GAP);
+    }
+    if (right - left < 160) { /* degenerate: centre, Tasks wins */
+      var mid = rootW / 2;
+      left = Math.max(GAP, mid - 80); right = left + 160;
+    }
+    var freeW = right - left;
+    var phase = inp.phase || 'racing';
+    var countLike = !!COUNT_PHASES[phase];
+    var chips = (inp.chips || []).slice().sort(function (a, b) {
+      return a.priority - b.priority;
+    });
+    var rows = { 0: [], 1: [] };
+    chips.forEach(function (c) {
+      if (countLike) { c.hidden = true; c.why = 'count-phase'; return; }
+      rows[c.row === 1 ? 1 : 0].push(c);
+    });
+    [0, 1].forEach(function (row) {
+      var list = rows[row];
+      var total = list.reduce(function (sum, c) {
+        return sum + Math.min(c.w || 0, freeW);
+      }, 0) + GAP * Math.max(0, list.length - 1);
+      /* drop lowest priority until the row fits the free interval */
+      while (list.length > 1 && total > freeW) {
+        var dropped = list.pop();
+        dropped.hidden = true; dropped.why = 'bar-full';
+        total = list.reduce(function (sum, c) {
+          return sum + Math.min(c.w || 0, freeW);
+        }, 0) + GAP * Math.max(0, list.length - 1);
+      }
+      var x = left + Math.max(0, (freeW - total) / 2);
+      list.forEach(function (c) {
+        var w = Math.min(c.w || 0, freeW);
+        c.hidden = false; c.why = null;
+        c.left = Math.round(clamp(x, left, right - w));
+        c.top = Math.round(top + row * (ROW_H + GAP));
+        c.maxWidth = Math.round(freeW);
+        x += w + GAP;
+      });
+    });
+    return { left: Math.round(left), right: Math.round(right),
+      freeW: Math.round(freeW), top: Math.round(top),
+      phase: phase, countLike: countLike, chips: chips };
+  }
+
+  var core = { version: VERSION, killKey: KILL_KEY,
+    solveTopBar: solveTopBar, chips: CHIPS,
+    countPhases: Object.keys(COUNT_PHASES) };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = core; return;
+  }
+  if (typeof window === 'undefined' ||
+      typeof document === 'undefined') return;
+  if (window.__NRWave17RaceHud) return;
+  var enabled = true;
+  try { enabled = localStorage.getItem(KILL_KEY) !== '0'; }
+  catch (e) {}
+  var st = { enabled: enabled, solves: 0, writes: 0,
+    restores: 0, lastPhase: null, lastFreeW: null,
+    hidden: [], errors: [] };
+  var saved = {}; /* id -> original inline style cssText */
+  var widthCache = {}; /* hidden chips measure 0; cache stops
+     hide/show oscillation in the solver */
+  function $(id) { return document.getElementById(id); }
+  function rectOf(el) {
+    if (!el || !el.getBoundingClientRect) return null;
+    var r = el.getBoundingClientRect();
+    if (!r || (r.width === 0 && r.height === 0)) return null;
+    var cs = null;
+    try { cs = window.getComputedStyle(el); } catch (e) {}
+    if (cs && (cs.display === 'none' ||
+        cs.visibility === 'hidden')) return null;
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  }
+  function editing() {
+    try {
+      return !!(document.body && document.body.classList &&
+        document.body.classList.contains('lay-edit'));
+    } catch (e) { return false; }
+  }
+  function restore() {
+    CHIPS.forEach(function (c) {
+      var el = $(c.id);
+      if (el && saved[c.id] !== undefined) {
+        el.style.cssText = saved[c.id];
+        delete saved[c.id]; st.restores++;
+      }
+    });
+    if (document.body) {
+      document.body.classList.remove('w17-racebar');
+      document.body.classList.remove('w17-countlike');
+    }
+    st.hidden = [];
+  }
+  function solve() {
+    if (!enabled) return null;
+    try {
+      if (editing()) return null; /* Edit HUD owns layout */
+      var race = window.__DALE_RACE;
+      var snap = race && race.active && race.active() &&
+        race.sessionSnapshot ? race.sessionSnapshot() : null;
+      if (!snap) {
+        if (st.lastPhase !== null) restore();
+        st.lastPhase = null; return null;
+      }
+      var phase = snap.phase || 'racing';
+      var chips = CHIPS.map(function (c) {
+        var el = $(c.id), r = rectOf(el);
+        if (r && r.w > 0) widthCache[c.id] = r.w;
+        return { id: c.id, row: c.row, priority: c.priority,
+          w: widthCache[c.id] || 0, present: !!el };
+      }).filter(function (c) { return c.present; });
+      var out = solveTopBar({
+        rootW: window.innerWidth || 844,
+        safeTop: 6, phase: phase, chips: chips,
+        tasks: rectOf($('tasksPanel')),
+        minimap: rectOf($('minimap'))
+      });
+      st.solves++; st.lastPhase = phase;
+      st.lastFreeW = out.freeW; st.hidden = [];
+      document.body.classList.toggle('w17-racebar', true);
+      document.body.classList.toggle('w17-countlike',
+        out.countLike);
+      out.chips.forEach(function (c) {
+        var el = $(c.id);
+        if (!el) return;
+        if (saved[c.id] === undefined) {
+          saved[c.id] = el.style.cssText || '';
+        }
+        if (c.hidden) {
+          st.hidden.push(c.id + ':' + c.why);
+          if (el.style.getPropertyValue('display') !== 'none') {
+            el.style.setProperty('display', 'none', 'important');
+            st.writes++;
+          }
+          return;
+        }
+        var want = {
+          display: '', position: 'fixed',
+          left: c.left + 'px', top: c.top + 'px',
+          right: 'auto', transform: 'none',
+          'max-width': c.maxWidth + 'px',
+          'white-space': 'nowrap', overflow: 'hidden',
+          'text-overflow': 'ellipsis', 'z-index': '93'
+        };
+        Object.keys(want).forEach(function (k) {
+          if (el.style.getPropertyValue(k) !== want[k]) {
+            if (want[k]) {
+              el.style.setProperty(k, want[k], 'important');
+            } else el.style.removeProperty(k);
+            st.writes++;
+          }
+        });
+      });
+      return out;
+    } catch (e) {
+      st.errors.push(String(e && e.message || e));
+      if (st.errors.length > 8) st.errors.shift();
+      return null;
+    }
+  }
+  function selfTest() {
+    var checks = [];
+    function check(name, ok) {
+      checks.push({ name: name, ok: !!ok });
+    }
+    var wide = solveTopBar({ rootW: 844, phase: 'racing',
+      minimap: { x: 8, y: 8, w: 172, h: 132 },
+      tasks: { x: 624, y: 58, w: 212, h: 120 },
+      chips: CHIPS.map(function (c) {
+        return { id: c.id, row: c.row, priority: c.priority,
+          w: 150 };
+      }) });
+    check('free-interval-dodges-minimap-tasks',
+      wide.left >= 188 && wide.right <= 616);
+    check('single-top-row',
+      wide.chips.filter(function (c) {
+        return c.row === 0 && !c.hidden;
+      }).every(function (c) { return c.top === wide.top; }));
+    check('no-chip-crosses-tasks',
+      wide.chips.every(function (c) {
+        return c.hidden || c.left + Math.min(c.w, wide.freeW) <=
+          wide.right + 1;
+      }));
+    var count = solveTopBar({ rootW: 844, phase: 'countdown',
+      chips: CHIPS.map(function (c) {
+        return { id: c.id, row: c.row, priority: c.priority,
+          w: 150 };
+      }) });
+    check('countdown-declutter',
+      count.countLike && count.chips.every(function (c) {
+        return c.hidden;
+      }));
+    var entry = solveTopBar({ rootW: 844, phase: 'entry',
+      chips: [{ id: 'nr81RaceFeed', row: 0, priority: 2, w: 100 }] });
+    check('entry-meet-declutter', entry.countLike &&
+      entry.chips[0].hidden);
+    var narrow = solveTopBar({ rootW: 390, phase: 'racing',
+      tasks: { x: 170, y: 48, w: 196, h: 100 },
+      chips: [
+        { id: 'nr81RaceTiming', row: 0, priority: 1, w: 140 },
+        { id: 'nr81RaceFeed', row: 0, priority: 2, w: 200 }] });
+    check('narrow-timing-survives-feed-drops',
+      !narrow.chips[0].hidden && narrow.chips[1].hidden);
+    check('kill-key', KILL_KEY === 'dale.wave17RaceHudEnabled.v1');
+    return { ok: checks.every(function (c) { return c.ok; }),
+      version: VERSION, checks: checks };
+  }
+  var api = { version: VERSION, killKey: KILL_KEY,
+    solveTopBar: solveTopBar, solve: solve, restore: restore,
+    selfTest: selfTest,
+    state: function () {
+      return { version: VERSION, killKey: KILL_KEY,
+        enabled: enabled, solves: st.solves, writes: st.writes,
+        restores: st.restores, lastPhase: st.lastPhase,
+        lastFreeW: st.lastFreeW, hidden: st.hidden.slice(),
+        errors: st.errors.slice(), noTimer: true };
+    },
+    off: function () { enabled = false; restore();
+      return { ok: true, enabled: false }; } };
+  window.__NRWave17RaceHud = api;
+  if (!enabled) return;
+  var style = document.createElement('style');
+  style.textContent =
+    'body.w17-countlike #nr81RaceFeed,' +
+    'body.w17-countlike #nr81RaceTiming,' +
+    'body.w17-countlike #nr55Rival,body.w17-countlike #dscCP,' +
+    'body.w17-countlike #nr54Turn{display:none!important}';
+  document.head.appendChild(style);
+  var queued = false;
+  function queue() {
+    if (queued) return; queued = true;
+    setTimeout(function () { queued = false; solve(); }, 60);
+  }
+  try {
+    var obs = new MutationObserver(queue);
+    var boot = function () {
+      var overlay = $('dscOverlay');
+      if (overlay) {
+        obs.observe(overlay, { childList: true,
+          characterData: true, subtree: true,
+          attributes: true, attributeFilter: ['style', 'class'] });
+      } else setTimeout(boot, 1000);
+    };
+    boot();
+  } catch (e) { st.errors.push('observer:' + e.message); }
+  window.addEventListener('resize', queue);
+  document.addEventListener('pointerdown', queue, true);
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -99181,7 +99992,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave16-contracts-12';
+  var VERSION = 'wave17-contracts-13';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -99314,7 +100125,9 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave14PerfEnabled.v1': 'flag-on',
     'dale.wave16CastLodEnabled.v1': 'flag-on',
     'dale.wave16GeoEnabled.v1': 'flag-on',
-    'dale.wave16RaceEnabled.v1': 'flag-on'
+    'dale.wave16RaceEnabled.v1': 'flag-on',
+    'dale.wave17PeopleEnabled.v1': 'flag-on',
+    'dale.wave17RaceHudEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -99669,7 +100482,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 108,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 110,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
