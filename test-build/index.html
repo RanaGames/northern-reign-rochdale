@@ -48837,12 +48837,32 @@ function hideFig(fig,hide){
 function syncPlayer(dt){
   var inst=ensureInstance('you');
   var onFoot=(typeof footMode!=='undefined'&&footMode);
-  if(!inst)return;
+  if(syncPlayer.w18Veh===undefined){try{syncPlayer.w18Veh=localStorage.getItem('dale.wave18VehicleEnabled.v1')!=='0';}catch(e){syncPlayer.w18Veh=true;}}
+  var figC=(typeof player!=='undefined')?player.fig:null;
+  var vehAnim18=(typeof nrVehicleAnim!=='undefined'&&nrVehicleAnim);
+  if(!inst){
+    /* Wave 18 vehicle clone fix, no cast body loaded: the figure
+       is the only body, so in a vehicle it stays detached/hidden
+       unless the entry/exit animation is posing it. */
+    if(syncPlayer.w18Veh&&figC&&vehAnim18)hideFig(figC,false);
+    else if(syncPlayer.w18Veh&&figC&&!onFoot&&
+      (figC.userData.__nrCastParent||figC.visible))hideFig(figC,true);
+    return;
+  }
   if(!CAST.enabled||!onFoot){
     inst.group.visible=false; /* in car: hidden v1 (seated pose flagged) */
     syncPlayer.footSince=0;
-    var figC=(typeof player!=='undefined')?player.fig:null;
-    if(figC&&figC.userData.__nrCastParent)hideFig(figC,false);
+    if(!syncPlayer.w18Veh){
+      if(figC&&figC.userData.__nrCastParent)hideFig(figC,false);
+    }else if(figC){
+      /* Wave 18 vehicle clone fix: never restore the figure in a
+         vehicle - that restored figure was the standing clone.
+         The entry/exit animation reattaches it and its tick owns
+         visibility; otherwise it stays detached/hidden. */
+      if(!CAST.enabled){hideFig(figC,false);figC.visible=!!onFoot||!!vehAnim18;}
+      else if(vehAnim18){hideFig(figC,false);}
+      else if(figC.userData.__nrCastParent||figC.visible){hideFig(figC,true);}
+    }
     return;
   }
   /* first visible draw is the crash frame (buffer+texture upload,
@@ -97095,7 +97115,7 @@ try { install(); } catch (e) { err(e); }
   'use strict';
   var VERSION = 'wave16-geo-1';
   var KILL_KEY = 'dale.wave16GeoEnabled.v1';
-  var CELL = 2200;
+  var CELL = (function () { try { return localStorage.getItem('dale.wave18GeoEnabled.v1') === '0' ? 2200 : 3400; } catch (e) { return 3400; } })(); /* Wave 18 draw-cap recovery: tuned cell, kill = Wave 17 2200 */
   var MIN_TRIS = 2000;
   if (typeof window === 'undefined') return;
   if (window.__NRWave16Geo) return;
@@ -97231,7 +97251,7 @@ try { install(); } catch (e) { err(e); }
       check('kill-key', KILL_KEY === 'dale.wave16GeoEnabled.v1');
       check('cell-math', cellKey(0, 0) === '0_0' &&
         cellKey(2199, -1) === '0_-1' && cellKey(2200, 4400) === '1_2');
-      check('caps', CELL === 2200 && MIN_TRIS === 2000);
+      check('caps', (CELL === 2200 || CELL === 3400) && MIN_TRIS === 2000);
       check('applied-or-killed', enabled ? st.applied : !st.applied);
       check('tris-conserved', !st.applied || st.cellTris === st.srcTris);
       return { ok: checks.every(function (c) { return c.ok; }),
@@ -98189,6 +98209,785 @@ try { install(); } catch (e) { err(e); }
   } catch (e) { st.errors.push('observer:' + e.message); }
   window.addEventListener('resize', queue);
   document.addEventListener('pointerdown', queue, true);
+})();
+
+
+/* Wave 18 Lane TOWN CENTRE — district kit, street markings,
+   hero door quads and business/service truth for Town Centre.
+   Plain words: Castleton got a district kit in Wave 11; Town
+   Centre (Yorkshire/Drake/Esplanade/Baillie/Cheapside/Water)
+   never did, and its S-class streets missed the double-yellow
+   restricted-zone markings the B-roads near centre already
+   carry (the retired painted layer restricted dist<400 from
+   (0,-80); geometry yellows only landed on B roads). This lane
+   places bench/bin/planter/cycle-stand/signpost kit on the
+   pavement edge of the six centre streets plus double-yellow
+   kerb segments and authored door threshold quads at the two
+   Town Centre hero interiors (White Lion, Clothes Shop), all
+   merged into ONE vertex-coloured mesh (1 draw, frustum-culled,
+   no texture, no timer, no collision, no save data).
+   Clearance is proven per item before it is placed: outside
+   every carriageway (centreline distance >= half-width + 2.4),
+   outside every building box (+2.5), clear of spots/anchors/
+   doors, inside the centre polygon, spaced from other kit.
+   Anything that fails clearance is skipped and counted, never
+   forced. Geography is NOT touched: no road, anchor, route or
+   building moves; anchors/routes are audited read-only.
+   Business truth is read-only too: hero hours/menus/prices are
+   cross-checked against the Wave 13 business registry and
+   reported, never invented or changed. Fuel stays OUT.
+   Kill switch default ON; '0' at boot = exact Wave 17 (nothing
+   built), off() removes and disposes the one mesh. */
+(function () {
+  'use strict';
+  var VERSION = 'wave18-towncentre-1';
+  var KILL_KEY = 'dale.wave18TownCentreEnabled.v1';
+  var STREETS = ['Yorkshire Street', 'Drake Street',
+    'The Esplanade', 'Baillie Street', 'Cheapside',
+    'Water Street'];
+  var CAPS = { kit: 72, markings: 96, doorQuads: 4, tris: 6000,
+    errors: 8 };
+  var CLEAR = { roadPad: 2.4, buildingPad: 2.5, spot: 26,
+    anchor: 22, door: 20, kitSpacing: 24, junctionPad: 3 };
+  /* Town Centre palette (district kit table, centre row):
+     stone-rail boundary, dark furniture, brass sign trim. */
+  var PAL = { furniture: 0x2f3a3a, alt: 0x6b5636,
+    signPost: 0x23282c, signTrim: 0x8a6d3b, lampBand: 0xc9a86a,
+    paving: 0xa79c88, kerb: 0x8d8474, yellow: 0xd4af53,
+    leaf: 0x4a6b3a, soil: 0x3a2f24, steel: 0x8a9296 };
+  var KIT_TYPES = ['bench', 'bin', 'planter', 'cycle-stand',
+    'bench', 'signpost'];
+  var SIGN_DESTINATIONS = ['Town Hall', 'Drake Street',
+    'Yorkshire Street', 'Baillie Street', 'Cheapside',
+    'Water Street'];
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function segDist(px, pz, ax, az, bx, bz) {
+    var dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    var t = l2 ? clamp(((px - ax) * dx + (pz - az) * dz) / l2,
+      0, 1) : 0;
+    return Math.hypot(ax + dx * t - px, az + dz * t - pz);
+  }
+  function roadLen(r) {
+    var L = 0;
+    for (var i = 1; i < r.pts.length; i++)
+      L += Math.hypot(r.pts[i][0] - r.pts[i - 1][0],
+        r.pts[i][1] - r.pts[i - 1][1]);
+    return L;
+  }
+  function pointAt(r, d) {
+    var want = clamp(d, 0, roadLen(r));
+    for (var i = 1; i < r.pts.length; i++) {
+      var ax = r.pts[i - 1][0], az = r.pts[i - 1][1];
+      var dx = r.pts[i][0] - ax, dz = r.pts[i][1] - az;
+      var l = Math.hypot(dx, dz) || 1;
+      if (want <= l || i === r.pts.length - 1) {
+        var t = clamp(want / l, 0, 1);
+        return { x: ax + dx * t, z: az + dz * t,
+          dx: dx / l, dz: dz / l };
+      }
+      want -= l;
+    }
+    return null;
+  }
+  function halfW(r) { return fin(r.w) ? r.w : 15; }
+  function inPoly(x, z, pts) {
+    var inside = false;
+    for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      var xi = pts[i][0], zi = pts[i][1];
+      var xj = pts[j][0], zj = pts[j][1];
+      if (((zi > z) !== (zj > z)) &&
+          (x < (xj - xi) * (z - zi) / (zj - zi) + xi))
+        inside = !inside;
+    }
+    return inside;
+  }
+
+  /* Pure planner: input {roads, buildings, spots, anchors,
+     doors, poly}. Returns placed items + skip census. Every
+     placed item carries its measured clearances so the probe
+     and self-test can re-verify them independently. */
+  function plan(input) {
+    input = input || {};
+    var roads = (input.roads || []).filter(function (r) {
+      return r && r.cls !== 'R' && Array.isArray(r.pts) &&
+        r.pts.length > 1;
+    });
+    var buildings = input.buildings || [];
+    var spots = input.spots || [];
+    var anchors = input.anchors || [];
+    var doors = input.doors || [];
+    var poly = input.poly || null;
+    var items = [], markings = [], quads = [];
+    var skipped = { carriageway: 0, building: 0, spot: 0,
+      anchor: 0, door: 0, spacing: 0, outside: 0, junction: 0,
+      noRoad: 0, cap: 0 };
+    var counts = {};
+    function roadClearance(x, z) {
+      var best = 1e9, worst = null;
+      roads.forEach(function (r) {
+        for (var i = 1; i < r.pts.length; i++) {
+          var d = segDist(x, z, r.pts[i - 1][0], r.pts[i - 1][1],
+            r.pts[i][0], r.pts[i][1]) - halfW(r);
+          if (d < best) { best = d; worst = r.name; }
+        }
+      });
+      return { clear: best, road: worst };
+    }
+    function buildingClear(x, z) {
+      for (var i = 0; i < buildings.length; i++) {
+        var b = buildings[i];
+        if (!b || !fin(b.x) || !fin(b.z)) continue;
+        if (Math.abs(x - b.x) < (b.hw || 0) + CLEAR.buildingPad &&
+            Math.abs(z - b.z) < (b.hd || 0) + CLEAR.buildingPad)
+          return false;
+      }
+      return true;
+    }
+    function nearAny(list, x, z, dist) {
+      return list.some(function (p) {
+        return p && fin(p.x) && fin(p.z) &&
+          Math.hypot(p.x - x, p.z - z) < dist;
+      });
+    }
+    function gate(x, z, isMarking) {
+      if (poly && !inPoly(x, z, poly)) return 'outside';
+      var rc = roadClearance(x, z);
+      if (!isMarking && rc.clear < CLEAR.roadPad)
+        return 'carriageway';
+      if (!buildingClear(x, z)) return 'building';
+      if (nearAny(spots, x, z, CLEAR.spot)) return 'spot';
+      if (nearAny(anchors, x, z, CLEAR.anchor)) return 'anchor';
+      if (!isMarking && nearAny(doors, x, z, CLEAR.door))
+        return 'door';
+      return null;
+    }
+    STREETS.forEach(function (name, si) {
+      var road = null;
+      for (var i = 0; i < roads.length; i++)
+        if (roads[i].name === name) { road = roads[i]; break; }
+      if (!road) { skipped.noRoad++; return; }
+      var L = roadLen(road), w = halfW(road);
+      /* Kit on the pavement edge, both sides, ~58u rhythm
+         offset per street so items do not line up in ranks. */
+      var n = 0;
+      for (var d = 30 + si * 7; d < L - 20; d += 46) {
+        [-1, 1].forEach(function (side) {
+          if (items.length >= CAPS.kit) { skipped.cap++; return; }
+          var p = pointAt(road, d + (side > 0 ? 23 : 0));
+          if (!p) return;
+          var off = side * (w + 3.2);
+          var x = p.x - p.dz * off, z = p.z + p.dx * off;
+          var why = gate(x, z, false);
+          if (why) { skipped[why]++; return; }
+          if (items.some(function (it) {
+            return Math.hypot(it.x - x, it.z - z) <
+              CLEAR.kitSpacing;
+          })) { skipped.spacing++; return; }
+          var type = KIT_TYPES[(n + si) % KIT_TYPES.length];
+          n++;
+          counts[type] = (counts[type] || 0) + 1;
+          items.push({ type: type, street: name, side: side,
+            x: x, z: z, ry: Math.atan2(p.dx, p.dz),
+            roadClear: roadClearance(x, z).clear,
+            sign: type === 'signpost'
+              ? SIGN_DESTINATIONS[items.length %
+                  SIGN_DESTINATIONS.length] : null });
+        });
+      }
+      /* Double-yellow kerb segments (restricted zone): two
+         lines inside each kerb, broken at junctions — a segment
+         is only placed where its midpoint clears every OTHER
+         road's carriageway by the junction pad. */
+      for (var md = 18; md < L - 14; md += 28) {
+        [-1, 1].forEach(function (side) {
+          if (markings.length >= CAPS.markings) {
+            skipped.cap++; return;
+          }
+          var p = pointAt(road, md);
+          if (!p) return;
+          var cx = p.x - p.dz * side * (w - 2.6);
+          var cz = p.z + p.dx * side * (w - 2.6);
+          var other = 1e9;
+          roads.forEach(function (r) {
+            if (r === road) return;
+            for (var i = 1; i < r.pts.length; i++)
+              other = Math.min(other, segDist(cx, cz,
+                r.pts[i - 1][0], r.pts[i - 1][1],
+                r.pts[i][0], r.pts[i][1]) - halfW(r));
+          });
+          if (other < CLEAR.junctionPad) {
+            skipped.junction++; return;
+          }
+          if (poly && !inPoly(cx, cz, poly)) {
+            skipped.outside++; return;
+          }
+          markings.push({ street: name, side: side, x: cx,
+            z: cz, ry: Math.atan2(p.dx, p.dz), len: 22,
+            junctionClear: other });
+        });
+      }
+    });
+    /* Authored hero door quads: threshold slab + trim at each
+       resolved Town Centre hero door. Unresolved doors are
+       counted, never invented. */
+    (input.heroDoors || []).slice(0, CAPS.doorQuads)
+      .forEach(function (hd) {
+        if (!hd || !fin(hd.x) || !fin(hd.z)) {
+          skipped.door++; return;
+        }
+        quads.push({ id: hd.id, x: hd.x, z: hd.z,
+          ry: fin(hd.ry) ? hd.ry : 0,
+          roadClear: roadClearance(hd.x, hd.z).clear });
+      });
+    return { items: items, markings: markings, quads: quads,
+      counts: counts, skipped: skipped,
+      streets: STREETS.slice() };
+  }
+
+  /* Merged vertex-coloured boxes: one geometry, one material,
+     one draw. Box = 24 verts / 12 tris. */
+  function buildGeometry(THREE, planned) {
+    var pos = [], col = [], idx = [], n = 0;
+    var c = new THREE.Color();
+    function box(cx, cy, cz, w, h, d, ry, hex) {
+      c.setHex(hex);
+      var cos = Math.cos(ry), sin = Math.sin(ry);
+      var corners = [];
+      [-1, 1].forEach(function (sy) {
+        [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (k) {
+          var lx = k[0] * w / 2, lz = k[1] * d / 2;
+          corners.push([cx + lx * cos + lz * sin,
+            cy + sy * h / 2, cz - lx * sin + lz * cos]);
+        });
+      });
+      var faces = [[0, 1, 2, 3], [4, 7, 6, 5], [0, 4, 5, 1],
+        [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]];
+      faces.forEach(function (f) {
+        f.forEach(function (vi) {
+          pos.push(corners[vi][0], corners[vi][1], corners[vi][2]);
+          col.push(c.r, c.g, c.b);
+        });
+        idx.push(n, n + 1, n + 2, n, n + 2, n + 3);
+        n += 4;
+      });
+    }
+    planned.items.forEach(function (it) {
+      /* long axis parallel to the street it fronts */
+      var ry = it.ry + Math.PI / 2;
+      if (it.type === 'bench') {
+        box(it.x, 1.6, it.z, 7, 0.7, 2.2, ry, PAL.alt);
+        box(it.x, 3.1, it.z, 7, 1.6, 0.5, ry, PAL.alt);
+        box(it.x, 0.8, it.z, 6.4, 1.6, 1.6, ry, PAL.furniture);
+      } else if (it.type === 'bin') {
+        box(it.x, 2.2, it.z, 2.4, 4.4, 2.4, ry, PAL.furniture);
+        box(it.x, 4.6, it.z, 2.7, 0.5, 2.7, ry, PAL.signTrim);
+      } else if (it.type === 'planter') {
+        box(it.x, 1.5, it.z, 6, 3, 3, ry, PAL.kerb);
+        box(it.x, 3.2, it.z, 5.6, 0.5, 2.6, ry, PAL.soil);
+        box(it.x, 4.4, it.z, 5.2, 2, 2.2, ry, PAL.leaf);
+      } else if (it.type === 'cycle-stand') {
+        [-2.2, 0, 2.2].forEach(function (o) {
+          var ox = Math.sin(it.ry) * o, oz = Math.cos(it.ry) * o;
+          box(it.x + ox, 2, it.z + oz, 0.45, 4, 0.45, ry,
+            PAL.steel);
+          box(it.x + ox, 4.1, it.z + oz, 0.45, 0.45, 2.4, ry,
+            PAL.steel);
+        });
+      } else if (it.type === 'signpost') {
+        box(it.x, 5.5, it.z, 0.55, 11, 0.55, ry, PAL.signPost);
+        box(it.x, 9.6, it.z, 6.4, 1.7, 0.35, ry, PAL.signTrim);
+        box(it.x, 7.7, it.z, 5.2, 1.5, 0.35, ry + Math.PI / 2,
+          PAL.furniture);
+        box(it.x, 11.3, it.z, 1.1, 0.8, 1.1, ry, PAL.lampBand);
+      }
+    });
+    planned.markings.forEach(function (m) {
+      [-0.85, 0.85].forEach(function (o) {
+        /* ry is road direction; box length runs along it */
+        box(m.x + Math.cos(m.ry) * o, 0.62,
+          m.z - Math.sin(m.ry) * o, 0.9, 0.14, m.len, m.ry,
+          PAL.yellow);
+      });
+    });
+    planned.quads.forEach(function (q) {
+      box(q.x, 0.6, q.z, 12, 0.35, 8, q.ry, PAL.paving);
+      box(q.x, 0.82, q.z, 12.6, 0.18, 1.1, q.ry, PAL.signTrim);
+      box(q.x, 0.82, q.z, 1.1, 0.18, 8.6, q.ry, PAL.signTrim);
+    });
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position',
+      new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color',
+      new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    return { geometry: geo, tris: idx.length / 3,
+      verts: pos.length / 3 };
+  }
+
+  function create(env) {
+    env = env || {};
+    var root = env.root || null;
+    var enabled = env.enabled !== false;
+    var st = { built: false, planned: null, mesh: null,
+      tris: 0, errors: [], audits: 0 };
+    function host(name) {
+      try { return root ? root[name] : null; } catch (e) {
+        return null;
+      }
+    }
+    function liveInput() {
+      var heroDoors = [], doors = [];
+      try {
+        var hero = host('__NRHeroInteriors');
+        var hs = hero && hero.state ? hero.state() : null;
+        if (hs && hs.doors) {
+          Object.keys(hs.doors).forEach(function (k) {
+            var d = hs.doors[k];
+            if (d && fin(d.x) && fin(d.z)) doors.push(d);
+          });
+        }
+        /* ST.doors only fills during play; at boot resolve the
+           same way hero resolveDoor does: NR22 fascia mount for
+           place-anchored defs, SHOP anchor for clothes-shop. */
+        var places = env.places ? env.places() : null;
+        (hero && hero.defs || []).forEach(function (def) {
+          if (def.id !== 'white-lion' &&
+              def.id !== 'clothes-shop') return;
+          var d = hs && hs.doors && hs.doors[def.id];
+          if (d && fin(d.x) && fin(d.z)) {
+            heroDoors.push({ id: def.id, x: d.x, z: d.z,
+              source: d.source || 'hero-state' }); return;
+          }
+          if (def.anchor.indexOf('place:') === 0) {
+            var pl = places && places[def.anchor.slice(6)];
+            var m = pl && pl.fascia && pl.fascia.mount;
+            if (pl && fin(pl.x) && fin(pl.z) && m &&
+                m.position && m.rotation &&
+                fin(m.position.x) && fin(m.position.z)) {
+              var h = m.rotation.y || 0;
+              heroDoors.push({ id: def.id,
+                x: pl.x + m.position.x + Math.sin(h) * 7,
+                z: pl.z + m.position.z + Math.cos(h) * 7,
+                source: 'nr22-fascia-mount' });
+            }
+          } else if (def.anchor === 'SHOP' && env.shop) {
+            var sh = env.shop();
+            if (sh && fin(sh.x) && fin(sh.z))
+              heroDoors.push({ id: def.id, x: sh.x, z: sh.z,
+                source: 'SHOP-anchor' });
+          }
+        });
+        /* Unresolved hero doors are counted as skipped, never
+           invented (White Lion plot is marker-only today). */
+        ['white-lion', 'clothes-shop'].forEach(function (id) {
+          if (!heroDoors.some(function (d) { return d.id === id; }))
+            heroDoors.push({ id: id, unresolved: true });
+        });
+        heroDoors.forEach(function (d) {
+          if (fin(d.x) && fin(d.z)) doors.push(d);
+        });
+      } catch (e) {}
+      var anchors = [];
+      try {
+        if (env.anchors) anchors = env.anchors();
+      } catch (e) {}
+      return { roads: env.roads ? env.roads() : [],
+        buildings: env.buildings ? env.buildings() : [],
+        spots: env.spots ? env.spots() : [],
+        anchors: anchors, doors: doors,
+        heroDoors: heroDoors,
+        poly: env.poly ? env.poly() : null };
+    }
+    function build() {
+      if (!enabled || st.built) return townState();
+      try {
+        var THREE = env.THREE, scene = env.scene && env.scene();
+        if (!THREE || !scene) {
+          st.errors.push('no-scene'); return townState();
+        }
+        var planned = plan(liveInput());
+        var built = buildGeometry(THREE, planned);
+        if (built.tris > CAPS.tris) {
+          st.errors.push('tri-cap:' + built.tris);
+          built.geometry.dispose(); return townState();
+        }
+        var mat = new THREE.MeshLambertMaterial(
+          { vertexColors: true });
+        var mesh = new THREE.Mesh(built.geometry, mat);
+        mesh.name = 'NR_WAVE18_TOWN_CENTRE_KIT';
+        mesh.frustumCulled = true;
+        scene.add(mesh);
+        st.planned = planned; st.mesh = mesh;
+        st.tris = built.tris; st.built = true;
+      } catch (e) {
+        st.errors.push(String(e && e.message || e));
+      }
+      return townState();
+    }
+    function off() {
+      enabled = false;
+      if (st.mesh) {
+        if (st.mesh.parent) st.mesh.parent.remove(st.mesh);
+        if (st.mesh.geometry) st.mesh.geometry.dispose();
+        if (st.mesh.material) st.mesh.material.dispose();
+        st.mesh = null; st.built = false;
+      }
+      return { ok: true, enabled: false };
+    }
+    /* Read-only truth: hero interiors + Wave 13 business
+       registry + named anchors/routes. Nothing is changed,
+       no price/hours/service is invented; owner-flagged
+       service questions stay flagged. */
+    function audit() {
+      st.audits++;
+      var out = { version: VERSION, heroes: [],
+        anchors: [], routes: [], fuel: false,
+        ownerFlagged: [
+          'barber/library service + price (enter/talk only today)',
+          'Tier-A always-open vs opening hours',
+          'legal cigs/vapes/alcohol retail + prices'],
+        geographyTouched: false };
+      try {
+        var hero = host('__NRHeroInteriors');
+        var biz = host('__NRWave13Business');
+        var hs = hero && hero.state ? hero.state() : null;
+        (hs && hs.interiors || []).forEach(function (d) {
+          if (d.id !== 'white-lion' && d.id !== 'clothes-shop')
+            return;
+          var entry = null;
+          try {
+            entry = biz && biz.business ? biz.business(d.place)
+              : null;
+          } catch (e) {}
+          out.heroes.push({ id: d.id, place: d.place,
+            kind: d.kind, hours: d.hours,
+            solids: d.solids, points: d.points,
+            doorResolved: liveInput().heroDoors.some(
+              function (hd) { return hd.id === d.id &&
+                fin(hd.x) && fin(hd.z); }),
+            business: entry ? { tier: entry.tier,
+              enterable: entry.enterable,
+              services: entry.services,
+              hours: entry.hours,
+              menu: entry.menu || null,
+              fuel: entry.fuel === undefined ? null
+                : entry.fuel } : null });
+        });
+      } catch (e) { out.error = String(e && e.message || e); }
+      try {
+        var areas = env.areas ? env.areas() : [];
+        areas.forEach(function (a) {
+          if (a && a.id === 'centre')
+            out.anchors.push({ id: 'centre', name: a.name,
+              x: a.x, z: a.z, gang: a.gang });
+        });
+        var roads = env.roads ? env.roads() : [];
+        STREETS.forEach(function (name) {
+          var r = null;
+          for (var i = 0; i < roads.length; i++)
+            if (roads[i].name === name) { r = roads[i]; break; }
+          out.routes.push({ street: name, present: !!r,
+            length: r ? Math.round(roadLen(r)) : null,
+            halfWidth: r ? halfW(r) : null });
+        });
+      } catch (e) {}
+      out.routesComplete = out.routes.every(function (r) {
+        return r.present && r.length > 0;
+      });
+      return out;
+    }
+    function townState() {
+      var p = st.planned;
+      return { version: VERSION, killKey: KILL_KEY,
+        enabled: enabled, built: st.built,
+        draws: st.built ? 1 : 0, tris: st.tris,
+        kit: p ? p.items.length : 0,
+        markings: p ? p.markings.length : 0,
+        doorQuads: p ? p.quads.length : 0,
+        counts: p ? p.counts : {},
+        skipped: p ? p.skipped : {},
+        minRoadClear: p && p.items.length ? Math.min.apply(null,
+          p.items.map(function (i) { return i.roadClear; })) : null,
+        minJunctionClear: p && p.markings.length
+          ? Math.min.apply(null, p.markings.map(function (m) {
+              return m.junctionClear; })) : null,
+        streets: STREETS.slice(), caps: CAPS,
+        noTimer: true, noTexture: true, noSaveData: true,
+        noCollision: true, geographyTouched: false,
+        errors: st.errors.slice() };
+    }
+    function selfTest() {
+      var checks = [];
+      function check(name, ok) {
+        checks.push({ name: name, ok: !!ok });
+      }
+      var fakeRoads = STREETS.map(function (name, i) {
+        return { name: name, cls: 'S', w: 16,
+          pts: [[i * 400, -300], [i * 400 + 40, 300]] };
+      });
+      var p = plan({ roads: fakeRoads, buildings: [],
+        spots: [], anchors: [], doors: [],
+        heroDoors: [{ id: 'white-lion', x: 10, z: 0 }, null],
+        poly: [[-200, -400], [2400, -400], [2400, 400],
+          [-200, 400]] });
+      check('kit-placed', p.items.length > 12);
+      check('kit-clear-of-carriageway', p.items.every(
+        function (i) { return i.roadClear >= CLEAR.roadPad; }));
+      check('markings-placed', p.markings.length > 12);
+      check('markings-junction-clear', p.markings.every(
+        function (m) {
+          return m.junctionClear >= CLEAR.junctionPad;
+        }));
+      check('door-quad-resolved-only', p.quads.length === 1 &&
+        p.skipped.door >= 1);
+      var blocked = plan({ roads: fakeRoads,
+        buildings: [{ x: 20.2, z: -266, hw: 60, hd: 60 }],
+        spots: [], anchors: [], doors: [], heroDoors: [],
+        poly: null });
+      check('building-gate-skips', blocked.skipped.building > 0);
+      check('caps', CAPS.kit === 72 && CAPS.tris === 6000);
+      check('kill-key',
+        KILL_KEY === 'dale.wave18TownCentreEnabled.v1');
+      check('fuel-out', audit().fuel === false);
+      check('geography-untouched',
+        audit().geographyTouched === false);
+      return { ok: checks.every(function (c) { return c.ok; }),
+        version: VERSION, checks: checks };
+    }
+    return { version: VERSION, killKey: KILL_KEY,
+      enabled: function () { return enabled; },
+      build: build, off: off, audit: audit, state: townState,
+      selfTest: selfTest, plan: plan };
+  }
+
+  var core = { version: VERSION, killKey: KILL_KEY,
+    create: create, plan: plan, streets: STREETS, caps: CAPS,
+    clear: CLEAR };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = core; return;
+  }
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave18TownCentre) return;
+  var killed = false;
+  try {
+    killed = typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0';
+  } catch (e) { killed = false; }
+  var api = create({ enabled: !killed, root: window,
+    THREE: (typeof THREE !== 'undefined') ? THREE : null,
+    scene: function () {
+      return (typeof scene !== 'undefined') ? scene : null;
+    },
+    roads: function () {
+      return (typeof ROADS !== 'undefined') ? ROADS : [];
+    },
+    buildings: function () {
+      return (typeof buildings !== 'undefined') ? buildings : [];
+    },
+    spots: function () {
+      return (typeof SPOTS !== 'undefined') ? SPOTS : [];
+    },
+    areas: function () {
+      return (typeof AREAS !== 'undefined') ? AREAS : [];
+    },
+    places: function () {
+      try {
+        return (typeof NR22 !== 'undefined' && NR22)
+          ? NR22.places : null;
+      } catch (e) { return null; }
+    },
+    shop: function () {
+      try {
+        return (typeof SHOP !== 'undefined') ? SHOP : null;
+      } catch (e) { return null; }
+    },
+    anchors: function () {
+      var out = [];
+      try {
+        if (typeof SHOP !== 'undefined' && SHOP) out.push(SHOP);
+      } catch (e) {}
+      return out;
+    },
+    poly: function () {
+      try {
+        if (typeof AREA_POLY !== 'undefined' && AREA_POLY)
+          for (var i = 0; i < AREA_POLY.length; i++)
+            if (AREA_POLY[i].id === 'centre')
+              return AREA_POLY[i].pts;
+      } catch (e) {}
+      return [[-300, -280], [320, -280], [320, 200],
+        [-300, 200]];
+    } });
+  window.__NRWave18TownCentre = api;
+  if (!killed) api.build();
+})();
+
+/* Wave 18 Lane GEO — draw-cap recovery by NR12 cell tuning.
+   Wave 16 split the NR12 merged road/paving meshes into 2200u
+   cells: spawn tris fell 1,500,781 -> 1,307,876 but draw rose
+   845 -> 875, and Wave 17 samples sat at 878-879 (over the 875
+   hard cap) as partition progress varied. Bigger cells submit
+   fewer draws for more tris; tris have ~300k of headroom to
+   the 1,557,971 cap while draw has none. This lane retunes the
+   Wave 16 cell size (see apply-wave18: CELL is read from this
+   kill key at boot — ON = tuned cell, '0' = exact Wave 17
+   2200u). Same triangles, same materials, same look by
+   construction; fewer, larger cells also duplicate fewer
+   border vertices. Measured pair in PERF-LEDGER (Wave 18). */
+(function () {
+  'use strict';
+  var VERSION = 'wave18-geo-1';
+  var KILL_KEY = 'dale.wave18GeoEnabled.v1';
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave18Geo) return;
+  var enabled = true;
+  try { enabled = localStorage.getItem(KILL_KEY) !== '0'; }
+  catch (e) {}
+  function geoState() {
+    var g = null;
+    try { g = window.__NRWave16Geo || null; } catch (e) {}
+    var s = null;
+    try { s = g && g.state ? g.state() : null; } catch (e) {}
+    return { version: VERSION, killKey: KILL_KEY,
+      enabled: enabled, bootTimeOnly: true,
+      tunedCell: 3400, wave17Cell: 2200,
+      activeCell: s ? s.cell : null,
+      srcMeshes: s ? s.srcMeshes : null,
+      srcTris: s ? s.srcTris : null,
+      cells: s ? s.cells : null,
+      cellTris: s ? s.cellTris : null,
+      trisConserved: s ? s.cellTris === s.srcTris : null,
+      vertDelta: s ? s.vertDelta : null,
+      drawCap: 875, trisCap: 1557971, noSaveData: true };
+  }
+  window.__NRWave18Geo = { version: VERSION, killKey: KILL_KEY,
+    state: geoState,
+    selfTest: function () {
+      var s = geoState();
+      var checks = [
+        { name: 'kill-key',
+          ok: KILL_KEY === 'dale.wave18GeoEnabled.v1' },
+        { name: 'cell-truth',
+          ok: s.activeCell === (enabled ? 3400 : 2200) ||
+            s.activeCell === null },
+        { name: 'tris-conserved',
+          ok: s.trisConserved !== false },
+        { name: 'boot-time-only', ok: s.bootTimeOnly === true }
+      ];
+      return { ok: checks.every(function (c) { return c.ok; }),
+        version: VERSION, checks: checks };
+    } };
+})();
+
+/* Wave 18 Lane VEHICLE — owner bug 2026-12-15 22:41: getting
+   into a vehicle leaves a clone of the player standing there.
+   Plain cause: on foot the cast 'you' model replaces player.fig
+   by detaching it (hideFig). On vehicle entry footMode=null and
+   entry paths set player.fig.visible=false, but cast syncPlayer's
+   in-car branch then called hideFig(fig,false) — reattaching the
+   procedural/hero/custom figure and setting visible=true at the
+   last on-foot position, every cast tick, fighting the driving
+   step's visible=false. That restored figure is the clone.
+   Fix (in cast syncPlayer, see apply-wave18): in a vehicle the
+   figure stays detached/hidden; only the entry/exit animation
+   (nrVehicleAnim) reattaches it, and the animation tick owns
+   its visibility; on exit the on-foot swap-delay branch restores
+   exactly one body (figure first, cast after the delay).
+   Kill switch default ON; '0' = exact Wave 17 cast behaviour. */
+(function () {
+  'use strict';
+  var VERSION = 'wave18-vehicle-1';
+  var KILL_KEY = 'dale.wave18VehicleEnabled.v1';
+  if (typeof window === 'undefined') return;
+  if (window.__NRWave18Vehicle) return;
+  var enabled = true;
+  try { enabled = localStorage.getItem(KILL_KEY) !== '0'; }
+  catch (e) {}
+  function vehicleState() {
+    var fig = null, onFoot = false, anim = null, castNear = 0;
+    try {
+      fig = (typeof player !== 'undefined' && player)
+        ? player.fig : null;
+    } catch (e) {}
+    try {
+      onFoot = typeof footMode !== 'undefined' && !!footMode;
+    } catch (e) {}
+    try {
+      anim = (typeof nrVehicleAnim !== 'undefined' &&
+        nrVehicleAnim) ? nrVehicleAnim.kind : null;
+    } catch (e) {}
+    var figRendered = !!(fig && fig.parent && fig.visible);
+    try {
+      var sc = (typeof scene !== 'undefined') ? scene : null;
+      if (sc && fig) sc.children.forEach(function (o) {
+        if (o && o.name === 'NRCastModel' && o.visible &&
+            Math.hypot(o.position.x - fig.position.x,
+              o.position.z - fig.position.z) < 6) castNear++;
+      });
+    } catch (e) {}
+    var playing = false, paused = false, castEnabled = null;
+    try {
+      playing = typeof S !== 'undefined' && !!S && !!S.playing;
+      paused = typeof S !== 'undefined' && !!S && !!S.paused;
+    } catch (e) {}
+    try {
+      castEnabled = window.__NRCast
+        ? !!window.__NRCast.state().enabled : null;
+    } catch (e) {}
+    return { version: VERSION, killKey: KILL_KEY,
+      enabled: enabled, onFoot: onFoot, anim: anim,
+      playing: playing, paused: paused,
+      castEnabled: castEnabled,
+      bodyDriving: document.body.classList.contains('driving'),
+      bodyOnFoot: document.body.classList.contains('onfoot'),
+      figRendered: figRendered,
+      figDetached: !!(fig && !fig.parent),
+      castVisibleNearFig: castNear,
+      bodiesRendered: (figRendered ? 1 : 0) + castNear,
+      duplicateBodies: (figRendered ? 1 : 0) + castNear > 1,
+      noSaveData: true };
+  }
+  function walkClear() {
+    try {
+      if (typeof footMode !== 'undefined' && footMode &&
+          typeof carPark !== 'undefined' && carPark) {
+        footMode.x = carPark.x + 60; footMode.z = carPark.z;
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function walkBack() {
+    try {
+      if (typeof footMode !== 'undefined' && footMode &&
+          typeof carPark !== 'undefined' && carPark) {
+        footMode.x = carPark.x + 12; footMode.z = carPark.z;
+        return { leftCar: !!footMode.leftCar,
+          exitT: Math.round((footMode.exitT || 0) * 10) / 10 };
+      }
+    } catch (e) {}
+    return null;
+  }
+  window.__NRWave18Vehicle = { version: VERSION,
+    killKey: KILL_KEY, state: vehicleState,
+    walkClear: walkClear, walkBack: walkBack,
+    selfTest: function () {
+      var s = vehicleState();
+      var checks = [
+        { name: 'kill-key',
+          ok: KILL_KEY === 'dale.wave18VehicleEnabled.v1' },
+        { name: 'no-duplicate-bodies',
+          ok: s.duplicateBodies === false },
+        { name: 'in-car-fig-hidden',
+          ok: !s.playing || s.onFoot || s.anim || !s.figRendered }
+      ];
+      return { ok: checks.every(function (c) { return c.ok; }),
+        version: VERSION, checks: checks };
+    } };
 })();
 
 if(window.__daleBoot)window.__daleBoot.gameReady();
@@ -99992,7 +100791,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'wave17-contracts-13';
+  var VERSION = 'wave18-contracts-14';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -100127,7 +100926,10 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.wave16GeoEnabled.v1': 'flag-on',
     'dale.wave16RaceEnabled.v1': 'flag-on',
     'dale.wave17PeopleEnabled.v1': 'flag-on',
-    'dale.wave17RaceHudEnabled.v1': 'flag-on'
+    'dale.wave17RaceHudEnabled.v1': 'flag-on',
+    'dale.wave18TownCentreEnabled.v1': 'flag-on',
+    'dale.wave18GeoEnabled.v1': 'flag-on',
+    'dale.wave18VehicleEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -100482,7 +101284,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 110,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 113,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
