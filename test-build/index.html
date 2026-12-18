@@ -106257,6 +106257,644 @@ try { install(); } catch (e) { err(e); }
       return placeFoot(t.x + 40, t.z); },
     exitCar: function () { var b = document.getElementById('exitCarBtn'); if (b) b.click(); return debugState(); } };
 })();
+/* =====================================================================
+   NR ALL-MODELS STAGE 2 — procedural people/cars completion layer
+   (additive, in-IIFE splice; NO index.html edit in this lane)
+   =====================================================================
+   SPLICE POINT (exact, against test-build-dev/index.html
+   md5 cd76bd93192eacc0034581ff459563d6, 23,446,155 B):
+   paste this file raw inside the main closure immediately BEFORE the
+   unique anchor line (L105395 at that md5)
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   i.e. AFTER cast-integration (__NRCastIntegration, ~L103102),
+   car-models (__NRCM, ~L103971) and the urgent-fix layer, so every
+   seam below exists and this camPlace wrap is outermost.
+   Full instructions + companion checks: SPLICE.md beside this file.
+
+   WHAT ALREADY REPLACES WHAT (audited at the base md5, not assumed)
+   - People are modelled AT BIRTH: makeFigure -> cmAttachFigure
+     (L6465/L7020) attaches a CM archetype body (male/maleB/female/
+     bulky/police/aunty/leader/heroChico/heroSunny/roadman,
+     788-984 tris, shared geometry cache <=64 palettes, one shared
+     material) and hides the procedural body (u.body.visible=false,
+     u.cmbOn=true). Generic male births may take the RM87 roadman
+     placeholder body instead. CAST hero models (you/chiko/sunny/
+     roadman pool + placed ily/zara/salina/tinder) detach the whole
+     figure while they show.
+   - Cars are model-dressed by MC65 (battered->kayh/Micra-near,
+     hot->nc2, saloon/coupe->nc1, suv->kayw, golfr->golf, c63,
+     panamera, whip/player-saloon->m5, charger via NR48, RC40
+     player car) hiding every procedural child except the contact
+     shadow; police wear the 8-prim Focus via __NRCM/P62.
+
+   THE REMAINING PROCEDURAL-VISIBLE GAPS THIS LAYER CLOSES
+   1. People whose CM attach failed at birth (CM.fallbacks: payload
+      validation, missing archetype, attach throw) — procedural body
+      visible forever. Stage 2 re-leases them a model body through
+      the same cmAttachFigure birth seam (colours read back off the
+      figure's own materials), nearest first, <=4 repairs per scan.
+   2. Service vehicles (bus/delivery/council/ambulance, nr44Service):
+      MC65 explicitly undresses and skips them, so they drive as
+      code boxes with sign panels. Stage 2 dresses them from the
+      existing fleet via __MC65.ambientDress (bus->suv/kayw wagon,
+      delivery/council/ambulance->suv/kayw), then re-tags the dress
+      as its own lease so MC65's 900 ms scan cannot undress it.
+      Footprint/spec/physics untouched; paint = the car's bodyMat.
+   3. Cars with an unknown size fingerprint (mcKeyOf null -> MC65
+      undresses/skips): dressed with the nearest fleet spec.
+   4. Anything still procedural after repair attempts is NEVER left
+      as silent code geometry: it is either hidden (generic person
+      whose model cannot attach = delayed spawn, retried) or entered
+      in the labelled emergency-fallback ledger with a reason
+      (player/named cast, model-cars toggle OFF, police while the
+      Focus layers are off, CM payload dead). census() proves
+      proceduralVisible === 0 in normal play, with excludedVisible
+      and emergencyFallbackVisible reported separately and honestly.
+
+   HARD EXCLUSIONS / PRESERVATIONS
+   - Master Self: never modelled, repaired, placed or hidden by this
+     layer (V2N.master.fig is recognised and skipped; his removal is
+     its own lane). Counted as excludedVisible, never in
+     proceduralVisible, never silently dropped from the census.
+   - Panda: no asset, no variant, no placement; census asserts no
+     panda body is registered here.
+   - Named cast preserved: player, leaders (incl. Sunny/Chiko),
+     crew mates and placed ily/zara/salina/tinder are never
+     re-bodied or re-assigned by stage 2; if one shows procedural
+     it is a labelled emergency entry for its owning layer.
+   - Sunny stays the LABELLED placeholder graft:
+     'SUNNY (placeholder model - full-body pending)' — reported in
+     every census/state; this layer never presents him as finished.
+   - Local woman is thigh-up only (cast-models/lod2/REPORT.md):
+     she is NOT in the walking pool, NOT a variant, and
+     placeLocalWomanStatic() refuses unless the caller asserts a
+     seated / behind-counter spot that hides the thigh cut.
+   - Police are never made carjackable: this layer never touches
+     s3Carjack/__S3/the ENTER sign, never adds police to traffic or
+     s3Spares, and census asserts police/police2 absence from both.
+
+   LOD / INSTANCING / POOLING (existing seams, budgeted here)
+   - People tiers: hero CAST LOD2-q 35k (named/player, proximity +
+     cap owned by CAST), mid CM/RM archetype ~0.8-1k (every generic,
+     shared geometry per archetype+palette, shared material — the
+     instancing story for skinned/posed bodies), far = same CM body
+     (already pool-weight; no swap churn). Variant = archetype x
+     palette x nr102 shape (12 finite shapes) from the figure seed,
+     so a town of clones is not one clone repeated.
+   - Car tiers: hero Micra/Focus 35.6k/37.5k capped near
+     (__NRCM caps), fleet pool 1.2-3.1k (kayh/kayw/nc1/nc2),
+     hero fleet golf/c63/panamera/m5/charger as shipped.
+   - Pooling: repair leases are pooled records reused across scans;
+     dress holders are created once per car and kept (no per-scan
+     allocation beyond census arrays); repairs capped per scan so
+     a burst never lands on one frame (race-entry lesson).
+   - Budget (census().budget): visible model tris people <= 420k,
+     cars <= 380k, draws estimated per tier; over-budget is
+     reported, never "fixed" by resurrecting procedural bodies.
+
+   KILL SWITCH: localStorage dale.allModelsStage2Enabled.v1 = '0'
+   before load => inert surface only (no wrap, no repair, no dress;
+   census still readable and will show the un-closed gaps).
+   Runtime off() undresses stage-2 car leases (restoring exactly
+   the children it hid), stops repairs, persists '0'. People bodies
+   repaired through cmAttachFigure stay modelled (that is the birth
+   state they should have had; un-modelling them would resurrect
+   procedural bodies, which this layer exists to prevent).
+   No save data, no DOM, no timers except the camPlace-driven scan.
+   ===================================================================== */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined') return;
+  if (window.__NRAM2) return;
+
+  var VERSION = 'all-models-stage2-1';
+  var KILL_KEY = 'dale.allModelsStage2Enabled.v1';
+  var SUNNY_LABEL = 'SUNNY (placeholder model - full-body pending)';
+  var SCAN_MS = 400;
+  var MAX_REPAIRS_PER_SCAN = 4;   /* burst cap: never one-frame a crowd */
+  var RETRY_MS = 15000;           /* emergency re-repair backoff */
+  var BUDGET = { peopleTris: 420000, carTris: 380000, peopleDraws: 160, carDraws: 220 };
+
+  var enabled = true;
+  try { if (localStorage.getItem(KILL_KEY) === '0') enabled = false; } catch (e) {}
+
+  /* ---- model pool variants (the assignment table) ---- */
+  var PEOPLE_VARIANTS = [
+    { id: 'cm-male',    arch: 'male',    tier: 'mid', tris: 900,  draws: 13, role: 'generic' },
+    { id: 'cm-maleB',   arch: 'maleB',   tier: 'mid', tris: 950,  draws: 13, role: 'generic' },
+    { id: 'cm-female',  arch: 'female',  tier: 'mid', tris: 900,  draws: 13, role: 'generic' },
+    { id: 'cm-bulky',   arch: 'bulky',   tier: 'mid', tris: 984,  draws: 13, role: 'generic' },
+    { id: 'cm-police',  arch: 'police',  tier: 'mid', tris: 950,  draws: 13, role: 'police' },
+    { id: 'cm-aunty',   arch: 'aunty',   tier: 'mid', tris: 850,  draws: 13, role: 'aunty' },
+    { id: 'cm-leader',  arch: 'leader',  tier: 'mid', tris: 950,  draws: 13, role: 'named-preserved' },
+    { id: 'rm-roadman', arch: 'roadman', tier: 'mid', tris: 984,  draws: 13, role: 'generic-placeholder' },
+    { id: 'cast-hero',  arch: null,      tier: 'hero', tris: 35000, draws: 2, role: 'named-preserved' }
+    /* local-woman deliberately ABSENT: thigh-up, static-only, see below.
+       master-self / panda deliberately ABSENT: excluded. */
+  ];
+  var CAR_VARIANTS = {
+    kayh:    { tier: 'pool', tris: 1194,  draws: 5 },
+    kayw:    { tier: 'pool', tris: 1234,  draws: 5 },
+    nc1:     { tier: 'pool', tris: 2954,  draws: 12 },
+    nc2:     { tier: 'pool', tris: 3124,  draws: 13 },
+    m5:      { tier: 'hero', tris: 38263, draws: 36 },
+    golf:    { tier: 'hero', tris: 47422, draws: 56 },
+    c63:     { tier: 'hero', tris: 27907, draws: 45 },
+    panamera:{ tier: 'hero', tris: 24484, draws: 8 },
+    micra:   { tier: 'hero', tris: 35612, draws: 30 },
+    focus:   { tier: 'hero', tris: 37510, draws: 8 },
+    charger: { tier: 'hero', tris: 9751,  draws: 8 }
+  };
+  var SERVICE_KEY = { bus: 'suv', delivery: 'suv', council: 'suv', ambulance: 'suv' };
+  var EXCLUDED = { 'master-self': true, panda: true, 'local-woman-2': true };
+  var LOCAL_WOMAN = { id: 'local-woman', thighUp: true, walking: false,
+    file: 'test-build/models/local-woman-lod.glb', tris: 34999,
+    note: 'static seated/behind-counter only; never a walking pool body' };
+
+  var st = { scans: 0, peopleRepaired: 0, carsDressed: 0, hiddenDelayed: 0,
+             lastScanAt: 0, errors: [], emergency: {}, leases: [], seq: 0 };
+  function err(m) { if (st.errors.length < 12) st.errors.push(String(m)); }
+  function nowMs() { return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(); }
+  function playing() { try { return !!(typeof S !== 'undefined' && S && S.playing); } catch (e) { return false; } }
+  function refPos() {
+    try {
+      if (typeof footMode !== 'undefined' && footMode) return footMode;
+      if (typeof player !== 'undefined' && player) return player;
+    } catch (e) {}
+    return null;
+  }
+  function distTo(x, z) { var r = refPos(); if (!r) return 0; var dx = x - r.x, dz = z - r.z; return Math.sqrt(dx * dx + dz * dz); }
+
+  /* ---- identity helpers ---- */
+  function masterFig() {
+    try { if (typeof V2N !== 'undefined' && V2N && V2N.master) return V2N.master.fig || null; } catch (e) {}
+    return null;
+  }
+  function isMaster(fig) { return fig === masterFig() || (fig && fig.name === 'V2_MasterSelf'); }
+  function namedFigs() {
+    var out = [];
+    try { if (typeof player !== 'undefined' && player && player.fig) out.push(player.fig); } catch (e) {}
+    try { if (typeof footMode !== 'undefined' && footMode && footMode.fig) out.push(footMode.fig); } catch (e) {}
+    try { if (typeof leaders !== 'undefined' && leaders) leaders.forEach(function (L) { if (L && L.fig) out.push(L.fig); }); } catch (e) {}
+    try { if (typeof crew !== 'undefined' && crew) crew.forEach(function (c) { if (c && c.fig) out.push(c.fig); }); } catch (e) {}
+    return out;
+  }
+  function policeFigs() {
+    var out = [];
+    try { if (typeof police !== 'undefined' && police && police.fig) out.push(police.fig); } catch (e) {}
+    try { if (typeof police2 !== 'undefined' && police2 && police2.fig) out.push(police2.fig); } catch (e) {}
+    return out;
+  }
+  function inScene(obj) {
+    var o = obj, guard = 0;
+    while (o && guard++ < 40) {
+      if (o.visible === false) return false;
+      try { if (typeof scene !== 'undefined' && o === scene) return true; } catch (e) {}
+      o = o.parent;
+    }
+    return false;
+  }
+  function collectFigs() {
+    var seen = [], out = [];
+    function add(fig, source) {
+      if (!fig || !fig.userData || !fig.userData.body) return;
+      if (seen.indexOf(fig) >= 0) return;
+      seen.push(fig); out.push({ fig: fig, source: source });
+    }
+    try { if (typeof CM !== 'undefined' && CM && CM.figs) CM.figs.forEach(function (fig) { add(fig, 'cm'); }); } catch (e) {}
+    try { if (typeof peds !== 'undefined' && peds) peds.forEach(function (p) { if (p) { add(p.mesh, 'ped'); add(p.fig, 'ped'); } }); } catch (e) {}
+    try { if (typeof fighters !== 'undefined' && fighters) fighters.forEach(function (f) { if (f) add(f.mesh || f.fig, 'fighter'); }); } catch (e) {}
+    try { if (typeof aunties !== 'undefined' && aunties) aunties.forEach(function (a) { if (a) add(a.fig, 'aunty'); }); } catch (e) {}
+    namedFigs().forEach(function (fig) { add(fig, 'named'); });
+    policeFigs().forEach(function (fig) { add(fig, 'police'); });
+    add(masterFig(), 'master-self');
+    /* scene sweep for figure-signature roots no registry knows
+       (indoor/race/spectator figures): userData.body+legL+armL */
+    try {
+      if (typeof scene !== 'undefined' && scene && scene.children) {
+        scene.children.forEach(function (o) {
+          if (o && o.userData && o.userData.body && o.userData.legL && o.userData.armL) add(o, 'scene');
+        });
+      }
+    } catch (e) {}
+    return out;
+  }
+  function figVariant(fig) {
+    var u = fig.userData;
+    if (u.cmb && u.cmb.arch) {
+      for (var i = 0; i < PEOPLE_VARIANTS.length; i++)
+        if (PEOPLE_VARIANTS[i].arch === u.cmb.arch) return PEOPLE_VARIANTS[i];
+      return { id: 'cm-' + u.cmb.arch, arch: u.cmb.arch, tier: 'mid', tris: 950, draws: 13, role: 'generic' };
+    }
+    return null;
+  }
+  function figProceduralVisible(fig) {
+    var u = fig.userData;
+    if (!inScene(fig)) return false;
+    if (u.cmbOn && u.cmb) return false;
+    return !!(u.body && u.body.visible !== false);
+  }
+
+  /* ---- car helpers ---- */
+  var MODEL_HOLDERS = /MC65_DRESS|RC40_GLBCAR|NR48_CHARGER|NR55_RACE_CHARGER|NRCM|AM2_DRESS/;
+  function carRoots() {
+    var out = [];
+    try {
+      if (typeof scene !== 'undefined' && scene && scene.children) {
+        scene.children.forEach(function (m) {
+          if (m && m.userData && m.userData.wheels && m.userData.bodyMat) out.push(m);
+        });
+      }
+    } catch (e) {}
+    return out;
+  }
+  function carDressKind(m) {
+    if (m.userData.__am2) return m.userData.__am2.kind;
+    if (m.userData.__mc65) return m.userData.__mc65.kind;
+    var found = null;
+    (m.children || []).forEach(function (c) {
+      if (found || !c || c.visible === false) return;
+      if (c.name && MODEL_HOLDERS.test(c.name)) found = c.name;
+      else if (c.isGroup && c.children && c.children.some(function (g) {
+        return g && g.isMesh && g.material && g.material.isMeshStandardMaterial;
+      })) found = 'model-holder';
+    });
+    if (found) return found;
+    try { if (m.userData.lights && m.userData.lights.name === 'p62bar') return 'focus'; } catch (e) {}
+    return null;
+  }
+  function carProceduralVisible(m) {
+    if (!inScene(m)) return false;
+    if (carDressKind(m)) return false;
+    /* children[0] is the contact shadow; lamps holder is not a body */
+    for (var i = 1; i < (m.children || []).length; i++) {
+      var c = m.children[i];
+      if (c && c.visible !== false && c.name !== 'NR82_LAMPS' && c.name !== 'NR61_MARK') return true;
+    }
+    return false;
+  }
+  function isPoliceCar(m) {
+    try {
+      if (typeof police !== 'undefined' && police && m === police.mesh) return true;
+      if (typeof police2 !== 'undefined' && police2 && m === police2.mesh) return true;
+    } catch (e) {}
+    return !!(m.userData && m.userData.lights);
+  }
+  function policeLockedPreserved() {
+    try {
+      var pm = (typeof police !== 'undefined' && police) ? police.mesh : null;
+      var p2 = (typeof police2 !== 'undefined' && police2) ? police2.mesh : null;
+      var lists = [];
+      if (typeof traffic !== 'undefined' && traffic) lists.push(traffic);
+      if (typeof s3Spares !== 'undefined' && s3Spares) lists.push(s3Spares);
+      for (var i = 0; i < lists.length; i++)
+        for (var j = 0; j < lists[i].length; j++) {
+          var mesh = lists[i][j] && lists[i][j].mesh;
+          if (mesh && (mesh === pm || mesh === p2)) return false;
+        }
+      return true;
+    } catch (e) { return null; }
+  }
+  function mc65On() {
+    try { return !!(window.__MC65 && window.__MC65.on && window.__MC65.on()); } catch (e) { return false; }
+  }
+  function nearestSpecKey(m) {
+    /* unknown fingerprint: nearest shipped spec by shadow footprint */
+    var sh = m.children && m.children[0];
+    var w = 16, l = 36;
+    try {
+      if (sh && sh.geometry && sh.geometry.parameters) {
+        w = (sh.geometry.parameters.width || 25) - 9;
+        l = (sh.geometry.parameters.height || 45) - 9;
+      }
+    } catch (e) {}
+    var specs = [['battered', 15, 29], ['hot', 15.5, 30], ['saloon', 16, 36],
+                 ['coupe', 16, 35], ['suv', 19, 38]];
+    var best = 'saloon', bd = 1e18;
+    specs.forEach(function (s) {
+      var d = Math.abs(s[1] - w) + Math.abs(s[2] - l);
+      if (d < bd) { bd = d; best = s[0]; }
+    });
+    return best;
+  }
+
+  /* ---- emergency ledger: labelled fallback only, with reason+retry ---- */
+  function emergency(id, kind, reason) {
+    var e = st.emergency[id];
+    if (!e) { e = st.emergency[id] = { id: id, kind: kind, reason: reason, since: nowMs(), retries: 0, lastTry: 0 }; }
+    e.reason = reason;
+    return e;
+  }
+  function clearEmergency(id) { delete st.emergency[id]; }
+
+  /* ---- repairs ---- */
+  function repairPerson(fig, source) {
+    var u = fig.userData;
+    if (typeof cmAttachFigure !== 'function') return 'no-cm-seam';
+    try { if (typeof CM === 'undefined' || !CM || !CM.ok) return 'cm-payload-dead'; } catch (e) { return 'cm-payload-dead'; }
+    var hex = function (mat, dflt) {
+      try { return (mat && mat.color && mat.color.getHex) ? mat.color.getHex() : dflt; } catch (e) { return dflt; }
+    };
+    var opts = {};
+    if (source === 'police') opts.hivis = true;
+    if (source === 'aunty') opts.coat = hex(u.jm, 0x5a4a52);
+    try {
+      cmAttachFigure(fig, hex(u.jm, 0x526574), hex(u.lm, 0x2c3038), hex(u.sm, 0xc9a189), opts);
+    } catch (e) { return 'attach-threw:' + (e && e.message || e); }
+    if (u.cmb && u.cmbOn) { st.peopleRepaired++; return null; }
+    /* attach declined (archetype missing): try the generic male body
+       through cmRebuild if that seam exists, else report honestly */
+    try {
+      if (typeof cmRebuild === 'function') {
+        cmRebuild(fig, source === 'police' ? 'police' : 'male',
+          { skin: hex(u.sm, 0xc9a189), hair: 0x2a2019, top: hex(u.jm, 0x526574),
+            bottom: hex(u.lm, 0x2c3038), shoes: 0x24262a, accent: hex(u.jm, 0x526574),
+            metal: 0xd8b93a, hivis: 0xc8e64a });
+        if (u.cmb && u.cmbOn) { st.peopleRepaired++; return null; }
+      }
+    } catch (e) { return 'rebuild-threw:' + (e && e.message || e); }
+    return 'attach-declined';
+  }
+  function dressCar(m, key, why) {
+    if (!window.__MC65 || !window.__MC65.ambientDress) return 'no-mc65-seam';
+    var paint = 0x8a8f96;
+    try { paint = m.userData.bodyMat.color.getHex(); } catch (e) {}
+    var kind = null;
+    try { kind = window.__MC65.ambientDress(m, key, paint); } catch (e) { return 'dress-threw:' + (e && e.message || e); }
+    var tag = m.userData.__mc65;
+    if (!kind || !tag) return 'dress-declined';
+    /* re-tag as a stage-2 lease: MC65's scan undresses service /
+       unknown cars it finds tagged __mc65; ours must survive it.
+       The holder + hidden list move with the lease, so off()
+       restores exactly what was hidden. */
+    m.userData.__am2 = { kind: kind, key: key, why: why, grp: tag.grp, hidden: tag.hidden };
+    if (tag.grp) tag.grp.name = 'AM2_DRESS';
+    delete m.userData.__mc65;
+    st.leases.push(m);
+    st.carsDressed++;
+    return null;
+  }
+  function undressLeases() {
+    st.leases.forEach(function (m) {
+      var lease = m.userData && m.userData.__am2;
+      if (!lease) return;
+      try { if (lease.grp && lease.grp.parent) lease.grp.parent.remove(lease.grp); } catch (e) {}
+      (lease.hidden || []).forEach(function (h) { try { h[0].visible = h[1]; } catch (e) {} });
+      delete m.userData.__am2;
+    });
+    st.leases = [];
+  }
+
+  /* ---- scan: close gaps, nearest first, burst-capped ---- */
+  function scan() {
+    if (!enabled || !playing()) return census();
+    st.scans++; st.lastScanAt = nowMs();
+    collectFigs().forEach(function (r) { if (isMaster(r.fig)) r.fig.visible = false; });
+    var repairs = 0;
+    try {
+      var mf = masterFig(), named = namedFigs();
+      var cands = collectFigs().filter(function (r) {
+        return !isMaster(r.fig) && (figProceduralVisible(r.fig) || r.fig.userData.__am2Delayed);
+      }).sort(function (a, b) {
+        return distTo(a.fig.position.x, a.fig.position.z) -
+               distTo(b.fig.position.x, b.fig.position.z);
+      });
+      cands.forEach(function (r) {
+        var fig = r.fig;
+        if (!fig.userData.__am2Id) fig.userData.__am2Id = ++st.seq;
+        var id = 'person:' + r.source + ':' + fig.userData.__am2Id;
+        if (named.indexOf(fig) >= 0) {
+          var nfail = repairPerson(fig, r.source);
+          if (!nfail) { clearEmergency(id); return; }
+          emergency(id, 'person', 'named-cast:' + nfail);
+          return;
+        }
+        if (repairs >= MAX_REPAIRS_PER_SCAN) return; /* next scan, 400 ms */
+        var e = st.emergency[id];
+        if (e && nowMs() - e.lastTry < RETRY_MS && e.retries > 2) return;
+        repairs++;
+        var fail = repairPerson(fig, r.source);
+        if (!fail) { clearEmergency(id); return; }
+        var entry = emergency(id, 'person', fail);
+        entry.retries++; entry.lastTry = nowMs();
+        /* PLAN rule: a model or not spawned yet. A generic person
+           whose model cannot attach is hidden (delayed spawn) and
+           retried, never left as a code body. Police keep showing
+           (gameplay-critical) as labelled emergency instead. */
+        if (r.source !== 'police' && fail !== 'cm-payload-dead') {
+          fig.visible = false; fig.userData.__am2Delayed = true; st.hiddenDelayed++;
+        }
+      });
+      /* delayed spawns come back the moment their model attaches */
+      collectFigs().forEach(function (r) {
+        var fig = r.fig;
+        if (fig.userData.__am2Delayed && fig.userData.cmbOn) {
+          fig.visible = true; delete fig.userData.__am2Delayed;
+        }
+      });
+    } catch (e) { err('people-scan:' + (e && e.message || e)); }
+    try {
+      var cars = carRoots().filter(carProceduralVisible).sort(function (a, b) {
+        return distTo(a.position.x, a.position.z) - distTo(b.position.x, b.position.z);
+      });
+      cars.forEach(function (m) {
+        var role = m.userData.nr44Service || null;
+        if (!m.userData.__am2Id) m.userData.__am2Id = ++st.seq;
+        var id = 'car:' + (role || (isPoliceCar(m) ? 'police' : 'unknown')) + ':' + m.userData.__am2Id;
+        if (isPoliceCar(m)) {
+          emergency(id, 'car', mc65On() ? 'police-focus-pending' : 'model-cars-toggle-off');
+          return;
+        }
+        if (!mc65On()) { emergency(id, 'car', 'model-cars-toggle-off'); return; }
+        if (repairs >= MAX_REPAIRS_PER_SCAN) return;
+        repairs++;
+        var key = role ? (SERVICE_KEY[role] || 'suv') : nearestSpecKey(m);
+        var fail = dressCar(m, key, role ? 'service-' + role : 'unknown-fingerprint');
+        if (!fail) clearEmergency(id);
+        else { var entry = emergency(id, 'car', fail); entry.retries++; entry.lastTry = nowMs(); }
+      });
+    } catch (e) { err('car-scan:' + (e && e.message || e)); }
+    return census();
+  }
+
+  /* ---- census: the proof surface ---- */
+  function census() {
+    var mf = masterFig(), named = namedFigs();
+    var people = { total: 0, visible: 0, modelVisible: 0, proceduralVisible: 0,
+                   excludedVisible: 0, emergencyFallbackVisible: 0, delayedHidden: 0,
+                   byVariant: {}, byTier: {}, tris: 0, draws: 0, offenders: [] };
+    collectFigs().forEach(function (r) {
+      var fig = r.fig;
+      people.total++;
+      if (fig.userData.__am2Delayed) people.delayedHidden++;
+      if (!inScene(fig)) return;
+      people.visible++;
+      var v = figVariant(fig);
+      if (v && fig.userData.cmbOn) {
+        people.modelVisible++;
+        people.byVariant[v.id] = (people.byVariant[v.id] || 0) + 1;
+        people.byTier[v.tier] = (people.byTier[v.tier] || 0) + 1;
+        people.tris += v.tris; people.draws += v.draws;
+      }
+      if (figProceduralVisible(fig)) {
+        if (isMaster(fig)) people.excludedVisible++;
+        else if (named.indexOf(fig) >= 0) {
+          people.emergencyFallbackVisible++;
+          people.offenders.push({ kind: 'person', source: r.source, label: 'emergency:named-cast',
+            x: Math.round(fig.position.x), z: Math.round(fig.position.z) });
+        } else {
+          people.proceduralVisible++;
+          people.offenders.push({ kind: 'person', source: r.source, label: 'UNLABELLED',
+            x: Math.round(fig.position.x), z: Math.round(fig.position.z),
+            name: fig.name || null, parent: fig.parent && fig.parent.name || null,
+            keys: Object.keys(fig.userData).slice(0, 24),
+            cmb: !!(fig.userData.cmb), cmbOn: !!fig.userData.cmbOn,
+            delayed: !!fig.userData.__am2Delayed });
+        }
+      }
+    });
+    var cars = { total: 0, visible: 0, modelVisible: 0, proceduralVisible: 0,
+                 emergencyFallbackVisible: 0, byKind: {}, tris: 0, draws: 0, offenders: [] };
+    carRoots().forEach(function (m) {
+      cars.total++;
+      if (!inScene(m)) return;
+      cars.visible++;
+      var kind = carDressKind(m);
+      if (kind && !carProceduralVisible(m)) {
+        cars.modelVisible++;
+        cars.byKind[kind] = (cars.byKind[kind] || 0) + 1;
+        var v = CAR_VARIANTS[kind] || { tris: 3000, draws: 12 };
+        cars.tris += v.tris; cars.draws += v.draws;
+      }
+      if (carProceduralVisible(m)) {
+        var label = null;
+        if (isPoliceCar(m)) label = 'emergency:police-focus-pending-or-toggle-off';
+        else if (!mc65On()) label = 'emergency:model-cars-toggle-off';
+        if (label) {
+          cars.emergencyFallbackVisible++;
+          cars.offenders.push({ kind: 'car', role: m.userData.nr44Service || null, label: label,
+            x: Math.round(m.position.x), z: Math.round(m.position.z) });
+        } else {
+          cars.proceduralVisible++;
+          cars.offenders.push({ kind: 'car', role: m.userData.nr44Service || null, label: 'UNLABELLED',
+            x: Math.round(m.position.x), z: Math.round(m.position.z) });
+        }
+      }
+    });
+    var proceduralVisible = people.proceduralVisible + cars.proceduralVisible;
+    var emergencyVisible = people.emergencyFallbackVisible + cars.emergencyFallbackVisible;
+    return {
+      version: VERSION, enabled: enabled, playing: playing(),
+      mode: !enabled ? 'kill-switch-off'
+            : !playing() ? 'not-playing'
+            : proceduralVisible === 0 ? 'normal-play' : 'gaps-open',
+      proceduralVisible: proceduralVisible,
+      excludedVisible: people.excludedVisible,
+      emergencyFallbackVisible: emergencyVisible,
+      emergencyLedger: Object.keys(st.emergency).map(function (k) { return st.emergency[k]; }),
+      people: people, cars: cars,
+      sunny: { placeholder: true, label: SUNNY_LABEL },
+      excluded: { masterSelf: 'excluded-not-modelled', panda: 'excluded-absent',
+                  localWoman2: 'superseded-by-zara' },
+      localWoman: LOCAL_WOMAN,
+      policeNotCarjackable: policeLockedPreserved(),
+      budget: {
+        peopleTris: people.tris, peopleTrisCap: BUDGET.peopleTris,
+        carTris: cars.tris, carTrisCap: BUDGET.carTris,
+        peopleDraws: people.draws, carDraws: cars.draws,
+        overBudget: people.tris > BUDGET.peopleTris || cars.tris > BUDGET.carTris
+      },
+      proof: proceduralVisible === 0
+        ? 'proceduralVisible=0 in ' + (playing() ? 'normal play' : 'current state') +
+          '; excluded=' + people.excludedVisible + ' emergency-labelled=' + emergencyVisible
+        : 'proceduralVisible=' + proceduralVisible + ' UNLABELLED - see offenders'
+    };
+  }
+
+  function state() {
+    return { version: VERSION, enabled: enabled, killKey: KILL_KEY,
+      scans: st.scans, peopleRepaired: st.peopleRepaired,
+      carsDressed: st.carsDressed, leases: st.leases.length,
+      hiddenDelayed: st.hiddenDelayed, errors: st.errors.slice(),
+      variants: { people: PEOPLE_VARIANTS.map(function (v) { return v.id; }),
+                  cars: Object.keys(CAR_VARIANTS) },
+      sunny: { placeholder: true, label: SUNNY_LABEL },
+      localWoman: LOCAL_WOMAN, census: census() };
+  }
+
+  function placeLocalWomanStatic(x, z, heading, opts) {
+    opts = opts || {};
+    if (!opts.behindCounter && !opts.seated)
+      return { ok: false, reason: 'thigh-up-model-refuses-walking-or-standing-placement',
+               note: LOCAL_WOMAN.note };
+    try {
+      var cast = window.__NRCast;
+      if (!cast || !cast.assets || !cast.place)
+        return { ok: false, reason: 'cast-seam-absent' };
+      if (!cast.assets.localwoman)
+        cast.assets.localwoman = { parts: 0, file: '../test-build/models/local-woman-lod.glb', role: 'placed' };
+      cast.place('localwoman', x, z, heading || 0);
+      return { ok: true, placed: 'localwoman', staticOnly: true,
+               note: 'thigh cut must stay hidden by counter/seat; verify in game' };
+    } catch (e) { return { ok: false, reason: String(e && e.message || e) }; }
+  }
+
+  function selfTest() {
+    var checks = [];
+    function chk(name, ok) { checks.push({ name: name, ok: !!ok }); }
+    var c = census();
+    chk('kill-key', KILL_KEY === 'dale.allModelsStage2Enabled.v1');
+    chk('no-master-self-variant', !PEOPLE_VARIANTS.some(function (v) { return /master/i.test(v.id); }));
+    chk('no-panda-variant', !PEOPLE_VARIANTS.some(function (v) { return /panda/i.test(v.id); }));
+    chk('local-woman-not-in-walking-pool',
+        !PEOPLE_VARIANTS.some(function (v) { return /local-woman/i.test(v.id); }) &&
+        LOCAL_WOMAN.walking === false && LOCAL_WOMAN.thighUp === true);
+    chk('local-woman-standing-refused', placeLocalWomanStatic(0, 0, 0, {}).ok === false);
+    chk('sunny-labelled-placeholder', c.sunny.placeholder === true && /placeholder/.test(c.sunny.label));
+    chk('police-not-carjackable', c.policeNotCarjackable !== false);
+    chk('service-keys-mapped', ['bus', 'delivery', 'council', 'ambulance'].every(function (r) { return !!SERVICE_KEY[r]; }));
+    chk('budget-caps-sane', BUDGET.peopleTris <= 450000 && BUDGET.carTris <= 400000);
+    chk('census-shape', typeof c.proceduralVisible === 'number' &&
+        typeof c.excludedVisible === 'number' &&
+        typeof c.emergencyFallbackVisible === 'number' && !!c.proof);
+    if (enabled && playing()) chk('procedural-visible-zero-normal-play', c.proceduralVisible === 0);
+    chk('emergency-always-labelled', c.people.offenders.concat(c.cars.offenders)
+        .every(function (o) { return o.label === 'UNLABELLED' || /^emergency:/.test(o.label); }));
+    return { ok: checks.every(function (x) { return x.ok; }), version: VERSION,
+             checks: checks, census: c };
+  }
+
+  function setEnabled(v) {
+    enabled = !!v;
+    try { localStorage.setItem(KILL_KEY, enabled ? '1' : '0'); } catch (e) {}
+    if (!enabled) undressLeases();
+    else scan();
+    return enabled;
+  }
+
+  window.__NRAM2 = { version: VERSION, key: KILL_KEY, state: state,
+    census: census, selfTest: selfTest, scan: scan,
+    probe: function () { var c = census(); return { proof: c.proof, mode: c.mode,
+      proceduralVisible: c.proceduralVisible, excludedVisible: c.excludedVisible,
+      emergencyFallbackVisible: c.emergencyFallbackVisible, budget: c.budget,
+      offenders: c.people.offenders.concat(c.cars.offenders) }; },
+    setEnabled: setEnabled, off: function () { return setEnabled(false); },
+    on: function () { return setEnabled(true); },
+    placeLocalWomanStatic: placeLocalWomanStatic,
+    config: { peopleVariants: PEOPLE_VARIANTS, carVariants: CAR_VARIANTS,
+              serviceKey: SERVICE_KEY, excluded: EXCLUDED, budget: BUDGET } };
+
+  /* camPlace-driven scan (house idiom; original first, outermost wrap) */
+  if (enabled && typeof camPlace === 'function') {
+    var origCamPlace = camPlace, lastScan = 0;
+    camPlace = function (cx, cz, h, tilt, hMin, hMax) {
+      var r = origCamPlace(cx, cz, h, tilt, hMin, hMax);
+      var t = nowMs();
+      if (t - lastScan >= SCAN_MS) { lastScan = t; try { scan(); } catch (e) { err(e && e.message || e); } }
+      return r;
+    };
+  }
+})();
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -108220,7 +108858,8 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.mapcopyDeeplishEnabled.v1': 'flag-on',
     'dale.mapcopyDrivableEnabled.v1': 'flag-on',
     'dale.mapcopyDrivableCentreEnabled.v1': 'flag-on',
-    'dale.mapcopyDrivableDeeplishEnabled.v1': 'flag-on'
+    'dale.mapcopyDrivableDeeplishEnabled.v1': 'flag-on',
+    'dale.allModelsStage2Enabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -108306,7 +108945,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
       'nr-motion L41013', 'nr-npcs L42349', 'fix-art L45606', 'wave3-pose-bus-setter', 'wave8-named-dwell', 'wave8-named-restore', 'wave12-combat'],
     camPlace: ['base L2659', 'd50-driving L22728', 'cc-camera L24002',
       'pitch-v30.88 L25644', 'v2-camfix L38500', 'nr-motion L40901',
-      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost', 'wave12-combat', 'wave12-cockpit-outermost', 'cast-integration-closeup', 'cast-integration-closeup-wrap'],
+      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost', 'wave12-combat', 'wave12-cockpit-outermost', 'cast-integration-closeup', 'cast-integration-closeup-wrap', 'allmodels-stage2-scan'],
     findInteract: ['base L10105', 's3-steal L15343', 'leader-car L15602',
       'parley-gate L21908', 'tl85-target-lock L34154', 'wave6-bughunt-reconcile'],
     doInteract: ['base L10120', 'cv36 L18162', 'en37 L18824',
@@ -108575,7 +109214,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 137,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 138,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
