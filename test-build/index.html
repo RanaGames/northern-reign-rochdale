@@ -24739,6 +24739,7 @@ var MP={
  peers:{},pending:{},intentional:false,reconnectT:null,
  lastHp:-1,lastDown:null,sent:{},recv:{},
  attempt:null,joinMode:null,dead:false,lastErr:null,mateSpawn:null,wasPlaying:false,spawnSite:null,
+ extraHandlers:[],
 };
 var MP_COLORS=[0x3f7fbf,0xbf3f3f,0x3fbf5f,0xbfa03f];
 var MP_SKINS=[0x8a5a3b,0xc9a189,0xa06a42,0x6e4530];
@@ -24901,6 +24902,14 @@ function mpConnect(roomCode){
     MP.dead=true;MP.lastErr='Room '+(MP.attempt||'')+' not found';
     toast('Room '+(MP.attempt||'')+' not found — check the code, or Create a room');
    }else mpSetStatus('server: '+(msg.code||'error'));
+  }
+  /* co-op wiring: fan the parsed frame out to extra handlers AFTER
+     the shipped MP handling above (order preserved). Snapshot first
+     so a handler may unsubscribe itself; isolate errors so one bad
+     handler can never break MP or the handlers after it. */
+  if(MP.extraHandlers&&MP.extraHandlers.length){
+   var _mpHs=MP.extraHandlers.slice();
+   for(var _mpHi=0;_mpHi<_mpHs.length;_mpHi++){try{_mpHs[_mpHi](msg);}catch(e){}}
   }
  };
  ws.onclose=function(){
@@ -25144,7 +25153,29 @@ window.__MP={
  connect:function(code){if(mpEnsureName())mpConnect(code||null);},
  disconnect:function(){mpDisconnect();},
  setName:function(n){MP.name=String(n||'Player').slice(0,24);mpSavePref();},
- setUrl:function(u){MP.url=String(u||MP_URL_DEFAULT);mpSavePref();}
+ setUrl:function(u){MP.url=String(u||MP_URL_DEFAULT);mpSavePref();},
+ /* co-op wiring: same-socket frame send for __NRCoop. Only dale:*
+    client frames may ride it; server-originated types and leave
+    are refused so this export cannot spoof welcome/peer/error or
+    desync the room. Returns success, never throws. */
+ send:function(o){
+  try{
+   if(!o||typeof o.type!=='string'||o.type.indexOf('dale:')!==0||o.type.length<=5)return false;
+   if(o.type==='dale:welcome'||o.type==='dale:peer-joined'||o.type==='dale:peer-left'||o.type==='dale:error'||o.type==='dale:leave')return false;
+   return !!mpSend(o);
+  }catch(e){return false;}
+ },
+ /* co-op wiring: register an inbound-frame handler (called with the
+    parsed msg after shipped MP handling). Returns an unsubscribe
+    function, or false for a non-function. Never throws. */
+ onMessage:function(fn){
+  try{
+   if(typeof fn!=='function')return false;
+   if(!MP.extraHandlers)MP.extraHandlers=[];
+   if(MP.extraHandlers.indexOf(fn)<0)MP.extraHandlers.push(fn);
+   return function(){try{var i=MP.extraHandlers?MP.extraHandlers.indexOf(fn):-1;if(i>=0)MP.extraHandlers.splice(i,1);}catch(e){}};
+  }catch(e){return false;}
+ }
 };
 })();
 /* ================= /MP TEST ================= */
@@ -111223,6 +111254,672 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
   if (typeof module !== 'undefined' && module.exports)
     module.exports = api;
 })();
+/* ============================================================================
+   NORTHERN REIGN — BUSINESS DOOR UI (lane module only, test-build)
+   Base audited: index.html md5 96b5a4b081c03a5cc05f17e5c2c53a09.
+   index.html NOT edited by this lane; HQ splices (see REPORT.md).
+
+   WHAT: the door presentation layer for __NRBusinessOwn
+   (business-own-1, already spliced). Near one of the six catalogue
+   doors a small tap prompt shows; the panel opens ONLY on a tap of
+   that prompt — proximity alone never opens it (same rule as the
+   v30.42 parley gate). It closes on the close button, a second tap
+   of the prompt, or walking out of range. After a close-button /
+   second-tap close the prompt stays away for that place until the
+   player has left range and come back, so it never nags.
+
+   HOW IT FINDS DOORS: catalogue ids + placeKeys are the shipped
+   NAMED registry entries (econ block, NAMED table). Door position
+   resolves LIVE every scan from NR22.places[placeKey] using the
+   shipped nr11Door formula (fascia mount + 7u out), falling back
+   to the place centre, then to __NREconTx.business(id).anchor.
+   Nothing is cached, so a map re-lay cannot orphan a door. A place
+   with no resolved position simply never prompts (state() counts
+   resolved doors so HQ can gate on it).
+
+   TICK: no new timers and no frame callback of its own. It wraps
+   findInteract — the one shipped per-frame proximity scan, the
+   same seam the parley gate wraps — calls the original first,
+   then runs its own scan throttled to ~5/second. If findInteract
+   is absent at splice time it installs nothing and state().wrap
+   is false (HQ probe must gate on that).
+
+   MONEY: every move goes through __NRBusinessOwn
+   (buy/sell/hire/fire/resolveTrouble). This module never writes
+   player cash itself; cash for display is read from
+   __NRBusinessOwn.state().cash. No new save keys: the kill key is
+   the shared dale.businessOwnEnabled.v1 ('0' = exact off: no
+   wrap, no DOM, tick is a no-op).
+
+   DOM: two elements (prompt button + panel) appended to #root so
+   they rotate with the presented landscape box, built lazily on
+   first prompt, reused forever. No permanent HUD button.
+   Error-isolated: every host read and handler is guarded; nothing
+   here throws into the game loop.
+   ============================================================================ */
+(function () {
+  'use strict';
+  var root = typeof window !== 'undefined' ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : this);
+  if (root.__NRBizDoor) return;
+
+  var VERSION = 'biz-door-1';
+  var KILL_KEY = 'dale.businessOwnEnabled.v1';
+  var SHOW_R = 26;    /* prompt range from the door (nr11 enter: 25) */
+  var HIDE_R = 34;    /* walk-away / latch-release range (hysteresis) */
+  var SCAN_MS = 200;  /* own scan throttle inside the wrapped tick */
+
+  /* Catalogue ids + placeKeys: shipped NAMED registry, verbatim. */
+  var PLACES = [
+    { id: 'place:h-barbers', placeKey: 'barber' },
+    { id: 'place:zeeshans', placeKey: 'v2_zeeshans' },
+    { id: 'place:chunky-chicken', placeKey: 'chunky' },
+    { id: 'place:ambala', placeKey: 'nr24_ambala' },
+    { id: 'place:white-lion', placeKey: 'nr24_white' },
+    { id: 'place:hajis', placeKey: 'haji' }
+  ];
+  /* Closed-trouble labels, mirroring the ownership trouble table. */
+  var TROUBLE_LABEL = {
+    'shutters': 'Shutters smashed',
+    'inspector': 'Inspector visit',
+    'till-short': 'Till short',
+    'staff-sick': 'Staff off sick',
+    'stock-spoiled': 'Stock spoiled',
+    'rival-pressure': 'Rival pressure'
+  };
+  var ERR_TEXT = {
+    'insufficient-cash': 'Not enough cash for that.',
+    'already-owned': 'Already yours.',
+    'not-owned': 'Not yours to manage.',
+    'closed-trouble-open': 'Sort the trouble first — can\'t sell it shut.',
+    'no-open-trouble': 'Nothing to fix there.',
+    'econ-unavailable': 'Payments are unavailable just now.',
+    'duplicate-buy': 'That sale already went through.',
+    'duplicate-sell': 'That sale already went through.',
+    'disabled': 'Businesses are switched off.',
+    'unknown-business': 'No such place.',
+    'no-state': 'Not ready yet.',
+    'no-cash': 'Not ready yet.'
+  };
+
+  var ST = { errors: 0, lastError: null, wrap: false, scans: 0,
+    opens: 0, closes: 0, actions: 0 };
+  var nearId = null;        /* place whose prompt is showing */
+  var openId = null;        /* place whose panel is open */
+  var suppressedId = null;  /* closed by tap: prompt held till out of range */
+  var confirmSell = false;
+  var msgText = '';
+  var lastScan = -1e9;
+  var lastRenderSig = '';
+  var els = null;           /* DOM, built lazily */
+
+  function err(where, e) {
+    ST.errors++;
+    ST.lastError = where + ': ' + ((e && e.message) || e);
+  }
+  function enabled() {
+    try {
+      var ls = root.localStorage ||
+        (typeof localStorage !== 'undefined' ? localStorage : null);
+      if (ls && ls.getItem(KILL_KEY) === '0') return false;
+    } catch (e) {}
+    return true;
+  }
+  function bizApi() {
+    try {
+      var a = root.__NRBusinessOwn;
+      return (a && typeof a.quote === 'function') ? a : null;
+    } catch (e) { return null; }
+  }
+  function money(n) {
+    n = Math.round(Number(n) || 0);
+    var neg = n < 0, s = String(Math.abs(n)), out = '';
+    while (s.length > 3) {
+      out = ',' + s.slice(-3) + out;
+      s = s.slice(0, -3);
+    }
+    return (neg ? '-£' : '£') + s + out;
+  }
+
+  /* ---- door positions, resolved live, never cached ---- */
+  function doorPos(place) {
+    try {
+      if (typeof NR22 !== 'undefined' && NR22 && NR22.places) {
+        var p = NR22.places[place.placeKey];
+        if (p && isFinite(p.x) && isFinite(p.z)) {
+          var m = p.fascia && p.fascia.mount;
+          if (m && m.position && m.rotation &&
+              isFinite(m.position.x) && isFinite(m.rotation.y)) {
+            /* shipped nr11Door formula, verbatim */
+            var h = m.rotation.y;
+            return { x: p.x + m.position.x + Math.sin(h) * 7,
+                     z: p.z + m.position.z + Math.cos(h) * 7 };
+          }
+          return { x: p.x, z: p.z };
+        }
+      }
+    } catch (e) { err('doorPos', e); }
+    try {
+      var econ = root.__NREconTx;
+      if (econ && typeof econ.business === 'function') {
+        var b = econ.business(place.id);
+        if (b && b.anchor && isFinite(b.anchor.x) &&
+            isFinite(b.anchor.z))
+          return { x: b.anchor.x, z: b.anchor.z };
+      }
+    } catch (e) { err('doorPos-econ', e); }
+    return null;
+  }
+  function distTo(place, pos) {
+    var d = doorPos(place);
+    if (!d || !pos) return null;
+    return Math.hypot(pos.x - d.x, pos.z - d.z);
+  }
+  function placeById(id) {
+    for (var i = 0; i < PLACES.length; i++)
+      if (PLACES[i].id === id) return PLACES[i];
+    return null;
+  }
+  function nearest(pos, maxR) {
+    var best = null, bd = maxR;
+    PLACES.forEach(function (place) {
+      var d = distTo(place, pos);
+      if (d !== null && d < bd) { bd = d; best = place; }
+    });
+    return best ? { id: best.id, dist: bd } : null;
+  }
+  function doorsResolved() {
+    var n = 0;
+    PLACES.forEach(function (place) { if (doorPos(place)) n++; });
+    return n;
+  }
+
+  /* ---- host state reads (all guarded, all read-only) ---- */
+  function hostCtx() {
+    var ctx = { x: null, z: null, playing: false, paused: true,
+      onFoot: false, blocked: true };
+    try {
+      if (typeof S !== 'undefined' && S) {
+        ctx.playing = !!S.playing;
+        ctx.paused = !!S.paused;
+      }
+    } catch (e) {}
+    try {
+      if (typeof footMode !== 'undefined' && footMode &&
+          isFinite(footMode.x) && isFinite(footMode.z)) {
+        ctx.x = footMode.x; ctx.z = footMode.z;
+        /* roam only: not interiors, jobs, or vehicle transitions.
+           Slightly wider than nr11CanEnter (reason may be unset). */
+        ctx.onFoot = !footMode.reason || footMode.reason === 'roam';
+      }
+    } catch (e) {}
+    try {
+      ctx.blocked = !!(
+        (typeof phoneOpen !== 'undefined' && phoneOpen) ||
+        (typeof custody !== 'undefined' && custody) ||
+        (typeof arrestSeq !== 'undefined' && arrestSeq) ||
+        (typeof race !== 'undefined' && race) ||
+        (root.__DALE_RACE && root.__DALE_RACE.active &&
+          root.__DALE_RACE.active()));
+    } catch (e) { ctx.blocked = false; }
+    try {
+      if (!ctx.blocked && typeof document !== 'undefined' &&
+          document.querySelector &&
+          document.querySelector('.screen.on'))
+        ctx.blocked = true;
+    } catch (e) {}
+    return ctx;
+  }
+  function canShow(ctx) {
+    return enabled() && !!bizApi() && ctx.playing && !ctx.paused &&
+      ctx.onFoot && !ctx.blocked &&
+      isFinite(ctx.x) && isFinite(ctx.z);
+  }
+
+  /* ---- DOM (lazy, two elements, reused) ---- */
+  function el(tag, id, css, text) {
+    var n = document.createElement(tag);
+    if (id) n.id = id;
+    if (css) n.style.cssText = css;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function btn(id, cls, label, onTap) {
+    var b = el('button', id,
+      'min-height:52px;padding:10px 14px;font-size:17px;' +
+      'touch-action:manipulation;');
+    b.type = 'button';
+    b.className = cls;
+    b.textContent = label;
+    b.addEventListener('click', function () {
+      try { onTap(); } catch (e) { err('tap:' + id, e); }
+    });
+    return b;
+  }
+  function buildDom() {
+    if (els) return els;
+    if (typeof document === 'undefined' || !document.createElement)
+      return null;
+    var host = null;
+    try {
+      host = document.getElementById &&
+        document.getElementById('root');
+    } catch (e) {}
+    if (!host) host = document.body;
+    if (!host || !host.appendChild) return null;
+
+    var prompt = btn('nrBizDoorPrompt', 'btn gold', '', onPromptTap);
+    prompt.style.cssText =
+      'position:fixed;left:50%;transform:translateX(-50%);' +
+      'bottom:calc(92px + var(--sab,0px));z-index:24;display:none;' +
+      'min-height:52px;max-width:92vw;padding:10px 18px;' +
+      'font-size:16px;border-radius:999px;white-space:normal;' +
+      'touch-action:manipulation;box-shadow:0 6px 22px rgba(0,0,0,.45);';
+
+    var panel = el('div', 'nrBizDoorPanel',
+      'position:fixed;left:50%;transform:translateX(-50%);' +
+      'top:calc(54px + var(--sat,0px));z-index:25;display:none;' +
+      'width:min(440px,94vw);max-height:calc(100% - 158px);' +
+      'overflow-y:auto;background:rgba(8,12,16,.94);color:#e9edf2;' +
+      'border:1px solid rgba(232,179,58,.55);border-radius:12px;' +
+      'padding:12px 14px;box-shadow:0 10px 34px rgba(0,0,0,.55);' +
+      'font-family:Barlow,system-ui,sans-serif;');
+
+    var head = el('div', null,
+      'display:flex;align-items:flex-start;gap:10px;');
+    var titleWrap = el('div', null, 'flex:1;min-width:0;');
+    var title = el('div', 'nrBizDoorTitle',
+      'font-family:"Barlow Condensed",sans-serif;font-size:26px;' +
+      'font-weight:700;letter-spacing:.04em;line-height:1.05;' +
+      'text-transform:uppercase;');
+    var sub = el('div', 'nrBizDoorSub',
+      'font-size:14px;color:#9aa7b4;margin-top:2px;');
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(sub);
+    var closeBtn = btn('nrBizDoorClose', 'btn ghost', '✕', function () {
+      closePanel(true);
+    });
+    closeBtn.style.cssText =
+      'min-width:52px;min-height:52px;padding:6px;font-size:20px;' +
+      'touch-action:manipulation;';
+    head.appendChild(titleWrap);
+    head.appendChild(closeBtn);
+    panel.appendChild(head);
+
+    var alert = el('div', 'nrBizDoorAlert',
+      'display:none;margin-top:8px;padding:8px 10px;border-radius:8px;' +
+      'background:rgba(229,72,77,.16);border:1px solid ' +
+      'rgba(229,72,77,.6);font-size:15px;line-height:1.35;');
+    panel.appendChild(alert);
+
+    var facts = el('div', 'nrBizDoorFacts',
+      'margin-top:10px;font-size:15.5px;line-height:1.5;' +
+      'font-variant-numeric:tabular-nums;');
+    panel.appendChild(facts);
+
+    var actions = el('div', null,
+      'display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;');
+    var buyBtn = btn('nrBizDoorBuy', 'btn gold', '', function () {
+      doAction('buy');
+    });
+    buyBtn.style.cssText += 'flex:1 1 100%;';
+    var hireBtn = btn('nrBizDoorHire', 'btn ghost', '', function () {
+      doAction('hire');
+    });
+    hireBtn.style.cssText += 'flex:1 1 42%;';
+    var fireBtn = btn('nrBizDoorFire', 'btn ghost', '', function () {
+      doAction('fire');
+    });
+    fireBtn.style.cssText += 'flex:1 1 42%;';
+    var fixBtn = btn('nrBizDoorFix', 'btn gold', '', function () {
+      doAction('resolveTrouble');
+    });
+    fixBtn.style.cssText += 'flex:1 1 100%;';
+    var sellBtn = btn('nrBizDoorSell', 'btn red', '', function () {
+      confirmSell = true; msgText = ''; render(true);
+    });
+    sellBtn.style.cssText += 'flex:1 1 100%;';
+    actions.appendChild(buyBtn);
+    actions.appendChild(hireBtn);
+    actions.appendChild(fireBtn);
+    actions.appendChild(fixBtn);
+    actions.appendChild(sellBtn);
+    panel.appendChild(actions);
+
+    var confirm = el('div', 'nrBizDoorConfirm',
+      'display:none;margin-top:10px;padding:10px;border-radius:8px;' +
+      'background:rgba(255,255,255,.06);border:1px solid ' +
+      'rgba(255,255,255,.2);');
+    var confirmText = el('div', null,
+      'font-size:15.5px;line-height:1.4;');
+    var confirmRow = el('div', null,
+      'display:flex;gap:8px;margin-top:8px;');
+    var yesBtn = btn('nrBizDoorSellYes', 'btn red', 'Yes, sell it',
+      function () { doAction('sell'); });
+    yesBtn.style.cssText += 'flex:1 1 42%;';
+    var noBtn = btn('nrBizDoorSellNo', 'btn ghost', 'Keep it',
+      function () { confirmSell = false; render(true); });
+    noBtn.style.cssText += 'flex:1 1 42%;';
+    confirmRow.appendChild(yesBtn);
+    confirmRow.appendChild(noBtn);
+    confirm.appendChild(confirmText);
+    confirm.appendChild(confirmRow);
+    panel.appendChild(confirm);
+
+    var msg = el('div', 'nrBizDoorMsg',
+      'display:none;margin-top:10px;font-size:15px;color:#e8b33a;' +
+      'line-height:1.4;');
+    panel.appendChild(msg);
+
+    host.appendChild(prompt);
+    host.appendChild(panel);
+    els = { prompt: prompt, panel: panel, title: title, sub: sub,
+      alert: alert, facts: facts, buyBtn: buyBtn, hireBtn: hireBtn,
+      fireBtn: fireBtn, fixBtn: fixBtn, sellBtn: sellBtn,
+      confirm: confirm, confirmText: confirmText, msg: msg };
+    return els;
+  }
+
+  /* ---- rendering (text writes only when something changed) ---- */
+  function setBtn(b, show, label, disabled) {
+    b.style.display = show ? 'block' : 'none';
+    if (!show) return;
+    if (b.textContent !== label) b.textContent = label;
+    b.disabled = !!disabled;
+    b.style.opacity = disabled ? '0.45' : '1';
+  }
+  function promptLabel(q) {
+    if (!q) return '';
+    if (openId === q.id) return '🏪 ' + q.name + ' · tap to close';
+    if (q.owned && q.closedTrouble)
+      return '⚠️ ' + q.name + ' is shut · tap to sort it';
+    if (q.owned) return '🏪 ' + q.name + ' — yours · tap to manage';
+    return '🏪 ' + q.name + ' — for sale ' + money(q.price) + ' · tap';
+  }
+  function render(force) {
+    if (!els) return;
+    var api = bizApi();
+    var q = (api && nearId) ? api.quote(nearId) : null;
+    var showPrompt = !!q && nearId !== suppressedId;
+    els.prompt.style.display = showPrompt ? 'block' : 'none';
+    if (showPrompt) {
+      var label = promptLabel(q);
+      if (els.prompt.textContent !== label)
+        els.prompt.textContent = label;
+    }
+    if (!openId || !api) {
+      els.panel.style.display = 'none';
+      lastRenderSig = '';
+      return;
+    }
+    var oq = api.quote(openId);
+    if (!oq) { els.panel.style.display = 'none'; return; }
+    var st = null;
+    try { st = api.state(); } catch (e) {}
+    var cash = st && isFinite(st.cash) ? st.cash : null;
+    var econOk = !st || st.econAvailable !== false;
+    var sig = JSON.stringify([oq, cash, econOk, confirmSell, msgText]);
+    if (!force && sig === lastRenderSig) {
+      els.panel.style.display = 'block';
+      return;
+    }
+    lastRenderSig = sig;
+    els.panel.style.display = 'block';
+    els.title.textContent = oq.name;
+    els.sub.textContent = oq.owned
+      ? 'Yours · staff ' + oq.staff + '/' + oq.maxStaff +
+        (oq.morale !== null ? ' · morale ' + oq.morale : '')
+      : 'For sale · ' + money(oq.price) +
+        ' · sell-back ' + money(oq.sellBack);
+
+    var alerts = [];
+    if (oq.closedTrouble) {
+      var t = oq.closedTrouble;
+      alerts.push('Shut: ' + (TROUBLE_LABEL[t.id] || t.id) +
+        '. No takings till it\'s sorted — ' + money(t.cost) +
+        ' to fix. Wages and upkeep still run.');
+    }
+    if (oq.arrears > 0)
+      alerts.push('Wages/upkeep unpaid for ' + oq.arrears +
+        (oq.arrears === 1 ? ' period' : ' periods') +
+        '. Staff will walk if that carries on.');
+    els.alert.style.display = alerts.length ? 'block' : 'none';
+    els.alert.textContent = alerts.join(' ');
+
+    var f = oq.forecast || {};
+    var staffNote = oq.owned
+      ? 'at ' + oq.staff + ' staff'
+      : 'with ' + oq.forecastAtStaff + ' staff hired';
+    els.facts.textContent =
+      'Your cash: ' + (cash === null ? '—' : money(cash)) +
+      ' · Forecast a day ' + staffNote + ': takings ' +
+      money(f.takings) + ', wages ' + money(f.wages) +
+      ', upkeep ' + money(f.upkeep) + ', trouble about ' +
+      money(f.expectedTrouble) + ' — net ' +
+      (f.net >= 0 ? '+' : '') + money(f.net) + '/day' +
+      (f.paybackDays ? ' · pays for itself in about ' +
+        f.paybackDays + ' days' : '') +
+      (oq.owned && oq.lifetimeNet
+        ? ' · lifetime ' + (oq.lifetimeNet >= 0 ? '+' : '') +
+          money(oq.lifetimeNet)
+        : '') + '.';
+
+    if (!oq.owned) {
+      var short = cash !== null && cash < oq.price;
+      setBtn(els.buyBtn, true,
+        !econOk ? 'Buy — payments unavailable'
+          : short ? 'Buy — need ' + money(oq.price - cash) + ' more'
+          : 'Buy it · ' + money(oq.price),
+        !econOk || short);
+      setBtn(els.hireBtn, false);
+      setBtn(els.fireBtn, false);
+      setBtn(els.fixBtn, false);
+      setBtn(els.sellBtn, false);
+    } else {
+      setBtn(els.buyBtn, false);
+      var full = oq.staff >= oq.maxStaff;
+      setBtn(els.hireBtn, true,
+        full ? 'Fully staffed' : 'Hire · ' + money(oq.wage) + '/day',
+        full);
+      setBtn(els.fireBtn, true,
+        oq.staff <= 0 ? 'No staff on' : 'Let one go',
+        oq.staff <= 0);
+      if (oq.closedTrouble) {
+        var fixShort = cash !== null &&
+          cash < oq.closedTrouble.cost;
+        setBtn(els.fixBtn, true,
+          !econOk ? 'Fix it — payments unavailable'
+            : fixShort ? 'Fix it — need ' +
+                money(oq.closedTrouble.cost - cash) + ' more'
+            : 'Fix it and reopen · ' +
+                money(oq.closedTrouble.cost),
+          !econOk || fixShort);
+      } else setBtn(els.fixBtn, false);
+      setBtn(els.sellBtn, !confirmSell,
+        oq.closedTrouble
+          ? 'Sell — sort the trouble first'
+          : 'Sell it · ' + money(oq.sellBack),
+        !!oq.closedTrouble || !econOk);
+    }
+    els.confirm.style.display =
+      (oq.owned && confirmSell) ? 'block' : 'none';
+    if (oq.owned && confirmSell)
+      els.confirmText.textContent = 'Sell ' + oq.name + ' for ' +
+        money(oq.sellBack) + '? Staff don\'t go with it, and ' +
+        'that\'s the end of the takings.';
+    els.msg.style.display = msgText ? 'block' : 'none';
+    els.msg.textContent = msgText;
+  }
+
+  /* ---- open / close / actions ---- */
+  function openPanel(id) {
+    if (!enabled() || !bizApi() || !placeById(id)) return false;
+    if (!buildDom()) return false;
+    openId = id;
+    confirmSell = false;
+    msgText = '';
+    ST.opens++;
+    render(true);
+    return true;
+  }
+  function closePanel(latch) {
+    if (openId) ST.closes++;
+    if (latch && openId) suppressedId = openId;
+    openId = null;
+    confirmSell = false;
+    msgText = '';
+    if (els) render(true);
+  }
+  function onPromptTap() {
+    if (!nearId || nearId === suppressedId) return;
+    if (openId === nearId) closePanel(true);   /* second tap */
+    else openPanel(nearId);
+  }
+  function doAction(kind) {
+    var api = bizApi();
+    if (!api || !openId) return { ok: false, error: 'not-open' };
+    var id = openId, r = null;
+    try {
+      r = api[kind](id);
+    } catch (e) {
+      err('action:' + kind, e);
+      r = { ok: false, error: String((e && e.message) || e) };
+    }
+    ST.actions++;
+    confirmSell = false;
+    if (r && r.ok) {
+      var q = api.quote(id);
+      msgText = kind === 'buy'
+        ? 'Done — it\'s yours. Takings land each morning.'
+        : kind === 'sell'
+          ? 'Sold. ' + money(r.sellBack) + ' in your pocket.'
+          : kind === 'hire'
+            ? 'Hired. Staff now ' + (q ? q.staff : '?') + '.'
+            : kind === 'fire'
+              ? 'Let go. Staff now ' + (q ? q.staff : '?') + '.'
+              : 'Sorted — back open.';
+    } else {
+      msgText = ERR_TEXT[r && r.error] ||
+        'That didn\'t go through. Try again in a bit.';
+    }
+    render(true);
+    return r;
+  }
+
+  /* ---- proximity scan (throttled; ctx injectable for tests) ---- */
+  function tick(ctx) {
+    try {
+      if (!enabled()) {
+        if (openId || nearId) { openId = null; nearId = null; }
+        if (els) {
+          els.prompt.style.display = 'none';
+          els.panel.style.display = 'none';
+        }
+        return;
+      }
+      var now = ctx && isFinite(ctx.now) ? ctx.now : Date.now();
+      if (!(ctx && ctx.force) && now - lastScan < SCAN_MS) return;
+      lastScan = now;
+      ST.scans++;
+      var c = ctx && isFinite(ctx.x) ? {
+        x: ctx.x, z: ctx.z,
+        playing: ctx.playing !== false,
+        paused: !!ctx.paused,
+        onFoot: ctx.onFoot !== false,
+        blocked: !!ctx.blocked
+      } : hostCtx();
+      if (!canShow(c)) {
+        /* driving / phone / interior / menu: everything away,
+           latch cleared so the next approach prompts fresh */
+        nearId = null;
+        suppressedId = null;
+        if (openId) closePanel(false);
+        else if (els) render(true);
+        return;
+      }
+      var pos = { x: c.x, z: c.z };
+      /* latch releases only once properly out of range */
+      if (suppressedId) {
+        var sd = distTo(placeById(suppressedId), pos);
+        if (sd === null || sd > HIDE_R) suppressedId = null;
+      }
+      /* walk-away closes the panel (no latch: they have left) */
+      if (openId) {
+        var od = distTo(placeById(openId), pos);
+        if (od === null || od > HIDE_R) closePanel(false);
+      }
+      var near = nearest(pos, SHOW_R);
+      /* hysteresis: keep showing the current prompt out to HIDE_R */
+      if (!near && nearId) {
+        var nd = distTo(placeById(nearId), pos);
+        if (nd !== null && nd <= HIDE_R)
+          near = { id: nearId, dist: nd };
+      }
+      nearId = near ? near.id : null;
+      if (nearId && nearId !== suppressedId) buildDom();
+      render(false);
+    } catch (e) { err('tick', e); }
+  }
+
+  /* ---- piggyback the shipped proximity scan ---- */
+  function install() {
+    if (ST.wrap) return true;
+    try {
+      if (typeof findInteract !== 'function') return false;
+      if (findInteract.__nrBizDoorWrapped) {
+        ST.wrap = true;
+        return true;
+      }
+      var orig = findInteract;
+      var wrapped = function () {
+        var r = orig.apply(this, arguments);
+        tick();
+        return r;
+      };
+      wrapped.__nrBizDoorWrapped = true;
+      findInteract = wrapped;
+      ST.wrap = true;
+      return true;
+    } catch (e) { err('install', e); return false; }
+  }
+
+  var api = {
+    version: VERSION,
+    killKey: KILL_KEY,
+    enabled: enabled,
+    tick: tick,
+    openNear: function () {
+      return nearId ? openPanel(nearId) : false;
+    },
+    close: function () { closePanel(true); },
+    setEnabled: function (on) {
+      try {
+        var ls = root.localStorage ||
+          (typeof localStorage !== 'undefined' ? localStorage : null);
+        if (ls) ls.setItem(KILL_KEY, on ? '1' : '0');
+      } catch (e) {}
+      if (on) install();
+      else tick({ force: true });
+      return enabled();
+    },
+    state: function () {
+      return { version: VERSION, killKey: KILL_KEY,
+        enabled: enabled(), wrap: ST.wrap,
+        near: nearId, open: openId, suppressed: suppressedId,
+        doorsResolved: doorsResolved(), places: PLACES.length,
+        domBuilt: !!els, scans: ST.scans, opens: ST.opens,
+        closes: ST.closes, actions: ST.actions,
+        errors: ST.errors, lastError: ST.lastError,
+        bizApi: !!bizApi() };
+    },
+    _pure: { PLACES: PLACES, doorPos: doorPos, nearest: nearest,
+      money: money, SHOW_R: SHOW_R, HIDE_R: HIDE_R }
+  };
+  try { root.__NRBizDoor = api; } catch (e) {}
+  if (enabled()) install();
+  if (typeof module !== 'undefined' && module.exports)
+    module.exports = api;
+})();
 /* Northern Reign — lane-events2 (suggestions/events)
    Weather fronts / match day / market day / roadworks.
    window.__NREvents2 only. No index.html edit in this lane; HQ splices.
@@ -111970,8 +112667,10 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
 })();
 /* ================================================================
    Northern Reign — CO-OP FREE ROAM / FRIEND DROP-IN  (window.__NRCoop)
-   Lane proposal, 2026-12-17. NOT spliced into index.html. No server
-   change required for v1.
+   Lane proposal, 2026-12-17; spliced into index.html, and the
+   transport is wired (__MP.send / __MP.onMessage, see below).
+   No server change required for v1. Two-phone proof still owed:
+   the wiring is code-complete but not yet phone-verified.
 
    TRANSPORT — reuse, do not rebuild:
      wss://kings-and-dice-server.onrender.com/dale?name=<name>[&room=<CODE>]
@@ -111995,14 +112694,16 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
    It must never open a second socket (that would burn a room seat
    and render a ghost peer).
 
-   ONE-LINE PREREQUISITE IN THE FUTURE SPLICE (not done here):
-   __MP needs a send export so this layer can emit its own dale:*
-   frames on the same socket, e.g. inside the __MP literal:
-       send:function(o){return mpSend(o);},
-       onMessage:function(fn){MP.extraHandlers.push(fn);} // + call in ws.onmessage
-   Until then this module runs in DEGRADED mode: create/join/leave/
-   invite/status work through __MP; drop-in/world frames are queued
-   as 'unsupported' and reported honestly via state().transport.
+   TRANSPORT WIRING (done):
+   __MP exports send(o) — dale:* client frames only, boolean
+   success, never throws — and onMessage(fn), which registers fn
+   in MP.extraHandlers and returns an unsubscribe function.
+   ws.onmessage fans each parsed frame out to those handlers AFTER
+   the shipped MP handling, with per-handler error isolation.
+   This module registers onFrame at init (configure/create/join
+   re-try if __MP was absent). If __MP or its send export is ever
+   missing, the layer still degrades honestly: create/join/leave/
+   invite/status work through __MP and state().transport says so.
 
    OFFLINE GRACEFUL — the contract:
    - Every method is safe to call with no network, no __MP, no game
@@ -112031,7 +112732,7 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
     pendingDropIn: null,  // {reqId, t} while awaiting host reply
     world: null,          // last host world frame {clock, weather}
     lastError: null,
-    transport: 'none'     // none|mp|mp+send  (see header prerequisite)
+    transport: 'none'     // none|mp|mp+send  (mp+send = wired send export present)
   };
 
   function enabled() {
@@ -112051,7 +112752,7 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
     emit('status', api.state());
   }
 
-  /* ---- frame send: only if the splice added __MP.send ---- */
+  /* ---- frame send via the wired __MP.send export ---- */
   function sendFrame(obj) {
     var m = mp();
     if (!m || typeof m.send !== 'function') return false;
@@ -112063,7 +112764,7 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
     return S.transport;
   }
 
-  /* ---- inbound extra frames (needs __MP.onMessage in splice) ---- */
+  /* ---- inbound extra frames via __MP.onMessage fan-out ---- */
   function onFrame(msg) {
     if (!msg || typeof msg.type !== 'string' || !msg.from) return;
     var p = S.peers[msg.from] || (S.peers[msg.from] = { name: msg.name || 'Player' });
@@ -112124,6 +112825,22 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
     emit('dropin', { ok: ok, x: msg.x, z: msg.z });
   }
 
+  /* Register onFrame with __MP exactly once. Called at init below
+     (__MP is defined earlier in this file, so it normally lands
+     immediately); configure/create/join re-try in case __MP was
+     absent at init. Nothing in the game calls configure(), so
+     init-time registration is what makes inbound frames arrive. */
+  function ensureHooked() {
+    if (S._hooked) return true;
+    var m = mp();
+    if (!m || typeof m.onMessage !== 'function') return false;
+    try {
+      if (m.onMessage(onFrame) === false) return false;
+      S._hooked = true;
+      return true;
+    } catch (e) { return false; }
+  }
+
   /* ---- public API ---- */
   var api = {
     version: 'nr-coop-1',
@@ -112134,10 +112851,7 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
     configure: function (hooks) {
       if (hooks && typeof hooks === 'object') S.hooks = hooks;
       refreshTransport();
-      var m = mp();
-      if (m && typeof m.onMessage === 'function' && !S._hooked) {
-        try { m.onMessage(onFrame); S._hooked = true; } catch (e) {}
-      }
+      ensureHooked();
       return api.state();
     },
 
@@ -112151,6 +112865,7 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
     create: function () {
       if (!enabled() || !mp()) { setMode('offline', 'co-op unavailable'); return false; }
       refreshTransport();
+      ensureHooked();
       S.isHost = true; setMode('creating', null);
       try { mp().connect(null); } catch (e) { setMode('offline', String(e)); return false; }
       pollRoom();
@@ -112164,6 +112879,7 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
       if (!code) { setMode(S.mode, 'no room code'); return false; }
       if (!enabled() || !mp()) { setMode('offline', 'co-op unavailable'); return false; }
       refreshTransport();
+      ensureHooked();
       S.isHost = false; setMode('joining', null);
       try { mp().connect(code); } catch (e) { setMode('offline', String(e)); return false; }
       pollRoom(true);
@@ -112271,9 +112987,324 @@ window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:
     }, 500);
   }
 
+  ensureHooked();
   window.__NRCoop = api;
 })();
 
+/* ================================================================
+   Northern Reign — CO-OP HOOKS WIRING  (window.__NRCoopHooks)
+   Lane proposal, 2026-12-17. NOT spliced into index.html by this lane.
+
+   WHY: window.__NRCoop (spliced ~line 111972, inside the main game
+   IIFE) accepts configure(hooks) with
+     getPos() -> {x,z,face} | null
+     teleport(x,z,face) -> bool   (true only if the player moved)
+     applyWorld({clock,weather,from})
+     toast(msg)
+   but nothing in index.html ever calls configure(), so host
+   drop-in answers (answerDropIn), joiner drop-in spawn
+   (applyDropIn) and host world frames (dale:world) all no-op.
+   Transport (__MP.send/onMessage) is a separate lane; this module
+   is ONLY the hooks layer and opens no socket.
+
+   SPLICE (load-bearing): inside the main game IIFE, immediately
+   AFTER the __NRCoop IIFE closes and BEFORE
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+   i.e. between current lines 112275 (`})();`) and 112277.
+   It must live inside that closure: S / player / footMode /
+   custody / enterFoot / footBlocked / toast are closure-private
+   to the main IIFE (script block lines 1711-112279) and invisible
+   to any separate <script> block. At that point every binding
+   below already exists (var/function hoisting + __NRCoop defined
+   directly above), so configure() runs immediately — NO timer on
+   the normal path. Only if __NRCoop is somehow absent (wrong
+   splice order) does a capped retry run: 1 pending timeout at a
+   time, 500 ms apart, max 20 tries (10 s), then it stops for
+   good. Census: normal splice = 0 timers, 0 rAF, 0 listeners.
+
+   CONTRACT:
+   - Kill switch dale.coopEnabled.v1 === '0': configure() is never
+     called; if flipped off mid-session every hook goes inert
+     (getPos null, teleport false, applyWorld false, toast no-op).
+     Turning it back on needs a reload (or __NRCoopHooks.reconfigure()).
+   - No new save/localStorage keys (kill key is only READ).
+   - No gameplay numbers changed; solo play untouched — hooks only
+     run when __NRCoop calls them, which needs a room + frames.
+   - Every hook is error-isolated and never throws.
+   - Idempotent splice: window.__NRCoopHooks guard.
+
+   TELEPORT SAFETY (drop-in): refuses (honest false, player stays
+   at own spawn, __NRCoop toasts the minimap fallback) while
+   driving (!footMode), in custody/arrest sequence, in a race
+   (closure `race` or __DALE_RACE.active()), menu/paused/not
+   playing, phone open, interior (NR98.active), vehicle-entry
+   animation, on a job/side job, police chase/pull-over, or
+   hp <= 0. Destination is checked with the shipped footBlocked()
+   collision test; if the host's offset point is inside a
+   building, a small deterministic ring search (radius <= 60)
+   finds the nearest unblocked spot, else it refuses — never
+   raw-sets the player into a wall. The move itself reuses the
+   shipped respawn idiom (custody release / startDay / migration):
+   zero velocity, then enterFoot(x,z,'migration') which sets
+   footMode + player.x/z + figure position/visibility. 'migration'
+   is the existing relocation reason (lines 10833/10865) with no
+   car-summon side effect ('station' can move the car mesh near
+   SAFE, line 13206; 'roam' arms vehicle re-entry). The parked
+   car and carPark are deliberately left where they are.
+
+   applyWorld HONESTY: it does NOT apply clock or weather, and
+   returns false. Reasons, from the shipped code:
+   - clock: S.clock is the gameplay day countdown (300 -> 0,
+     endDay() at 0, line 13181). __daleP5.setClock(v) raw-sets it
+     (line 15572): a lower host clock steals the rest of the day /
+     can end it; a higher one (> +2) trips the P5 tick's day-roll
+     detection and re-rolls weather (line 15466). Not safe, not
+     reversible.
+   - weather: the only setter, __daleP5.forceWeather(s)
+     (line 15571), sets WX.state and WX.shiftT = 99999, freezing
+     the shipped weather machine (shiftWeather, line 15316) for
+     ~27 hours of play, and weather drives WET_GRIP handling
+     (line 15478) — a gameplay number. There is no un-force API.
+   So applyWorld validates + records the last host frame for
+   state()/debug and applies nothing. A safe future seam would be
+   __daleP5.adoptWeather(s) setting WX.state with a NORMAL
+   shiftT (25-55 s, like rollWeather) — that is a P5 change for
+   the integrator to approve, not something to fake from here.
+   ================================================================ */
+(function () {
+  'use strict';
+  var chWin = (typeof window !== 'undefined') ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : null);
+  if (!chWin || chWin.__NRCoopHooks) return; // idempotent splice
+
+  var KILL_KEY = 'dale.coopEnabled.v1';
+  var WEATHERS = { clear: 1, overcast: 1, drizzle: 1, rain: 1, downpour: 1, fog: 1 };
+  var chState = {
+    version: 'nr-coop-hooks-1',
+    configured: false,      // configure() actually called
+    configureCalls: 0,
+    retries: 0,             // capped-retry wakeups used (0 normally)
+    lastWorld: null,        // last validated host {clock,weather,from}
+    lastWorldApplied: false,
+    lastTeleport: null,     // {ok, x, z, reason}
+    errors: 0
+  };
+
+  function chEnabled() {
+    try {
+      var ls = chWin.localStorage;
+      return !ls || ls.getItem(KILL_KEY) !== '0';
+    } catch (e) { return true; }
+  }
+  function chFin(v) { return typeof v === 'number' && isFinite(v); }
+
+  /* Live closure bindings, read fresh on every hook call. typeof
+     guards keep this safe if spliced in the wrong scope (hooks
+     then refuse honestly instead of throwing ReferenceError). */
+  function chS() { try { return (typeof S !== 'undefined') ? S : null; } catch (e) { return null; } }
+  function chPlayer() { try { return (typeof player !== 'undefined') ? player : null; } catch (e) { return null; } }
+  function chFoot() { try { return (typeof footMode !== 'undefined') ? footMode : null; } catch (e) { return null; } }
+  function chFlag(name) {
+    try {
+      if (name === 'custody') return (typeof custody !== 'undefined') ? custody : null;
+      if (name === 'arrestSeq') return (typeof arrestSeq !== 'undefined') ? arrestSeq : null;
+      if (name === 'race') return (typeof race !== 'undefined') ? race : null;
+      if (name === 'phoneOpen') return (typeof phoneOpen !== 'undefined') ? phoneOpen : null;
+      if (name === 'job') return (typeof job !== 'undefined') ? job : null;
+      if (name === 'sideJob') return (typeof sideJob !== 'undefined') ? sideJob : null;
+      if (name === 'pullOver') return (typeof pullOver !== 'undefined') ? pullOver : null;
+      if (name === 'police') return (typeof police !== 'undefined') ? police : null;
+      if (name === 'nrVehicleAnim') return (typeof nrVehicleAnim !== 'undefined') ? nrVehicleAnim : null;
+      if (name === 'NR98') return (typeof NR98 !== 'undefined') ? NR98 : null;
+    } catch (e) { return null; }
+    return null;
+  }
+  function chRaceActive() {
+    if (chFlag('race')) return true;
+    try {
+      var r = chWin.__DALE_RACE;
+      return !!(r && typeof r.active === 'function' && r.active());
+    } catch (e) { return false; }
+  }
+  /* In free roam and able to be moved / to host a drop-in. */
+  function chFreeRoam() {
+    var st = chS();
+    if (!st || !st.playing || st.paused) return 'menu';
+    if (chFin(st.hp) && st.hp <= 0) return 'down';
+    if (chFlag('custody') || chFlag('arrestSeq')) return 'custody';
+    if (chRaceActive()) return 'race';
+    if (chFlag('phoneOpen')) return 'phone';
+    var interior = chFlag('NR98');
+    if (interior && interior.active) return 'interior';
+    if (chFlag('nrVehicleAnim')) return 'vehicle-anim';
+    return null; // free
+  }
+
+  /* ---- getPos: host side of drop-in. Same position source as
+     the shipped __MP state broadcast (mpMyPos, line 24758):
+     footMode when on foot, else the car (player.x/z). face is
+     the figure/car mesh rotation.y, matching __MP fr/cr. Null
+     when not in free roam so the joiner keeps their own spawn. */
+  function chGetPos() {
+    try {
+      if (!chEnabled()) return null;
+      if (chFreeRoam()) return null;
+      var p = chPlayer(), foot = chFoot();
+      if (!p) return null;
+      var x = foot ? foot.x : p.x;
+      var z = foot ? foot.z : p.z;
+      if (!chFin(x) || !chFin(z)) return null;
+      var face = 0;
+      if (foot) face = chFin(foot.h) ? foot.h
+        : (p.fig && p.fig.rotation ? p.fig.rotation.y : 0);
+      else face = (p.mesh && p.mesh.rotation) ? p.mesh.rotation.y
+        : (chFin(p.h) ? p.h : 0);
+      return { x: x, z: z, face: chFin(face) ? face : 0 };
+    } catch (e) { chState.errors++; return null; }
+  }
+
+  /* Nearest unblocked spot at/around (x,z) via shipped
+     footBlocked(). Deterministic rings; null if none within 60. */
+  function chSafeSpot(x, z) {
+    var blocked = null;
+    try { blocked = (typeof footBlocked === 'function') ? footBlocked : null; }
+    catch (e) { blocked = null; }
+    if (!blocked) return null; // no collision test = refuse, never guess
+    if (!blocked(x, z)) return { x: x, z: z };
+    var radii = [12, 24, 40, 60];
+    for (var r = 0; r < radii.length; r++) {
+      for (var a = 0; a < 8; a++) {
+        var ang = a * Math.PI / 4;
+        var sx = x + Math.cos(ang) * radii[r];
+        var sz = z + Math.sin(ang) * radii[r];
+        if (!blocked(sx, sz)) return { x: sx, z: sz };
+      }
+    }
+    return null;
+  }
+
+  /* ---- teleport: joiner side of drop-in. True only if moved. */
+  function chTeleport(x, z, face) {
+    function refuse(reason) {
+      chState.lastTeleport = { ok: false, x: x, z: z, reason: reason };
+      return false;
+    }
+    try {
+      if (!chEnabled()) return refuse('kill-switch');
+      if (!chFin(x) || !chFin(z) || Math.abs(x) > 30000 || Math.abs(z) > 30000)
+        return refuse('bad-coords');
+      var busy = chFreeRoam();
+      if (busy) return refuse(busy);
+      if (!chFoot()) return refuse('driving'); // on foot only
+      if (chFlag('job') || chFlag('sideJob')) return refuse('mission');
+      var cop = chFlag('police');
+      if (chFlag('pullOver') || (cop && (cop.mode === 'chase' || cop.mode === 'pullover')))
+        return refuse('police');
+      var p = chPlayer();
+      if (!p || typeof enterFoot !== 'function') return refuse('no-game');
+      var spot = chSafeSpot(x, z);
+      if (!spot) return refuse('blocked');
+      /* Shipped respawn idiom: zero velocity, enterFoot relocates
+         footMode + player.x/z + figure. Parked car untouched. */
+      p.vx = 0; p.vz = 0;
+      enterFoot(spot.x, spot.z, 'migration');
+      var foot = chFoot();
+      if (!foot || foot.x !== spot.x || foot.z !== spot.z)
+        return refuse('move-failed');
+      foot.vx = 0; foot.vz = 0;
+      if (chFin(face)) {
+        foot.h = face;
+        if (p.fig && p.fig.rotation) p.fig.rotation.y = face;
+      }
+      chState.lastTeleport = { ok: true, x: spot.x, z: spot.z, reason: null };
+      return true;
+    } catch (e) { chState.errors++; return refuse('error'); }
+  }
+
+  /* ---- applyWorld: record-only, honestly (see header). Returns
+     false = nothing applied; __NRCoop ignores the return and
+     still emits its 'world' event with the frame. */
+  function chApplyWorld(world) {
+    try {
+      if (!chEnabled()) return false;
+      if (!world || typeof world !== 'object') return false;
+      var clock = chFin(world.clock) ? world.clock : null;
+      var weather = (typeof world.weather === 'string' && WEATHERS[world.weather])
+        ? world.weather : null;
+      if (clock === null && weather === null) return false;
+      chState.lastWorld = { clock: clock, weather: weather, from: world.from || null };
+      chState.lastWorldApplied = false;
+      return false;
+    } catch (e) { chState.errors++; return false; }
+  }
+
+  /* ---- toast: shipped feedPush-backed toast() (line 11643). */
+  function chToast(msg) {
+    try {
+      if (!chEnabled()) return;
+      if (typeof toast === 'function') toast(String(msg == null ? '' : msg));
+    } catch (e) { chState.errors++; }
+  }
+
+  var chHooks = {
+    getPos: chGetPos,
+    teleport: chTeleport,
+    applyWorld: chApplyWorld,
+    toast: chToast
+    /* build/mapVer omitted on purpose: no truthful version string
+       exists at this splice point (window.__NORTHERN_REIGN is set
+       by later script blocks); __NRCoop sends nulls in hello. */
+  };
+
+  function chConfigure() {
+    if (!chEnabled()) return false; // kill switch: never configure
+    var coop = chWin.__NRCoop;
+    if (!coop || typeof coop.configure !== 'function') return false;
+    try {
+      coop.configure(chHooks);
+      chState.configured = true;
+      chState.configureCalls++;
+      return true;
+    } catch (e) { chState.errors++; return false; }
+  }
+
+  /* Normal path: __NRCoop is defined directly above the splice
+     point, so this succeeds immediately with zero timers. The
+     capped retry only covers a wrong-order splice. */
+  if (!chConfigure() && chEnabled()) {
+    var chTries = 0;
+    var chRetry = function () {
+      chTries++;
+      chState.retries = chTries;
+      if (chConfigure() || !chEnabled() || chTries >= 20) return;
+      setTimeout(chRetry, 500);
+    };
+    setTimeout(chRetry, 500);
+  }
+
+  chWin.__NRCoopHooks = {
+    version: chState.version,
+    hooks: chHooks,
+    /* Manual re-wire after flipping the kill switch back on, or
+       if the integrator splices transport/hooks in another order.
+       configure() replaces hooks wholesale and __NRCoop guards
+       its onMessage registration, so re-calling is safe. */
+    reconfigure: function () { return chConfigure(); },
+    state: function () {
+      return {
+        version: chState.version,
+        enabled: chEnabled(),
+        configured: chState.configured,
+        configureCalls: chState.configureCalls,
+        retries: chState.retries,
+        lastWorld: chState.lastWorld,
+        lastWorldApplied: chState.lastWorldApplied,
+        lastTeleport: chState.lastTeleport,
+        errors: chState.errors
+      };
+    }
+  };
+})();
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -114339,7 +115370,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
       'pitch-v30.88 L25644', 'v2-camfix L38500', 'nr-motion L40901',
       'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost', 'wave12-combat', 'wave12-cockpit-outermost', 'cast-integration-closeup', 'cast-integration-closeup-wrap', 'allmodels-stage2-scan', 'castanim-pose-closeup'],
     findInteract: ['base L10105', 's3-steal L15343', 'leader-car L15602',
-      'parley-gate L21908', 'tl85-target-lock L34154', 'wave6-bughunt-reconcile'],
+      'parley-gate L21908', 'tl85-target-lock L34154', 'wave6-bughunt-reconcile', 'biz-door-outermost'],
     doInteract: ['base L10120', 'cv36 L18162', 'en37 L18824',
       'nm39 L19797', 'r74-standing L31131', 'r76-relationships L32282',
       'wave0-economy', 'wave3-social-wrap', 'wave3-social-restore', 'wave8-gossip', 'wave8-gossip-restore', 'wave13-business', 'wave13-business-restore'],
@@ -114349,12 +115380,12 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     updateOcclusion: ['base', 'wave1-fade', 'wave2-kit', 'wave7-kit', 'wave11-kitstreet-outermost', 'wave14-perf-outermost', 'wave14-perf-restore'],
     updateMarkers: ['base', 'mission', 'labels-gate', 'crashfix-bursts-pin', 'crashfix-hud-wrap', 'crashfix-hud-restore'],
     makeFigure: ['base', 'wave3-descriptor', 'wave3-descriptor-restore', 'wave8-charanim', 'wave8-charanim-restore'],
-    startDay: ['base', 'leader-car', 'mi94', 'wave0-jobs-trust', 'wave3-social', 'wave3-social-restore', 'wave3-police-setter', 'wave4-events', 'wave5-gossip', 'wave5-gossip-restore', 'wave9-missions-setter', 'wave13-missions', 'wave13-business'],
+    startDay: ['base', 'leader-car', 'mi94', 'wave0-jobs-trust', 'wave3-social', 'wave3-social-restore', 'wave3-police-setter', 'wave4-events', 'wave5-gossip', 'wave5-gossip-restore', 'wave9-missions-setter', 'wave13-missions', 'wave13-business', 'story-week-sync'],
     nr36NextRoad: ['base', 'wave4-traffic', 'wave4-traffic-restore', 'wave9-traffic', 'wave9-traffic-restore'],
     nr48TrafficCap: ['base', 'wave4-events', 'wave9-traffic', 'wave9-traffic-restore'],
     nr44Move: ['base', 'wave3-pednav', 'wave3-pednav-restore'],
     showBanner: ['base', 'wave4-factions', 'wave4-factions-restore'],
-    toast: ['wave0-weather', 'wave0-weather-restore', 'base', 'wave3-social', 'wave3-social-restore', 'wave12-combat', 'wave13-business', 'wave13-business-restore', 'wave14-weather', 'wave14-weather-restore'],
+    toast: ['wave0-weather', 'wave0-weather-restore', 'base', 'wave3-social', 'wave3-social-restore', 'wave12-combat', 'wave13-business', 'wave13-business-restore', 'wave14-weather', 'wave14-weather-restore', 'coop-module-local-toast'],
     addHeat: ['base', 'v2ht', 'wave3-police-setter'],
     drawFullMap: ['base', 't75-territory', 'mapcopy2-osm-attribution'],
     applyOutfitToFigure: ['base', 'hero-model', 'nr13-outfit'],
@@ -114365,11 +115396,11 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     makeJobOffer: ['base', 'mi94', 'wave0-jobs-trust', 'wave4-missions', 'wave9-missions-setter'],
     acceptJob: ['base', 'mi94', 'wave0-jobs-trust', 'wave4-missions', 'crashfix-comment-false-positive', 'crashfix-bursts', 'wave9-missions-setter'],
     updateSideJobs: ['base', 'wave0-jobs-trust', 'wave4-missions', 'wave9-missions-setter', 'wave13-missions'],
-    jobDone: ['base', 'r74', 'mi94', 'economy-completion', 'wave0-jobs-trust', 'wave4-missions', 'wave9-missions-setter'],
+    jobDone: ['base', 'r74', 'mi94', 'economy-completion', 'wave0-jobs-trust', 'wave4-missions', 'wave9-missions-setter', 'story-week-sync'],
     jobFail: ['base', 'mi94', 'wave4-missions', 'wave9-missions-setter'],
     jobDoneDebt: ['base', 'mi94', 'economy-completion', 'wave9-missions-setter'],
     arrest: ['base', 'r76', 'mi94', 'wave0-arrest-routing', 'wave3-police-setter', 'wave13-business'],
-    renderPhone: ['base', 'mandem', 'r74', 'mi94', 'v2', 'economy', 'wave0-jobs-trust', 'wave9-econ', 'wave13-business', 'wave14-ui'],
+    renderPhone: ['base', 'mandem', 'r74', 'mi94', 'v2', 'economy', 'wave0-jobs-trust', 'wave9-econ', 'wave13-business', 'wave14-ui', 'phone2-wrap', 'phone2-restore'],
     combatBrain: ['base', 'c46-brain', 'wave12-combat'],
     combatAITokens: ['base', 'wave12-combat'],
     updateCombatF1: ['base', 'c29-update', 'tl-update', 'wave12-combat'],
