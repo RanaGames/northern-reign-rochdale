@@ -1,0 +1,25 @@
+{
+  "dependencies": {
+    "@capacitor/app": "8.1.2",
+    "@capacitor/core": "8.7.1",
+    "@capacitor/ios": "8.7.1",
+    "@capacitor/splash-screen": "8.0.2",
+    "@capacitor/status-bar": "8.0.4"
+  },
+  "description": "Capacitor iOS wrapper for Northern Reign (test build). WKWebView shell \u2014 same WebKit engine as Safari, local assets, fullscreen, durable storage.",
+  "devDependencies": {
+    "@capacitor/cli": "8.7.1"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "name": "northern-reign-ios",
+  "private": true,
+  "scripts": {
+    "build:www": "bash scripts/sync-game.sh && npx cap sync ios",
+    "cap:sync": "npx cap sync ios",
+    "sync-game": "bash scripts/sync-game.sh",
+    "sync-game:dry": "bash scripts/sync-game.sh --dry-run"
+  },
+  "version": "0.1.0"
+}

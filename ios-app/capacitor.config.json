@@ -1,0 +1,31 @@
+{
+  "appId": "com.ranagames.northernreign",
+  "appName": "Northern Reign",
+  "backgroundColor": "#111418",
+  "ios": {
+    "allowsLinkPreview": false,
+    "contentInset": "never",
+    "preferredContentMode": "mobile",
+    "scrollEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "backgroundColor": "#111418",
+      "launchAutoHide": true,
+      "launchShowDuration": 1200,
+      "showSpinner": false,
+      "splashFullScreen": true,
+      "splashImmersive": true
+    },
+    "StatusBar": {
+      "backgroundColor": "#111418",
+      "overlaysWebView": true,
+      "style": "DARK"
+    }
+  },
+  "server": {
+    "hostname": "localhost",
+    "iosScheme": "capacitor"
+  },
+  "webDir": "www"
+}

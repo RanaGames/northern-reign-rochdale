@@ -1,0 +1,97 @@
+# Northern Reign Capacitor — UNSIGNED .ipa of the CURRENT web test build
+# for free-Apple-ID sideloading (SideStore/AltStore sign on-device).
+# This is NOT the Unity slice. WARNING: Capacitor = WKWebView, same WebKit
+# memory ceiling as Safari; it does not fix white-screen/memory kills.
+#
+# GitHub only runs workflows from REPO ROOT .github/workflows/ — this file
+# must live there. Push-triggered (workflow_dispatch needs Actions RW,
+# which the publishing token may not have; pushing this file triggers it).
+name: Capacitor iOS unsigned IPA (current test build)
+
+"on":
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/capacitor-ios-unsigned-ipa.yml"
+      - "ios-app/**"
+  workflow_dispatch:
+
+concurrency:
+  group: capacitor-ios-unsigned-ipa
+  cancel-in-progress: false
+
+jobs:
+  package-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ios-app
+    env:
+      # Centre-fix build this IPA must contain. Update when packaging newer.
+      EXPECTED_GAME_MD5: "39df3f05c4fa3fd1f1de5267be7d870c"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ios-app/package-lock.json
+      - name: Verify game build identity
+        run: |
+          set -euo pipefail
+          md5 ../test-build/index.html
+          ACTUAL=$(md5 -q ../test-build/index.html)
+          echo "expected $EXPECTED_GAME_MD5"
+          echo "actual   $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED_GAME_MD5"
+      - name: Install + sync game into www
+        run: |
+          set -euo pipefail
+          npm ci
+          bash scripts/sync-game.sh
+          npx cap sync ios
+          ls -lh www/index.html www/cast-preview www/test-build/models
+          md5 www/index.html ios/App/App/public/index.html
+      - name: Build unsigned .app (device arm64)
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION=1.0 \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            build
+      - name: Package + verify unsigned .ipa
+        run: |
+          set -euo pipefail
+          APP=$(find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 2 -name "*.app" | head -1)
+          test -n "$APP" || { echo "No .app produced"; exit 1; }
+          echo "App: $APP"
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleIdentifier|CFBundleShortVersionString|CFBundleVersion|CFBundleDisplayName|MinimumOSVersion" || true
+          file "$APP/App"
+          md5 "$APP/public/index.html"
+          test "$(md5 -q "$APP/public/index.html")" = "$EXPECTED_GAME_MD5"
+          ls -lh "$APP/public/cast-preview" "$APP/public/test-build/models"
+          rm -rf Payload NorthernReignWeb-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry NorthernReignWeb-unsigned.ipa Payload
+          ls -lh NorthernReignWeb-unsigned.ipa
+          md5 NorthernReignWeb-unsigned.ipa
+          unzip -l NorthernReignWeb-unsigned.ipa | head -40
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: NorthernReignWeb-unsigned-ipa
+          path: ios-app/NorthernReignWeb-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
