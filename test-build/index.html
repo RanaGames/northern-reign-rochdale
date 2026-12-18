@@ -214611,5 +214611,242 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
 })();
 
 </script>
+<!-- NR CENTRE-CLEAR (owner order 2026-12-18: get rid of text in the
+     middle of the screen — objective/task/toast to the edge, small).
+     Audit of wave9 (651c85ef): the old centre toast/anpr/bubble were
+     already retired into the left side feed, but later layers put text
+     back in the middle: TASKS panel pinned top-centre by the md2/md5/
+     md7/md8 hud-layout modules, eight stacked week/stage banners
+     (nrMsStage + nrMd2..nrMd9Week) centre at top 64-212px, incident
+     box top-centre, chapter/title cards centre, call/job cards,
+     interact bar centre (fix41 + edit-hud defaults), hangout/biz-door
+     prompts bottom-centre, combat cue, stamina bar, captions, race
+     feed, dscMsg. This final layer pins every one of those to an edge,
+     small, or hides duplicates. Menus/screens/phone/pause/map and
+     world-anchored labels (rivalHp, enter sign, edge chips) are
+     deliberate and untouched. No save keys, no timers, no wraps:
+     saves, organised HUD and buttons are preserved; user-dragged
+     Edit-HUD positions (.lay-moved) and Edit-HUD mode itself are
+     respected. A MutationObserver guard tags any other visible text
+     overlay that lands in the centre zone so new layers cannot
+     quietly re-centre text. -->
+<style id="nr-centre-clear-css">
+/* objective: left edge, small (was left but up to 60vw wide) */
+#hud #objWrap#objWrap:not(.lay-moved){left:calc(8px + var(--sal,0px))!important;right:auto!important;top:calc(54px + var(--sat,0px))!important;transform:none!important;max-width:min(300px,32%)!important}
+#hud #objLine#objLine{font-size:11.5px!important;line-height:1.3!important;padding:4px 8px!important}
+/* tasks: right edge, small (hud-layout modules pinned it top-centre) */
+#hud #tasksPanel#tasksPanel:not(.lay-moved){left:auto!important;right:calc(8px + var(--sar,0px))!important;top:calc(54px + var(--sat,0px))!important;bottom:auto!important;transform:none!important;width:min(196px,24%)!important;max-height:calc(100% - 260px)!important}
+#hud #tasksPanel#tasksPanel #taskList li{font-size:11.5px!important}
+/* stacked week/stage banners: duplicates hidden, latest kept edge-small */
+#nrMsStage,#nrMd2Week,#nrMd3Week,#nrMd4Week,#nrMd5Week,#nrMd6Week,#nrMd7Week,#nrMd8Week{display:none!important}
+#hud #nrMd9Week#nrMd9Week{left:calc(8px + var(--sal,0px))!important;right:auto!important;top:auto!important;bottom:calc(150px + var(--sab,0px))!important;transform:none!important;width:min(200px,26%)!important;max-width:min(200px,26%)!important;text-align:left!important;font-size:10.5px!important;line-height:1.35!important;background:rgba(10,14,18,.82)!important;border-left:3px solid #e8b33a;border-radius:6px;padding:5px 8px!important;box-sizing:border-box}
+/* retired centre elements stay retired; call/job cards stay off */
+#toast,#anprChip,#anprBox,#anprEye,#bubble,#callBanner,#callCard,#jobCard{display:none!important}
+/* incident box: left edge small (was top-centre) */
+#root #incidentBox#incidentBox{left:calc(8px + var(--sal,0px))!important;right:auto!important;top:calc(96px + var(--sat,0px))!important;bottom:auto!important;transform:none!important;width:min(200px,26%)!important;max-width:min(200px,26%)!important;text-align:left!important;font-size:11.5px!important;box-sizing:border-box}
+/* job progress/action: left edge small if ever outside the side feed */
+#root #jobProg#jobProg{left:calc(8px + var(--sal,0px))!important;right:auto!important;top:auto!important;bottom:calc(196px + var(--sab,0px))!important;transform:none!important;width:min(200px,26%)!important;max-width:min(200px,26%)!important;font-size:11px!important}
+#root #jobActionBtn#jobActionBtn{left:calc(8px + var(--sal,0px))!important;right:auto!important;top:auto!important;bottom:calc(240px + var(--sab,0px))!important;transform:none!important;font-size:12px!important;padding:6px 10px!important}
+/* debt choices + talk/interact choices: right edge column, small */
+#root #debtCard#debtCard:not(.lay-moved){left:auto!important;right:calc(28px + var(--sar,0px))!important;top:calc(108px + var(--sat,0px))!important;bottom:auto!important;transform:none!important;width:min(196px,26%)!important;font-size:12px!important}
+body:not(.lay-edit) #root #interactBar#interactBar:not(.lay-moved){left:auto!important;right:calc(28px + var(--sar,0px))!important;top:calc(108px + var(--sat,0px))!important;bottom:auto!important;transform:none!important;width:min(176px,24%)!important;max-width:min(176px,24%)!important;flex-direction:column!important;flex-wrap:nowrap!important;justify-content:flex-start!important;gap:5px!important}
+body:not(.lay-edit) #root #interactBar#interactBar:not(.lay-moved) .btn{width:100%!important;text-align:left!important;font-size:12.5px!important;padding:7px 10px!important}
+/* chapter / story title cards: left edge, small */
+#nr30ChapterCard#nr30ChapterCard{left:calc(8px + var(--sal,0px))!important;right:auto!important;top:18%!important;transform:none!important;width:min(210px,28%)!important;text-align:left!important;padding:8px 10px!important}
+#nr30ChapterCard#nr30ChapterCard strong{font-size:15px!important}
+#hud #nr72Title#nr72Title{left:calc(8px + var(--sal,0px))!important;right:auto!important;top:26%!important;transform:none!important;width:min(210px,28%)!important;max-width:min(210px,28%)!important;text-align:left!important;padding:8px 10px!important;box-sizing:border-box;background:rgba(10,13,17,.88)!important;border-left:3px solid #e8b33a;border-radius:6px}
+#hud #nr72Title#nr72Title strong{font-size:15px!important}
+/* cinematic intro title/caption: left edge, small */
+#nr215Title#nr215Title{left:calc(14px + var(--sal,0px))!important;right:auto!important;top:16%!important;width:min(260px,34%)!important;text-align:left!important}
+#nr215Title#nr215Title strong{font-size:clamp(20px,3.2vw,34px)!important}
+#nr215Caption#nr215Caption{left:calc(14px + var(--sal,0px))!important;right:auto!important;text-align:left!important;max-width:min(300px,40%)!important;font-size:12px!important}
+/* chips/prompts that sat top- or bottom-centre: edge, small */
+#mpChip#mpChip,#cr64Chip#cr64Chip,#cr64Hud#cr64Hud{left:calc(8px + var(--sal,0px))!important;right:auto!important;top:calc(54px + var(--sat,0px))!important;transform:none!important;font-size:11px!important;padding:5px 9px!important;max-width:min(230px,30%)!important}
+#nrHangoutChip#nrHangoutChip{left:auto!important;right:calc(8px + var(--sar,0px))!important;bottom:calc(176px + var(--sab,0px))!important;transform:none!important;max-width:min(210px,28%)!important;text-align:left!important;font-size:11.5px!important;padding:6px 9px!important}
+#nrBizDoorPrompt#nrBizDoorPrompt{left:auto!important;right:calc(8px + var(--sar,0px))!important;bottom:calc(176px + var(--sab,0px))!important;transform:none!important;max-width:min(210px,28%)!important;min-height:40px!important;font-size:12.5px!important;padding:7px 11px!important}
+#nrCastCloseupCaption#nrCastCloseupCaption{left:calc(8px + var(--sal,0px))!important;right:auto!important;bottom:calc(14px + var(--sab,0px))!important;transform:none!important;max-width:min(260px,34%)!important;text-align:left!important;font-size:11.5px!important;padding:5px 8px!important}
+#nr12CombatCue#nr12CombatCue{left:auto!important;right:calc(8px + var(--sar,0px))!important;bottom:calc(176px + var(--sab,0px))!important;transform:none!important;width:min(112px,20%)!important}
+#nr98Hint#nr98Hint{left:calc(8px + var(--sal,0px))!important;right:auto!important;bottom:calc(12px + var(--sab,0px))!important;transform:none!important;max-width:min(210px,30%)!important;text-align:left!important;font-size:11px!important;padding:6px 8px!important}
+#nrStamBar#nrStamBar{left:calc(8px + var(--sal,0px))!important;right:auto!important;bottom:calc(150px + var(--sab,0px))!important;transform:none!important;width:min(120px,20%)!important}
+/* race/dsc centre text (dormant since race removal, pinned anyway) */
+#nr81RaceFeed#nr81RaceFeed,#nr81RaceTiming#nr81RaceTiming,#dscCP#dscCP,#nr54Turn#nr54Turn,#nr55Rival#nr55Rival{left:calc(8px + var(--sal,0px))!important;right:auto!important;transform:none!important;max-width:min(230px,30%)!important;text-align:left!important;font-size:11px!important}
+#root #dscMsg#dscMsg{left:calc(8px + var(--sal,0px))!important;right:auto!important;top:30%!important;width:min(210px,28%)!important;font-size:15px!important;text-align:left!important}
+/* incoming story-call prompt: right edge, small, no centre dim */
+#nr216Call#nr216Call{place-items:center end!important;background:transparent!important;pointer-events:none!important;padding:14px!important}
+#nr216Call#nr216Call .nr216Card{pointer-events:auto!important;width:min(320px,38%)!important;padding:12px 14px!important;border-radius:12px!important}
+#nr216Call#nr216Call h2{font-size:18px!important}
+#nr216Call#nr216Call p{font-size:12.5px!important;margin:5px 0 9px!important}
+/* guard tag for unknown centre text overlays: left edge, small */
+.nrcc-edge{left:calc(8px + var(--sal,0px))!important;right:auto!important;transform:none!important;max-width:min(220px,30%)!important;text-align:left!important;font-size:11.5px!important;box-sizing:border-box}
+</style>
+<script>
+(function(){
+'use strict';
+var EXEMPT='#menuScreen,#bootScreen,#startScreen,#phoneScreen,#mapScreen,'+
+'.screen,.menuPanel,#nr65Panel,#nr21Creator,#nr98Room,'+
+'#cr64Panel,#rivalHp,#nrEnterSign,#nrlabels-edge,#sideFeed,#hud .bar,'+
+'#minimap,#mmWrap,#errBox,#nrHotRecovery,canvas,script,style,'+
+'#pedals,#fightBtns,#hpDock,#sideBtns,#h24TL,#speedCluster,#stick';
+var KNOWN=['objWrap','tasksPanel','nrMd9Week','incidentBox','jobProg',
+'jobActionBtn','debtCard','interactBar','nr30ChapterCard','nr72Title',
+'nr215Title','mpChip','cr64Chip','cr64Hud','nrHangoutChip',
+'nrBizDoorPrompt','nrCastCloseupCaption','nr12CombatCue','nr98Hint',
+'nrStamBar','dscMsg'];
+var HIDDEN=['toast','anprChip','anprBox','anprEye','bubble','callBanner',
+'callCard','jobCard','nrMsStage','nrMd2Week','nrMd3Week','nrMd4Week',
+'nrMd5Week','nrMd6Week','nrMd7Week','nrMd8Week'];
+var tagged=0,scans=0;
+function exempt(el){
+  if(!el||el.nodeType!==1)return true;
+  if(el.closest&&el.closest(EXEMPT))return true;
+  if(el.classList&&el.classList.contains('lay-moved'))return true;
+  return false;
+}
+function presented(el,r){
+  if(document.documentElement.classList.contains('dale-rot')&&
+     el.closest&&el.closest('#root')){
+    return {left:r.top,top:window.innerWidth-(r.left+r.width),
+      width:r.height,height:r.width,
+      right:r.top+r.height,bottom:window.innerWidth-r.left};
+  }
+  return r;
+}
+function centreHit(el,r){
+  r=presented(el,r);
+  var rot=document.documentElement.classList.contains('dale-rot')&&
+    el.closest&&el.closest('#root');
+  var w=(rot?window.innerHeight:window.innerWidth)||1;
+  var h=(rot?window.innerWidth:window.innerHeight)||1;
+  return r.width>0&&r.height>0&&r.right>w*0.30&&r.left<w*0.70&&
+    r.bottom>h*0.20&&r.top<h*0.80&&r.width<w*0.92&&r.height<h*0.92;
+}
+function visible(el){
+  var cs=window.getComputedStyle(el);
+  return cs.display!=='none'&&cs.visibility!=='hidden'&&
+    parseFloat(cs.opacity||'1')>0.02;
+}
+function classify(el){
+  if(exempt(el)||!visible(el))return null;
+  var txt=(el.textContent||'').replace(/\s+/g,' ').trim();
+  if(!txt)return null;
+  var r=el.getBoundingClientRect();
+  if(!centreHit(el,r))return null;
+  var cs=window.getComputedStyle(el);
+  if(cs.position!=='fixed'&&cs.position!=='absolute')return null;
+  return {id:el.id||'',cls:String(el.className||'').slice(0,60),
+    tag:el.tagName,text:txt.slice(0,80),
+    rect:(function(pr){return {x:Math.round(pr.left),
+      y:Math.round(pr.top),w:Math.round(pr.width),
+      h:Math.round(pr.height)};})(presented(el,r))};
+}
+function census(){
+  var out=[],all=document.querySelectorAll('body *'),i,hit;
+  /* only outermost hits: a centre card's children are not separate text */
+  for(i=0;i<all.length;i++){
+    hit=classify(all[i]);
+    if(!hit)continue;
+    var p=all[i].parentElement,covered=false;
+    while(p&&p!==document.body){
+      if(classify(p)){covered=true;break;}
+      p=p.parentElement;
+    }
+    if(!covered)out.push(hit);
+  }
+  return {centre:out,centreCount:out.length,tagged:tagged,scans:scans,
+    known:KNOWN.slice(),hidden:HIDDEN.slice()};
+}
+function guardNode(el){
+  if(!el||el.nodeType!==1||exempt(el))return;
+  if(el.classList&&el.classList.contains('nrcc-edge'))return;
+  var hit=classify(el);
+  if(hit&&el.id&&KNOWN.indexOf(el.id)>=0)return;
+  if(hit){el.classList.add('nrcc-edge');tagged++;}
+}
+function guardTree(root){
+  scans++;
+  guardNode(root);
+  if(root.querySelectorAll){
+    var kids=root.querySelectorAll('*'),i;
+    for(i=0;i<kids.length;i++)guardNode(kids[i]);
+  }
+}
+
+var PINS={
+ tasksPanel:{left:'auto',right:'8px',top:'54px',bottom:'auto',transform:'none',width:'min(196px,24%)'},
+ objWrap:{left:'8px',right:'auto',top:'54px',transform:'none','max-width':'min(300px,32%)'},
+ interactBar:{left:'auto',right:'28px',top:'108px',bottom:'auto',transform:'none',width:'min(176px,24%)','max-width':'min(176px,24%)','flex-direction':'column','flex-wrap':'nowrap'},
+ debtCard:{left:'auto',right:'28px',top:'108px',bottom:'auto',transform:'none',width:'min(196px,26%)'},
+ nrMd9Week:{left:'8px',right:'auto',top:'auto',bottom:'150px',transform:'none',width:'min(200px,26%)','max-width':'min(200px,26%)','text-align':'left'},
+ incidentBox:{left:'8px',right:'auto',top:'96px',bottom:'auto',transform:'none',width:'min(200px,26%)','max-width':'min(200px,26%)','text-align':'left'},
+ nr72Title:{left:'8px',right:'auto',top:'26%',transform:'none',width:'min(210px,28%)','max-width':'min(210px,28%)','text-align':'left'},
+ nr30ChapterCard:{left:'8px',right:'auto',top:'18%',transform:'none',width:'min(210px,28%)','text-align':'left'},
+ nrHangoutChip:{left:'auto',right:'8px',bottom:'176px',transform:'none','max-width':'min(210px,28%)','text-align':'left'},
+ nrBizDoorPrompt:{left:'auto',right:'8px',bottom:'176px',transform:'none','max-width':'min(210px,28%)'},
+ jobProg:{left:'8px',right:'auto',top:'auto',bottom:'196px',transform:'none',width:'min(200px,26%)','max-width':'min(200px,26%)'}
+};
+function pinKnown(){
+  var editing=/(^|\s)(lay-edit|md5-edit)(\s|$)/.test(document.body.className||'');
+  for(var id in PINS){
+    if(id==='interactBar'&&editing)continue;
+    var el=document.getElementById(id);
+    if(!el||!el.style)continue;
+    if(el.classList&&(el.classList.contains('lay-moved')||
+       el.classList.contains('md5hl-saved')))continue;
+    var spec=PINS[id];
+    for(var k in spec){
+      if(el.style.getPropertyValue(k)!==spec[k]||
+         el.style.getPropertyPriority(k)!=='important')
+        el.style.setProperty(k,spec[k],'important');
+    }
+  }
+}
+function install(){
+  if(!document.body)return;
+  document.body.classList.add('nr-centre-clear');
+  pinKnown();
+  guardTree(document.body);
+  if(window.MutationObserver){
+    var pending=false,queue=[];
+    var mo=new MutationObserver(function(muts){
+      for(var i=0;i<muts.length;i++){
+        if(muts[i].type==='childList'){
+          for(var j=0;j<muts[i].addedNodes.length;j++)
+            queue.push(muts[i].addedNodes[j]);
+        }else if(muts[i].target)queue.push(muts[i].target);
+      }
+      if(pending)return;pending=true;
+      queueMicrotask(function(){
+        pending=false;
+        pinKnown();
+        var q=queue;queue=[];
+        for(var k=0;k<q.length;k++)
+          if(q[k]&&q[k].nodeType===1)guardNode(q[k]);
+      });
+    });
+    mo.observe(document.body,{childList:true,subtree:true,
+      attributes:true,attributeFilter:['style','class']});
+  }
+  window.addEventListener('resize',function(){guardTree(document.body);});
+}
+function selfTest(){
+  var checks=[],css=document.getElementById('nr-centre-clear-css');
+  function t(name,ok){checks.push({name:name,ok:!!ok});}
+  t('css-present',!!css);
+  t('css-tasks-edge',!!css&&css.textContent.indexOf('#tasksPanel#tasksPanel')>=0);
+  t('css-week-dupes-hidden',!!css&&css.textContent.indexOf('#nrMd8Week{display:none')>=0);
+  t('css-toast-hidden',!!css&&css.textContent.indexOf('#toast,')>=0);
+  t('guard-api',typeof census==='function');
+  var pass=checks.filter(function(c){return c.ok;}).length;
+  return {ok:pass===checks.length,pass:pass,total:checks.length,checks:checks};
+}
+window.__NRCentreClear={version:'centre-clear-1',census:census,
+  selfTest:selfTest,guardTree:guardTree,known:KNOWN.slice(),
+  hidden:HIDDEN.slice()};
+if(document.readyState==='loading')
+  document.addEventListener('DOMContentLoaded',install);
+else install();
+})();
+</script>
+
 </body>
 </html>
