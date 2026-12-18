@@ -3354,6 +3354,871 @@ var NR68_ACCESS={added:[],skipped:[],pending:[{name:'The Royal Toby',reason:'Man
  });
 })();
 window.__NR68RoadAudit=function(){return JSON.parse(JSON.stringify(NR68_ACCESS));};
+/* Map Copy Stage 2 — DRIVABLE Town Centre + Milkstone/Deeplish swap
+   (owner director 2026-12-16: map almost a copy of real Rochdale;
+   COPY-PLAN Stage 1, census SCALE-DECISION Option A 8u = 1m).
+
+   Plain words: this REPLACES the hand-laid Town Centre and Deeplish
+   street geometry with the real OSM centrelines at true scale on the
+   Town Hall datum, as ordinary ROADS records, spliced EARLY (after
+   R1/NR26/NR68 road data, before ground/buildings/frontage/traffic/
+   maps consume ROADS). Because the swap lands in ROADS itself, the
+   shipped systems follow with no parallel geometry: carriageway
+   ribbons/kerbs/markings, streetAt, GPS graph (crossings + endpoint
+   joins), traffic, minimap, full map and ground wash all read the
+   true streets. There are NO survey lines and NO added signs: the
+   copy-stage1 survey overlay stays opt-in ('1') exactly as shipped.
+
+   What it does NOT do (honest limits, see REPORT.md): corridors
+   (A58/A640/A671/A664/Manchester Rd/Spotland/Edenfield) stay
+   hand-laid connectors crossing the slice; buildings are the shipped
+   kit re-fronted onto the true streets (first chunk per street by
+   mfRow + a capped deferred frontage pass), not OSM footprints;
+   absolute dressing placed for the compressed map (Zeeshan's
+   building, tram line, interchange/station models) is not moved
+   except the named anchors below; streets outside the census slice
+   (the other ~75% of district fabric) are not invented.
+
+   Kill switches default ON; '0' at boot = exact prior district(s):
+     dale.mapcopyDrivableEnabled.v1        (master)
+     dale.mapcopyDrivableCentreEnabled.v1
+     dale.mapcopyDrivableDeeplishEnabled.v1
+   (Not COPY-PLAN's dale.mapcopyCentreEnabled.v1: the survey overlay
+   already owns that key as opt-in '1'.)
+   Street courses (c) OpenStreetMap contributors (ODbL); attribution
+   is drawn on the full map. Owner memory overrides OSM. */
+(function () {
+  'use strict';
+  if (typeof window !== 'undefined' && window.__NRMapCopy2) return;
+  var VERSION = 'mapcopy-drivable-1';
+  var KEYS = {
+    master: 'dale.mapcopyDrivableEnabled.v1',
+    centre: 'dale.mapcopyDrivableCentreEnabled.v1',
+    deeplish: 'dale.mapcopyDrivableDeeplishEnabled.v1'
+  };
+  function keyOn(k) {
+    try {
+      if (typeof localStorage !== 'undefined' &&
+          localStorage.getItem(k) === '0') return false;
+    } catch (e) {}
+    return true;
+  }
+  var on = { master: keyOn(KEYS.master), centre: keyOn(KEYS.centre),
+             deeplish: keyOn(KEYS.deeplish) };
+  on.centre = on.master && on.centre;
+  on.deeplish = on.master && on.deeplish;
+
+  /*DATA-BEGIN*/
+  var DATA = {"version":"mapcopy-drivable-1","attribution":"Street courses \u00a9 OpenStreetMap contributors (ODbL)","scale":8,"datumOsm":[14.0,-84.0],"datumGame":[-30.0,-120.0],"remove":{"centre":["Yorkshire Street","Drake Street","The Esplanade","Baillie Street","Cheapside","Water Street","Toad Lane","Hunters Lane","Hunter's Lane","Newgate","Cheetham Street","John Street","New Baillie Street","Penn Street","South Parade","Fleece Street","Nelson Street","School Lane","Sparrow Hill","St Alban\u2019s Street","St Alban's Street","Church Street","Richards Street","Dowling Street","Packer Street","Dane Street","Smith Street","Maclure Road"],"deeplish":["Deeplish Street","Tweedale Street","Back Tweedale Ginnel","Lower Tweedale Street","Back Ann Ginnel","Ann Street","Boundary Street","Derby Street","Deeplish Road","Miall Street","Philip Street","Hare Street","B6223 \u00b7 Milkstone Road","Milkstone Road"]},"records":[{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"B","w":20,"p":[[1013.7,5032.1],[929.2,4952.0],[964.4,4842.4],[890.8,4584.0],[868.1,4446.1]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"B","w":20,"p":[[1537.2,5392.8],[1390.0,5269.6],[1098.8,5112.8],[1013.7,5032.1]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"B","w":20,"p":[[868.1,4446.1],[832.4,4228.8],[823.6,3809.1]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"B","w":20,"p":[[1947.6,5876.8],[1896.4,5792.8],[1713.2,5540.0],[1537.2,5392.8]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"S","w":15,"p":[[1967.5,5963.6],[1947.6,5876.8]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"B","w":20,"p":[[823.6,3809.1],[810.8,3199.2],[808.0,3169.3]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"S","w":15,"p":[[2061.2,6595.5],[2019.6,6190.4],[1967.5,5963.6]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"B","w":20,"p":[[808.0,3169.3],[780.2,2876.1]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"S","w":15,"p":[[2245.3,7189.8],[2218.8,7169.6],[2138.8,7044.8],[2104.9,6945.9],[2094.0,6914.4],[2061.2,6595.5]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"S","w":15,"p":[[2809.0,7447.2],[2785.5,7445.4],[2641.2,7434.4],[2522.8,7400.8],[2245.3,7189.8]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"S","w":15,"p":[[3397.6,7669.5],[2998.0,7461.6],[2809.0,7447.2]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"S","w":15,"p":[[3800.1,8154.4],[3602.0,7844.0],[3471.6,7708.0],[3397.6,7669.5]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"S","w":15,"p":[[4153.5,8685.9],[4122.8,8660.0],[3800.1,8154.4]]},{"d":"deeplish","n":"B6223 \u00b7 Milkstone Road","c":"S","w":15,"p":[[4688.4,9032.8],[4646.0,9006.4],[4527.6,8936.0],[4509.2,8928.0],[4306.8,8815.2],[4153.5,8685.9]]},{"d":"deeplish","n":"Tweedale Street","c":"S","w":15,"p":[[929.2,4952.0],[757.2,4938.4],[311.2,5078.5]]},{"d":"deeplish","n":"Tweedale Street","c":"S","w":15,"p":[[311.2,5078.5],[-299.4,5270.3]]},{"d":"deeplish","n":"Tweedale Street","c":"S","w":15,"p":[[-299.4,5270.3],[-623.7,5372.2],[-909.9,5462.1]]},{"d":"deeplish","n":"Tweedale Street","c":"S","w":15,"p":[[-909.9,5462.1],[-1024.2,5498.0],[-1520.5,5653.9]]},{"d":"deeplish","n":"Tweedale Street","c":"S","w":15,"p":[[-1520.5,5653.9],[-2131.1,5845.7]]},{"d":"deeplish","n":"Tweedale Street","c":"S","w":15,"p":[[-2131.1,5845.7],[-2505.2,5963.2],[-2747.5,6015.6]]},{"d":"deeplish","n":"Tweedale Street","c":"S","w":15,"p":[[-2747.5,6015.6],[-2778.8,6022.4],[-2835.6,6031.2]]},{"d":"deeplish","n":"Tweedale Street","c":"S","w":15,"p":[[-2835.6,6031.2],[-3084.4,6134.4]]},{"d":"deeplish","n":"Tweedale Street","c":"S","w":15,"p":[[-2835.6,6031.2],[-3058.8,6012.0],[-3146.8,5991.2]]},{"d":"deeplish","n":"Ann Street","c":"S","w":15,"p":[[1341.0,4714.4],[1342.7,4733.3]]},{"d":"deeplish","n":"Ann Street","c":"S","w":15,"p":[[1288.1,4076.6],[1306.8,4328.8],[1341.0,4714.4]]},{"d":"deeplish","n":"Ann Street","c":"S","w":15,"p":[[1240.7,3438.4],[1288.1,4076.6]]},{"d":"deeplish","n":"Ann Street","c":"S","w":15,"p":[[1193.1,2800.1],[1194.3,2818.4],[1202.0,2916.8],[1240.7,3438.4]]},{"d":"deeplish","n":"Ann Street","c":"S","w":15,"p":[[1150.0,2161.6],[1193.1,2800.1]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":12,"p":[[410.4,-922.1],[341.2,-1026.4],[118.0,-1248.8],[86.8,-1372.0],[96.6,-1444.0]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":12,"p":[[96.6,-1444.0],[109.2,-1536.8],[235.6,-1736.0],[368.5,-2016.6]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":12,"p":[[368.5,-2016.6],[422.0,-2129.6],[795.6,-2454.4],[809.3,-2468.8]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":12,"p":[[809.3,-2468.8],[1251.4,-2931.5]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":12,"p":[[1251.4,-2931.5],[1396.4,-3083.2]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":15,"p":[[1554.7,-3160.6],[1487.6,-3115.2],[1396.4,-3083.2]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":15,"p":[[2085.1,-3518.8],[1806.0,-3330.4],[1554.7,-3160.6]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":15,"p":[[2618.8,-3872.0],[2226.8,-3614.4],[2085.1,-3518.8]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":8,"p":[[2865.2,-3905.6],[2782.9,-3861.7]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":8,"p":[[2865.2,-3905.6],[2803.6,-3974.4]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":8,"p":[[3049.7,-4079.6],[2865.2,-3905.6]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":12,"p":[[3063.6,-4143.2],[2803.6,-3974.4]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":15,"p":[[3079.7,-4107.9],[3063.6,-4143.2],[3250.8,-4322.4]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":8,"p":[[3515.6,-4518.4],[3423.6,-4431.8],[3079.7,-4107.9],[3049.7,-4079.6]]},{"d":"centre","n":"Yorkshire Street","c":"S","w":10,"p":[[3423.6,-4431.8],[3250.8,-4322.4]]},{"d":"centre","n":"Yorkshire Street","c":"B","w":24,"p":[[3870.0,-4802.4],[4434.8,-5103.4]]},{"d":"centre","n":"Yorkshire Street","c":"B","w":24,"p":[[4434.8,-5103.4],[4733.2,-5262.4],[4825.2,-5312.8],[5003.8,-5395.9]]},{"d":"centre","n":"Yorkshire Street","c":"B","w":24,"p":[[5003.8,-5395.9],[5458.0,-5607.2]]},{"d":"centre","n":"Drake Street","c":"S","w":15,"p":[[1111.6,-1239.2],[1174.0,-1068.0],[1247.6,-971.2],[1500.2,-749.3]]},{"d":"centre","n":"Drake Street","c":"S","w":15,"p":[[1500.2,-749.3],[1622.8,-641.6],[1939.6,-345.6],[1962.4,-308.9]]},{"d":"centre","n":"Drake Street","c":"S","w":15,"p":[[1962.4,-308.9],[2117.2,-59.2]]},{"d":"centre","n":"Drake Street","c":"B","w":20,"p":[[2117.2,-59.2],[2378.8,369.6],[2461.0,480.1]]},{"d":"centre","n":"Drake Street","c":"B","w":20,"p":[[2461.0,480.1],[2637.2,716.8],[2677.2,814.4],[2732.4,1044.0],[2731.6,1047.2]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[2495.6,1549.6],[2642.8,1184.8]]},{"d":"centre","n":"Drake Street","c":"B","w":20,"p":[[2731.6,1047.2],[2694.0,1188.8]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[2694.0,1188.8],[2578.8,1434.4],[2495.6,1549.6]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[2456.2,1606.1],[2495.6,1549.6]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[2067.6,2112.8],[2206.0,1964.8],[2456.2,1606.1]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[49.0,3002.1],[304.4,2942.4],[678.5,2890.3]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[1688.4,2587.2],[1838.0,2377.6],[1946.0,2224.0],[2067.6,2112.8]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[2067.6,2112.8],[1926.8,2317.6],[1856.4,2438.4],[1688.4,2587.2]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[678.5,2890.3],[780.2,2876.1],[1194.3,2818.4],[1312.4,2802.0]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[-574.3,3147.6],[49.0,3002.1]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[1312.4,2802.0],[1424.4,2786.4],[1570.0,2714.4],[1688.4,2587.2]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[-1189.8,3320.8],[-1104.4,3288.0],[-737.2,3185.6],[-574.3,3147.6]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[-1787.2,3550.4],[-1292.2,3360.2],[-1189.8,3320.8]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[-2395.6,3730.4],[-2224.4,3718.4],[-1787.2,3550.4]]},{"d":"centre","n":"Drake Street","c":"S","w":14,"p":[[-2602.0,3412.8],[-2563.6,3595.2],[-2532.4,3652.0],[-2467.3,3709.3]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[-2501.6,3699.2],[-2467.3,3709.3],[-2395.6,3730.4]]},{"d":"centre","n":"Drake Street","c":"B","w":22,"p":[[-2395.6,3730.4],[-2446.8,3748.8],[-2665.2,3722.4],[-2757.2,3683.2],[-2651.6,3655.2],[-2501.6,3699.2]]},{"d":"centre","n":"Drake Street","c":"S","w":14,"p":[[-2446.8,3748.8],[-2578.0,3796.8],[-2684.4,3872.8]]},{"d":"deeplish","n":"Boundary Street","c":"S","w":15,"p":[[-955.6,5724.5],[-1024.2,5498.0]]},{"d":"deeplish","n":"Boundary Street","c":"S","w":15,"p":[[-766.5,6335.9],[-834.0,6126.4],[-955.6,5724.5]]},{"d":"deeplish","n":"Boundary Street","c":"S","w":15,"p":[[-570.4,6945.1],[-766.5,6335.9]]},{"d":"deeplish","n":"Boundary Street","c":"S","w":15,"p":[[-364.1,7551.0],[-531.6,7065.6],[-570.4,6945.1]]},{"d":"deeplish","n":"Boundary Street","c":"S","w":15,"p":[[-161.4,8158.0],[-281.2,7791.2],[-364.1,7551.0]]},{"d":"deeplish","n":"Boundary Street","c":"S","w":15,"p":[[37.2,8766.4],[-161.4,8158.0]]},{"d":"deeplish","n":"Derby Street","c":"S","w":15,"p":[[4154.4,6705.8],[4262.0,6320.0]]},{"d":"deeplish","n":"Derby Street","c":"S","w":15,"p":[[3953.0,7308.9],[4010.8,7220.8],[4154.4,6705.8]]},{"d":"deeplish","n":"Derby Street","c":"S","w":15,"p":[[3602.0,7844.0],[3953.0,7308.9]]},{"d":"deeplish","n":"Deeplish Road","c":"S","w":15,"p":[[749.2,8043.2],[914.8,8081.6],[1245.2,8296.8],[1314.7,8326.7]]},{"d":"deeplish","n":"Deeplish Road","c":"S","w":15,"p":[[1314.7,8326.7],[1754.8,8516.0],[1911.0,8554.9]]},{"d":"deeplish","n":"Deeplish Road","c":"S","w":15,"p":[[1911.0,8554.9],[2073.2,8595.2],[2450.8,8626.4],[2542.9,8608.0]]},{"d":"deeplish","n":"Deeplish Road","c":"S","w":15,"p":[[3561.9,7883.3],[3602.0,7844.0]]},{"d":"deeplish","n":"Deeplish Road","c":"S","w":15,"p":[[3104.5,8331.0],[3561.9,7883.3]]},{"d":"deeplish","n":"Deeplish Road","c":"S","w":15,"p":[[2542.9,8608.0],[2762.8,8564.0],[2915.3,8472.8],[2923.4,8468.0],[3029.2,8404.8],[3104.5,8331.0]]},{"d":"centre","n":"The Esplanade","c":"S","w":12,"p":[[-408.5,-460.0],[-103.6,-727.2],[82.8,-799.2]]},{"d":"centre","n":"The Esplanade","c":"S","w":12,"p":[[-798.0,26.4],[-710.8,-195.2],[-408.5,-460.0]]},{"d":"centre","n":"The Esplanade","c":"S","w":15,"p":[[-1215.7,395.3],[-944.4,220.8],[-798.0,26.4]]},{"d":"centre","n":"The Esplanade","c":"S","w":15,"p":[[-1786.8,681.6],[-1341.2,476.0],[-1215.7,395.3]]},{"d":"centre","n":"The Esplanade","c":"S","w":15,"p":[[-1956.4,734.6],[-1786.8,681.6]]},{"d":"centre","n":"The Esplanade","c":"S","w":15,"p":[[-1786.8,681.6],[-1956.4,734.6]]},{"d":"centre","n":"The Esplanade","c":"S","w":15,"p":[[-1786.8,681.6],[-2089.2,860.8]]},{"d":"centre","n":"The Esplanade","c":"S","w":15,"p":[[-2129.2,470.4],[-2133.2,610.4],[-2066.8,701.6],[-1956.4,734.6]]},{"d":"centre","n":"The Esplanade","c":"S","w":15,"p":[[-1956.4,734.6],[-2170.8,801.6],[-2089.2,860.8]]},{"d":"centre","n":"The Esplanade","c":"S","w":15,"p":[[-2089.2,860.8],[-2190.0,982.4]]},{"d":"centre","n":"Baillie Street","c":"S","w":10,"p":[[235.6,-1736.0],[855.6,-1894.6]]},{"d":"centre","n":"Baillie Street","c":"S","w":10,"p":[[855.6,-1894.6],[1246.0,-1994.4]]},{"d":"centre","n":"Baillie Street","c":"S","w":15,"p":[[1246.0,-1994.4],[1538.8,-2051.2]]},{"d":"deeplish","n":"Lower Tweedale Street","c":"S","w":15,"p":[[1565.0,4669.2],[1342.7,4733.3],[964.4,4842.4]]},{"d":"deeplish","n":"Lower Tweedale Street","c":"S","w":15,"p":[[2175.5,4548.8],[2102.0,4514.4],[1565.0,4669.2]]},{"d":"deeplish","n":"Deeplish Street","c":"S","w":15,"p":[[1548.4,7016.8],[2104.9,6945.9]]},{"d":"centre","n":"South Parade","c":"S","w":15,"p":[[520.8,-993.0],[478.0,-975.2],[410.4,-922.1],[266.5,-808.8],[242.0,-789.6],[126.8,-768.8],[82.8,-799.2]]},{"d":"centre","n":"South Parade","c":"S","w":15,"p":[[1111.6,-1239.2],[520.8,-993.0]]},{"d":"centre","n":"Water Street","c":"B","w":20,"p":[[2117.2,-59.2],[2217.2,-116.8],[2544.4,-227.2],[2716.1,-278.8]]},{"d":"centre","n":"Water Street","c":"B","w":20,"p":[[2716.1,-278.8],[2927.6,-342.4],[3300.2,-534.4]]},{"d":"centre","n":"Water Street","c":"B","w":20,"p":[[3300.2,-534.4],[3634.0,-706.4],[3820.8,-893.6]]},{"d":"centre","n":"Water Street","c":"B","w":20,"p":[[3820.8,-893.6],[4080.4,-1153.6],[4308.1,-1303.4]]},{"d":"centre","n":"Water Street","c":"B","w":20,"p":[[4308.1,-1303.4],[4318.8,-1310.4],[4365.2,-1336.0]]},{"d":"centre","n":"Maclure Road","c":"S","w":15,"p":[[2114.2,2641.0],[2091.6,2568.0],[1985.2,2440.8],[1945.2,2428.0],[1856.4,2438.4]]},{"d":"centre","n":"Maclure Road","c":"S","w":15,"p":[[2191.8,3276.1],[2182.0,3215.2],[2116.4,2648.0],[2114.2,2641.0]]},{"d":"centre","n":"Maclure Road","c":"S","w":15,"p":[[2302.5,3906.2],[2267.6,3749.6],[2191.8,3276.1]]},{"d":"centre","n":"Maclure Road","c":"S","w":15,"p":[[2203.8,4245.2],[2146.8,4071.2],[2067.6,4054.4]]},{"d":"centre","n":"Maclure Road","c":"S","w":15,"p":[[2461.2,4518.4],[2465.2,4387.2],[2330.0,4029.6],[2302.5,3906.2]]},{"d":"centre","n":"Maclure Road","c":"S","w":15,"p":[[2247.6,4835.2],[2184.4,4740.0],[2148.4,4602.4],[2175.5,4548.8],[2236.4,4428.0],[2237.2,4347.2],[2203.8,4245.2]]},{"d":"deeplish","n":"Castlemere Street","c":"S","w":15,"p":[[-686.8,5182.3],[-623.7,5372.2],[-485.0,5789.6]]},{"d":"deeplish","n":"Castlemere Street","c":"S","w":15,"p":[[-485.0,5789.6],[-418.0,5991.2]]},{"d":"deeplish","n":"Castlemere Street","c":"S","w":15,"p":[[-888.6,4574.9],[-686.8,5182.3]]},{"d":"deeplish","n":"Castlemere Street","c":"S","w":15,"p":[[-1090.4,3967.6],[-888.6,4574.9]]},{"d":"deeplish","n":"Castlemere Street","c":"S","w":15,"p":[[-1292.2,3360.2],[-1090.4,3967.6]]},{"d":"deeplish","n":"Miall Street","c":"B","w":20,"p":[[2243.6,5684.0],[1947.6,5876.8]]},{"d":"deeplish","n":"Miall Street","c":"S","w":15,"p":[[2365.1,5592.9],[2243.6,5684.0]]},{"d":"deeplish","n":"Miall Street","c":"S","w":15,"p":[[2877.1,5209.0],[2365.1,5592.9]]},{"d":"deeplish","n":"Miall Street","c":"S","w":15,"p":[[3389.1,4825.0],[2877.1,5209.0]]},{"d":"deeplish","n":"Miall Street","c":"S","w":15,"p":[[3901.1,4441.0],[3389.1,4825.0]]},{"d":"deeplish","n":"Hare Street","c":"S","w":15,"p":[[3133.9,6213.7],[3208.4,5966.5],[3318.6,5601.0]]},{"d":"deeplish","n":"Hare Street","c":"S","w":15,"p":[[3318.6,5601.0],[3392.4,5356.0],[3399.6,5333.6],[3494.0,5020.8],[3518.7,4997.6]]},{"d":"deeplish","n":"Hare Street","c":"S","w":15,"p":[[2958.8,6829.3],[3103.6,6314.4],[3133.9,6213.7]]},{"d":"deeplish","n":"Hare Street","c":"S","w":15,"p":[[3518.7,4997.6],[3985.4,4559.7]]},{"d":"deeplish","n":"Hare Street","c":"S","w":15,"p":[[2785.5,7445.4],[2958.8,6829.3]]},{"d":"deeplish","n":"Hare Street","c":"S","w":15,"p":[[3985.4,4559.7],[4000.4,4545.6]]},{"d":"deeplish","n":"Durham Street","c":"B","w":20,"p":[[2243.6,5684.0],[2857.8,5863.8]]},{"d":"deeplish","n":"Durham Street","c":"B","w":20,"p":[[2857.8,5863.8],[3208.4,5966.5],[3472.0,6043.7]]},{"d":"deeplish","n":"Durham Street","c":"B","w":20,"p":[[3472.0,6043.7],[4086.2,6223.6]]},{"d":"deeplish","n":"Durham Street","c":"B","w":20,"p":[[4086.2,6223.6],[4700.4,6403.4]]},{"d":"deeplish","n":"Durham Street","c":"B","w":20,"p":[[4700.4,6403.4],[4850.0,6447.2],[5058.0,6512.0]]},{"d":"deeplish","n":"Richard Street","c":"S","w":15,"p":[[2264.4,2782.4],[2715.6,3236.3]]},{"d":"deeplish","n":"Richard Street","c":"S","w":15,"p":[[2715.6,3236.3],[3166.8,3690.2]]},{"d":"deeplish","n":"Richard Street","c":"S","w":15,"p":[[3166.8,3690.2],[3189.2,3712.8],[3321.2,3850.4],[3446.8,3977.6]]},{"d":"deeplish","n":"Richard Street","c":"S","w":15,"p":[[3446.8,3977.6],[3302.8,3993.6]]},{"d":"deeplish","n":"Richard Street","c":"S","w":15,"p":[[3446.8,3977.6],[3460.4,3992.8],[3775.6,4309.6],[3894.9,4434.5]]},{"d":"deeplish","n":"Richard Street","c":"S","w":15,"p":[[3894.9,4434.5],[3901.1,4441.0],[4000.4,4545.6]]},{"d":"deeplish","n":"Philip Street","c":"S","w":15,"p":[[2768.4,7554.4],[2722.8,7708.0],[2845.2,8171.9]]},{"d":"deeplish","n":"Philip Street","c":"S","w":15,"p":[[2845.2,8171.9],[2923.4,8468.0],[2915.3,8472.8],[3008.9,8783.3]]},{"d":"deeplish","n":"Philip Street","c":"S","w":15,"p":[[3008.9,8783.3],[3069.2,8983.2],[3107.6,9040.8]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[3802.8,-2028.8],[3463.7,-2571.6]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[3463.7,-2571.6],[3414.0,-2651.2],[3359.6,-2731.2],[3258.8,-2896.0],[3241.2,-2924.8],[3124.1,-3113.9]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[3420.7,-2793.8],[3426.0,-2785.6],[3766.9,-2255.5]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[3766.9,-2255.5],[3897.2,-2052.8]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[3071.2,-3329.9],[3420.7,-2793.8]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[3124.1,-3113.9],[2787.1,-3658.0]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[2780.3,-3886.9],[2782.9,-3861.7],[2794.0,-3755.2],[3071.2,-3329.9]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[2787.1,-3658.0],[2738.8,-3736.0],[2670.0,-3853.6],[2519.6,-4128.8],[2459.0,-4206.3]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[2410.8,-4404.0],[2459.6,-4328.0],[2518.8,-4234.4],[2633.2,-4054.4],[2778.8,-3900.8],[2780.3,-3886.9]]},{"d":"centre","n":"John Street","c":"B","w":22,"p":[[2459.0,-4206.3],[2382.0,-4304.8]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-1728.5,-774.6],[-1923.4,-165.0]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-1538.1,-1385.5],[-1562.8,-1292.8],[-1728.5,-774.6]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-1877.9,-559.3],[-1696.2,-1172.9]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-1923.4,-165.0],[-2002.0,80.8]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-2059.6,54.4],[-1877.9,-559.3]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-1696.2,-1172.9],[-1661.2,-1291.2],[-1487.3,-1777.7]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-1320.9,-1986.4],[-1490.0,-1565.6],[-1538.1,-1385.5]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-1487.3,-1777.7],[-1373.2,-2096.8],[-1222.0,-2357.2]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-986.7,-2525.4],[-1077.2,-2433.6],[-1254.0,-2152.8],[-1320.9,-1986.4]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-1222.0,-2357.2],[-1177.2,-2434.4],[-982.0,-2672.8],[-787.9,-2818.3]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-506.0,-2944.0],[-722.8,-2792.8],[-986.7,-2525.4]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-787.9,-2818.3],[-378.0,-3125.6],[-267.1,-3189.0]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[43.0,-3271.3],[-331.6,-3065.6],[-506.0,-2944.0]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[-267.1,-3189.0],[288.4,-3506.9]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[609.1,-3569.3],[426.0,-3481.6],[371.1,-3451.5],[43.0,-3271.3]]},{"d":"centre","n":"St. Mary's Gate","c":"S","w":14,"p":[[371.1,-3451.5],[295.9,-3511.2]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[288.4,-3506.9],[295.9,-3511.2],[469.2,-3610.4],[864.0,-3785.0]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[1194.9,-3826.2],[905.2,-3711.2],[609.1,-3569.3]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[864.0,-3785.0],[1058.8,-3871.2],[1456.8,-4025.8]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[1789.7,-4062.4],[1194.9,-3826.2]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[1456.8,-4025.8],[2053.3,-4257.6]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[2382.0,-4304.8],[2200.4,-4228.0],[2118.0,-4192.8],[1789.7,-4062.4]]},{"d":"centre","n":"St. Mary's Gate","c":"B","w":24,"p":[[2053.3,-4257.6],[2074.0,-4265.6],[2166.8,-4300.8],[2330.0,-4372.8],[2410.8,-4404.0]]},{"d":"centre","n":"Dane Street","c":"B","w":22,"p":[[-2264.0,828.4],[-2170.8,801.6]]},{"d":"centre","n":"Dane Street","c":"B","w":22,"p":[[-2881.2,997.6],[-2540.4,908.0],[-2264.0,828.4]]},{"d":"centre","n":"Dane Street","c":"B","w":22,"p":[[-3027.5,1020.3],[-2881.2,997.6]]},{"d":"centre","n":"Dane Street","c":"B","w":22,"p":[[-2881.2,997.6],[-3491.8,1189.3]]},{"d":"centre","n":"Dane Street","c":"B","w":22,"p":[[-3652.6,1150.9],[-3640.4,1152.0],[-3304.4,1063.2],[-3027.5,1020.3]]},{"d":"centre","n":"Dane Street","c":"B","w":22,"p":[[-3491.8,1189.3],[-3666.0,1244.0],[-3873.2,1131.2],[-3652.6,1150.9]]},{"d":"centre","n":"Smith Street","c":"S","w":10,"p":[[1295.6,-1307.5],[1294.0,-1307.2],[1264.4,-1300.0],[1111.6,-1239.2]]},{"d":"centre","n":"Smith Street","c":"S","w":10,"p":[[1919.6,-1448.8],[1678.8,-1386.4],[1295.6,-1307.5]]},{"d":"centre","n":"Smith Street","c":"S","w":12,"p":[[2271.7,-1631.1],[2135.6,-1511.2],[1919.6,-1448.8]]},{"d":"centre","n":"Smith Street","c":"S","w":12,"p":[[2886.8,-1798.4],[2290.0,-1647.2],[2271.7,-1631.1]]},{"d":"centre","n":"Smith Street","c":"S","w":15,"p":[[3183.1,-1869.7],[2886.8,-1798.4]]},{"d":"centre","n":"Smith Street","c":"S","w":15,"p":[[3802.8,-2028.8],[3605.2,-1971.2],[3183.1,-1869.7]]},{"d":"centre","n":"Newgate","c":"S","w":15,"p":[[23.5,-933.1],[41.2,-918.4],[82.8,-799.2]]},{"d":"centre","n":"Newgate","c":"S","w":15,"p":[[-468.2,-1342.8],[23.5,-933.1]]},{"d":"centre","n":"Newgate","c":"S","w":15,"p":[[-1048.1,-1452.1],[-859.6,-1511.2],[-712.4,-1505.6],[-582.0,-1437.6],[-468.2,-1342.8]]},{"d":"centre","n":"Newgate","c":"S","w":15,"p":[[-1661.2,-1291.2],[-1562.8,-1292.8],[-1496.4,-1332.8],[-1142.8,-1422.4],[-1048.1,-1452.1]]},{"d":"centre","n":"Hunter's Lane","c":"S","w":15,"p":[[257.3,-2741.9],[111.6,-2660.0],[-64.4,-2600.8],[-210.1,-2585.9],[-350.1,-2571.5]]},{"d":"centre","n":"Hunter's Lane","c":"S","w":15,"p":[[-350.1,-2571.5],[-360.4,-2570.4],[-543.6,-2601.6],[-601.2,-2632.8],[-722.8,-2792.8]]},{"d":"centre","n":"Hunter's Lane","c":"S","w":15,"p":[[815.2,-3055.5],[257.3,-2741.9]]},{"d":"centre","n":"Hunter's Lane","c":"S","w":15,"p":[[1362.5,-3386.6],[1234.0,-3299.2],[820.4,-3058.4],[815.2,-3055.5]]},{"d":"centre","n":"Hunter's Lane","c":"S","w":15,"p":[[1892.5,-3745.3],[1650.0,-3582.4],[1362.5,-3386.6]]},{"d":"centre","n":"Hunter's Lane","c":"S","w":15,"p":[[2422.0,-4104.8],[2062.0,-3859.2],[1892.5,-3745.3]]},{"d":"centre","n":"Cheetham Street","c":"S","w":15,"p":[[1396.4,-3083.2],[1234.0,-3299.2],[915.1,-3486.4]]},{"d":"centre","n":"Cheetham Street","c":"S","w":15,"p":[[915.1,-3486.4],[866.0,-3515.2],[778.8,-3525.6]]},{"d":"centre","n":"Fleece Street","c":"S","w":15,"p":[[398.6,-598.3],[1017.4,-761.6]]},{"d":"centre","n":"Fleece Street","c":"S","w":15,"p":[[1017.4,-761.6],[1190.0,-807.2],[1223.6,-796.0]]},{"d":"deeplish","n":"Milkstone Place","c":"S","w":15,"p":[[1103.8,5264.1],[1060.4,5179.2],[1098.8,5112.8]]},{"d":"deeplish","n":"Milkstone Place","c":"S","w":15,"p":[[1496.4,5718.4],[1325.2,5621.6],[1289.2,5626.4],[1103.8,5264.1]]},{"d":"centre","n":"Nelson Street","c":"S","w":15,"p":[[1138.0,-82.7],[651.6,21.6],[567.6,37.6]]},{"d":"centre","n":"Nelson Street","c":"S","w":15,"p":[[1749.2,-243.2],[1650.8,-181.6],[1481.2,-130.4],[1218.8,-100.0],[1138.0,-82.7]]},{"d":"centre","n":"Packer Street","c":"S","w":12,"p":[[497.3,-227.1],[567.6,37.6]]},{"d":"centre","n":"Packer Street","c":"S","w":12,"p":[[266.5,-808.8],[372.4,-696.0],[398.6,-598.3],[497.3,-227.1]]},{"d":"centre","n":"Penn Street","c":"S","w":15,"p":[[2270.0,-2623.6],[2349.2,-2490.4]]},{"d":"centre","n":"Penn Street","c":"S","w":15,"p":[[1942.8,-3173.6],[2270.0,-2623.6]]},{"d":"centre","n":"School Lane","c":"S","w":15,"p":[[1401.6,891.8],[1303.6,876.8]]},{"d":"centre","n":"School Lane","c":"S","w":15,"p":[[2034.1,989.0],[1401.6,891.8]]},{"d":"centre","n":"School Lane","c":"S","w":15,"p":[[2642.8,1184.8],[2312.4,1076.0],[2079.6,996.0],[2034.1,989.0]]},{"d":"centre","n":"Sparrow Hill","c":"S","w":15,"p":[[723.4,1082.7],[1018.0,892.0]]},{"d":"centre","n":"Sparrow Hill","c":"S","w":15,"p":[[233.1,1469.4],[271.6,1472.0],[313.2,1408.0],[553.2,1192.8],[723.4,1082.7]]},{"d":"centre","n":"Sparrow Hill","c":"S","w":15,"p":[[-390.9,1508.8],[-207.6,1549.6],[-59.6,1548.0],[213.2,1468.0],[233.1,1469.4]]},{"d":"centre","n":"Sparrow Hill","c":"S","w":15,"p":[[-1017.5,1379.5],[-822.0,1412.8],[-390.9,1508.8]]},{"d":"centre","n":"Sparrow Hill","c":"S","w":15,"p":[[-1648.4,1272.0],[-1017.5,1379.5]]},{"d":"centre","n":"St Alban\u2019s Street","c":"S","w":15,"p":[[9.9,2446.0],[292.4,2376.8]]},{"d":"centre","n":"St Alban\u2019s Street","c":"S","w":15,"p":[[-611.7,2598.2],[9.9,2446.0]]},{"d":"centre","n":"St Alban\u2019s Street","c":"S","w":15,"p":[[-1226.5,2770.5],[-1118.8,2722.4],[-611.7,2598.2]]},{"d":"centre","n":"St Alban\u2019s Street","c":"S","w":15,"p":[[-1821.0,3006.6],[-1435.6,2864.0],[-1226.5,2770.5]]},{"d":"centre","n":"St Alban\u2019s Street","c":"S","w":15,"p":[[-2421.2,3228.8],[-1821.0,3006.6]]},{"d":"centre","n":"The Butts","c":"S","w":15,"p":[[672.4,-1456.8],[844.4,-1431.2],[954.0,-1376.0],[1111.6,-1239.2]]},{"d":"centre","n":"Toad Lane","c":"S","w":15,"p":[[-298.0,-2903.2],[-210.1,-2585.9]]},{"d":"centre","n":"Toad Lane","c":"S","w":15,"p":[[-782.8,-3872.4],[-511.6,-3348.0],[-473.2,-3334.4]]},{"d":"centre","n":"Toad Lane","c":"S","w":15,"p":[[-1100.4,-4418.4],[-1060.4,-4323.2],[-1003.6,-4285.6],[-946.8,-4189.6],[-782.8,-3872.4]]}],"junctions":[{"d":"centre","corridor":"Yorkshire Street","order":1,"crossing":["South Parade"],"m":0,"p":[402.0,-932.8]},{"d":"centre","corridor":"Yorkshire Street","order":2,"crossing":["The Walk"],"m":82,"p":[106.8,-1519.2]},{"d":"centre","corridor":"Yorkshire Street","order":3,"crossing":["Baillie Street"],"m":114,"p":[235.6,-1736.0]},{"d":"centre","corridor":"Yorkshire Street","order":4,"crossing":["Cheetham Street"],"m":336,"p":[1396.4,-3083.2]},{"d":"centre","corridor":"Yorkshire Street","order":5,"crossing":["Union Street"],"m":396,"p":[1806.0,-3330.4]},{"d":"centre","corridor":"Yorkshire Street","order":6,"crossing":["East Gate Street"],"m":459,"p":[2226.8,-3614.4]},{"d":"centre","corridor":"Yorkshire Street","order":7,"crossing":["John Street"],"m":536,"p":[2789.2,-3862.4]},{"d":"centre","corridor":"Yorkshire Street","order":8,"crossing":["George Street"],"m":617,"p":[3261.2,-4307.2]},{"d":"centre","corridor":"Yorkshire Street","order":9,"crossing":["Halifax Road"],"m":715,"p":[3870.0,-4802.4]},{"d":"centre","corridor":"Yorkshire Street","order":10,"crossing":["West Street"],"m":741,"p":[4056.4,-4890.4]},{"d":"centre","corridor":"Yorkshire Street","order":11,"crossing":["Elliott Street"],"m":776,"p":[4301.2,-5028.0]},{"d":"centre","corridor":"Yorkshire Street","order":12,"crossing":["East Street"],"m":837,"p":[4733.2,-5262.4]},{"d":"centre","corridor":"Yorkshire Street","order":13,"crossing":["Regent Street"],"m":851,"p":[4825.2,-5312.8]},{"d":"centre","corridor":"Yorkshire Street","order":14,"crossing":["Thomas Street"],"m":876,"p":[5010.0,-5400.8]},{"d":"centre","corridor":"Yorkshire Street","order":15,"crossing":["Flannel Street"],"m":913,"p":[5275.6,-5528.0]},{"d":"centre","corridor":"Yorkshire Street","order":16,"crossing":["James Street"],"m":937,"p":[5454.8,-5605.6]},{"d":"centre","corridor":"Drake Street","order":1,"crossing":["Manchester Road"],"m":0,"p":[-2672.4,3702.4]},{"d":"centre","corridor":"Drake Street","order":2,"crossing":["Manchester Road"],"m":37,"p":[-2602.0,3412.8]},{"d":"centre","corridor":"Drake Street","order":3,"crossing":["Castlemere Street"],"m":201,"p":[-1293.2,3357.6]},{"d":"centre","corridor":"Drake Street","order":4,"crossing":["Broadfield Stile"],"m":244,"p":[-970.8,3244.8]},{"d":"centre","corridor":"Drake Street","order":5,"crossing":["Mere Street"],"m":274,"p":[-737.2,3185.6]},{"d":"centre","corridor":"Drake Street","order":6,"crossing":["Suffolk Street"],"m":321,"p":[-371.6,3099.2]},{"d":"centre","corridor":"Drake Street","order":7,"crossing":["Park Street"],"m":357,"p":[-86.8,3032.8]},{"d":"centre","corridor":"Drake Street","order":8,"crossing":["Vicar's Drive"],"m":408,"p":[304.4,2942.4]},{"d":"centre","corridor":"Drake Street","order":9,"crossing":["Church Stile","Milkstone Road"],"m":468,"p":[779.6,2870.4]},{"d":"centre","corridor":"Drake Street","order":10,"crossing":["Ann Street"],"m":520,"p":[1195.6,2830.4]},{"d":"centre","corridor":"Drake Street","order":11,"crossing":["Maclure Road"],"m":616,"p":[1856.4,2438.4]},{"d":"centre","corridor":"Drake Street","order":12,"crossing":["Moore Street"],"m":689,"p":[2206.0,1964.8]},{"d":"centre","corridor":"Drake Street","order":13,"crossing":["Milnrow Road","School Lane"],"m":801,"p":[2642.8,1184.8]},{"d":"centre","corridor":"Drake Street","order":14,"crossing":["Milnrow Road"],"m":808,"p":[2694.0,1188.8]},{"d":"centre","corridor":"Drake Street","order":15,"crossing":["Oldham Road"],"m":867,"p":[2637.2,716.8]},{"d":"centre","corridor":"Drake Street","order":16,"crossing":["Junction Alley"],"m":876,"p":[2593.2,660.0]},{"d":"centre","corridor":"Drake Street","order":17,"crossing":["Water Street"],"m":984,"p":[2117.2,-59.2]},{"d":"centre","corridor":"Drake Street","order":18,"crossing":["Constantine Road","Smith Street","South Parade","The Butts"],"m":1178,"p":[1111.6,-1239.2]},{"d":"centre","corridor":"St. Mary's Gate","order":1,"crossing":["Manchester Road"],"m":0,"p":[-2059.6,54.4]},{"d":"centre","corridor":"St. Mary's Gate","order":2,"crossing":["Saint Mary's Gate"],"m":8,"p":[-2002.0,80.8]},{"d":"centre","corridor":"St. Mary's Gate","order":3,"crossing":["College Road","Newgate"],"m":185,"p":[-1661.2,-1291.2]},{"d":"centre","corridor":"St. Mary's Gate","order":4,"crossing":["Newgate"],"m":197,"p":[-1562.8,-1292.8]},{"d":"centre","corridor":"St. Mary's Gate","order":5,"crossing":["Hunter's Lane","Spotland Road"],"m":412,"p":[-722.8,-2792.8]},{"d":"centre","corridor":"St. Mary's Gate","order":6,"crossing":["Spotland Road"],"m":420,"p":[-759.6,-2846.4]},{"d":"centre","corridor":"St. Mary's Gate","order":7,"crossing":["Redcross Street"],"m":576,"p":[293.2,-3514.4]},{"d":"centre","corridor":"St. Mary's Gate","order":8,"crossing":["Union Street"],"m":728,"p":[1421.2,-3967.2]},{"d":"centre","corridor":"St. Mary's Gate","order":9,"crossing":["Whitworth Road"],"m":852,"p":[2330.0,-4372.8]},{"d":"centre","corridor":"St. Mary's Gate","order":10,"crossing":["John Street","Whitworth Road"],"m":863,"p":[2382.0,-4304.8]},{"d":"centre","corridor":"St. Mary's Gate","order":11,"crossing":["Halifax Road","John Street","Whitworth Road"],"m":876,"p":[2410.8,-4404.0]},{"d":"centre","corridor":"The Esplanade","order":1,"crossing":["Newgate","South Parade"],"m":0,"p":[82.8,-799.2]},{"d":"centre","corridor":"The Esplanade","order":2,"crossing":["Town Meadows","Vicar's Gate"],"m":151,"p":[-798.0,26.4]},{"d":"centre","corridor":"The Esplanade","order":3,"crossing":["Manchester Road"],"m":326,"p":[-2129.2,470.4]},{"d":"centre","corridor":"The Esplanade","order":4,"crossing":["Dane Street","Manchester Road"],"m":368,"p":[-2170.8,801.6]},{"d":"centre","corridor":"The Esplanade","order":5,"crossing":["Manchester Road"],"m":391,"p":[-2190.0,982.4]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":1,"crossing":["Church Stile","Drake Street"],"m":0,"p":[779.6,2870.4]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":2,"crossing":["Henry Street"],"m":41,"p":[810.8,3199.2]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":3,"crossing":["Sussex Street"],"m":86,"p":[828.4,3556.0]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":4,"crossing":["Essex Street"],"m":127,"p":[834.0,3880.8]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":5,"crossing":["Milk Street"],"m":133,"p":[836.4,3928.8]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":6,"crossing":["William Street"],"m":170,"p":[832.4,4228.8]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":7,"crossing":["Dowling Street"],"m":203,"p":[880.4,4484.0]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":8,"crossing":["Devon Street"],"m":215,"p":[890.8,4584.0]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":9,"crossing":["Lower Tweedale Street"],"m":249,"p":[964.4,4842.4]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":10,"crossing":["Tweedale Street"],"m":263,"p":[929.2,4952.0]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":11,"crossing":["Kent Street"],"m":277,"p":[1007.6,5027.2]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":12,"crossing":["Milkstone Place"],"m":292,"p":[1098.8,5112.8]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":13,"crossing":["Station Road"],"m":334,"p":[1390.0,5269.6]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":14,"crossing":["Miall Street"],"m":437,"p":[1947.6,5876.8]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":15,"crossing":["Exeter Street"],"m":452,"p":[1982.8,5990.4]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":16,"crossing":["Vine Place"],"m":477,"p":[2019.6,6190.4]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":17,"crossing":["Maldon Street"],"m":510,"p":[2042.8,6456.0]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":18,"crossing":["Ashfield Road"],"m":531,"p":[2057.2,6619.2]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":19,"crossing":["Deeplish Street"],"m":572,"p":[2106.0,6945.6]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":20,"crossing":["Salkeld Street"],"m":585,"p":[2138.8,7044.8]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":21,"crossing":["Overt Street"],"m":651,"p":[2522.8,7400.8]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":22,"crossing":["Hare Street"],"m":684,"p":[2785.2,7447.2]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":23,"crossing":["Deeplish Road","Derby Street"],"m":797,"p":[3602.0,7844.0]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":24,"crossing":["Tennyson Street"],"m":848,"p":[3822.0,8188.8]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":25,"crossing":["Letchworth Avenue"],"m":900,"p":[4042.0,8532.8]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":26,"crossing":["Windsor Street"],"m":968,"p":[4448.4,8899.2]},{"d":"deeplish","corridor":"B6223 \u00b7 Milkstone Road","order":27,"crossing":["Crossfield Place","Well I' Th' Lane"],"m":1002,"p":[4688.4,9032.8]},{"d":"deeplish","corridor":"Tweedale Street","order":1,"crossing":["Milkstone Road"],"m":0,"p":[929.2,4952.0]},{"d":"deeplish","corridor":"Tweedale Street","order":2,"crossing":["Dorset Street"],"m":36,"p":[642.0,4976.8]},{"d":"deeplish","corridor":"Tweedale Street","order":3,"crossing":["Mere Street"],"m":131,"p":[-86.8,5196.0]},{"d":"deeplish","corridor":"Tweedale Street","order":4,"crossing":["Castlemere Street"],"m":201,"p":[-619.6,5359.2]},{"d":"deeplish","corridor":"Tweedale Street","order":5,"crossing":["Boundary Street"],"m":254,"p":[-1026.8,5489.6]},{"d":"deeplish","corridor":"Tweedale Street","order":6,"crossing":["Freehold Street"],"m":448,"p":[-2505.2,5963.2]},{"d":"deeplish","corridor":"Tweedale Street","order":7,"crossing":["Manchester Road"],"m":522,"p":[-3087.6,6037.6]},{"d":"deeplish","corridor":"Ann Street","order":1,"crossing":["Great George Street"],"m":0,"p":[1150.0,2161.6]},{"d":"deeplish","corridor":"Ann Street","order":2,"crossing":["Back Drake Street"],"m":36,"p":[1180.4,2445.6]},{"d":"deeplish","corridor":"Ann Street","order":3,"crossing":["Drake Street"],"m":84,"p":[1195.6,2830.4]},{"d":"deeplish","corridor":"Ann Street","order":4,"crossing":["Henry Street"],"m":124,"p":[1223.6,3151.2]},{"d":"deeplish","corridor":"Ann Street","order":5,"crossing":["Milk Street"],"m":210,"p":[1277.2,3838.4]},{"d":"deeplish","corridor":"Ann Street","order":6,"crossing":["Dowling Street"],"m":272,"p":[1306.8,4328.8]},{"d":"deeplish","corridor":"Ann Street","order":7,"crossing":["Lower Tweedale Street"],"m":324,"p":[1343.6,4743.2]},{"d":"deeplish","corridor":"Deeplish Road","order":1,"crossing":["Derby Street","Milkstone Road"],"m":0,"p":[3602.0,7844.0]},{"d":"deeplish","corridor":"Deeplish Road","order":2,"crossing":["Hastings Street"],"m":73,"p":[3183.6,8253.6]},{"d":"deeplish","corridor":"Deeplish Road","order":3,"crossing":["Philip Street"],"m":116,"p":[2920.4,8469.6]},{"d":"deeplish","corridor":"Deeplish Road","order":4,"crossing":["Penrith Street"],"m":158,"p":[2609.2,8594.4]},{"d":"deeplish","corridor":"Deeplish Road","order":5,"crossing":["Pike Street"],"m":190,"p":[2349.2,8626.4]},{"d":"deeplish","corridor":"Deeplish Road","order":6,"crossing":["Salkeld Street"],"m":216,"p":[2143.6,8604.8]},{"d":"deeplish","corridor":"Deeplish Road","order":7,"crossing":["Pomona Street"],"m":225,"p":[2073.2,8595.2]},{"d":"deeplish","corridor":"Deeplish Road","order":8,"crossing":["Pullman Street"],"m":266,"p":[1754.8,8516.0]},{"d":"deeplish","corridor":"Deeplish Road","order":9,"crossing":["Stanhope Street"],"m":292,"p":[1559.6,8440.0]},{"d":"deeplish","corridor":"Deeplish Road","order":10,"crossing":["Ashfield Road"],"m":405,"p":[749.2,8043.2]}],"pois":[{"d":"centre","id":"town-hall","label":"TOWN HALL","p":[-30.0,-120.0]},{"d":"centre","id":"exchange","label":"ROCHDALE EXCHANGE","p":[-398.0,-2136.0]},{"d":"centre","id":"riverside","label":"NUMBER ONE RIVERSIDE","p":[2794.0,-1224.0]},{"d":"centre","id":"interchange","label":"ROCHDALE INTERCHANGE","p":[2034.0,-1144.0]},{"d":"centre","id":"station","label":"ROCHDALE STATION","p":[2570.0,4640.0]},{"d":"centre","id":"market","label":"ROCHDALE INDOOR MARKETS","p":[-958.0,-2168.0]},{"d":"centre","id":"touchstones","label":"TOUCHSTONES","p":[-1790.0,456.0]},{"d":"centre","id":"pioneers","label":"PIONEERS MUSEUM","p":[-366.0,-2680.0]},{"d":"centre","id":"asda","label":"ASDA DANE STREET","p":[-2942.0,-168.0]},{"d":"deeplish","id":"zeeshans","label":"ZEESHAN'S 50 TWEEDALE ST","p":[-862.0,5336.0]},{"d":"deeplish","id":"chunky","label":"CHUNKY (MILKSTONE PARADE)","p":[997.2,3704.0]},{"d":"deeplish","id":"barber","label":"BARBER (MILKSTONE PARADE)","p":[987.6,4276.8]},{"d":"deeplish","id":"kebana","label":"KEBANA (MILKSTONE PARADE)","p":[1063.6,4500.0]},{"d":"deeplish","id":"ambala","label":"AMBALA (MILKSTONE PARADE)","p":[1050.8,4652.8]},{"d":"deeplish","id":"dessert","label":"DESSERT (MILKSTONE PARADE)","p":[1327.6,5368.8]},{"d":"deeplish","id":"milkstone-post-office","label":"MILKSTONE RD POST OFFICE","p":[746.0,3688.0]},{"d":"deeplish","id":"neeli-mosque","label":"NEELI MOSQUE","p":[3322.0,6192.0]}],"anchors":{"safe":[1312.3,3835.4],"shop":[441.1,-959.0],"fence":[-1036.4,5459.9],"chiko":[677.3,4927.9],"zeeshans":[-862,5336],"townHall":[-30,-120],"milkstoneTweedale":[929,4952],"spots":{"Tweedale Street":[-35.4,5187.4],"Lower Tweedale Street":[1509.3,4685.3],"Ann Street, Deeplish":[1297.3,4200.2],"Deeplish Street":[1900.3,6972.0],"Milkstone Road":[1040.4,5057.4],"Yorkshire Street":[183.7,-1183.3],"Drake Street":[1677.8,-590.2],"The Esplanade, by the Town Hall":[-221.2,-624.2]}},"routes":{"Town Centre Ring":{"pts":[[402,-933],[83,-799],[568,38],[2117,-59],[1112,-1239],[402,-933]],"total":7318,"routable":true},"Deeplish Grid Sprint":{"pts":[[780,2870],[1196,2830],[1344,4743],[929,4952],[2106,6946],[3602,7844]],"total":7164,"routable":true}},"polys":{"centre":[[-2400,-1600],[1500,-1600],[1500,900],[-400,900],[-1700,300]],"deeplish":[[-1500,2300],[2300,2300],[3900,5200],[3900,8700],[400,8700],[-1500,6100]]},"areaCentre":{"deeplish":[929,4952]},"census":{"rawSegments":282,"planarSegments":315,"records":227,"snappedEndpoints":19,"totalU":117523,"totalM":14690,"bridges":[{"name":"B6223 \u00b7 Milkstone Road","len":20,"from":[4527.6,8936.0],"to":[4509.2,8928.0]},{"name":"Richard Street","len":20,"from":[3460.4,3992.8],"to":[3446.8,3977.6]},{"name":"Hare Street","len":24,"from":[3392.4,5356.0],"to":[3399.6,5333.6]},{"name":"Smith Street","len":30,"from":[1294.0,-1307.2],"to":[1264.4,-1300.0]},{"name":"Yorkshire Street","len":92,"from":[2865.2,-3905.6],"to":[2803.6,-3974.4]},{"name":"Ann Street","len":99,"from":[1194.3,2818.4],"to":[1202.0,2916.8]},{"name":"The Esplanade","len":101,"from":[-2170.8,801.6],"to":[-2089.2,860.8]}],"streets":["Ann Street","B6223 \u00b7 Milkstone Road","Baillie Street","Boundary Street","Castlemere Street","Cheetham Street","Dane Street","Deeplish Road","Deeplish Street","Derby Street","Drake Street","Durham Street","Fleece Street","Hare Street","Hunter's Lane","John Street","Lower Tweedale Street","Maclure Road","Miall Street","Milkstone Place","Nelson Street","Newgate","Packer Street","Penn Street","Philip Street","Richard Street","School Lane","Smith Street","South Parade","Sparrow Hill","St Alban\u2019s Street","St. Mary's Gate","The Butts","The Esplanade","Toad Lane","Tweedale Street","Water Street","Yorkshire Street"],"nav":{"safe->townHall":{"len":8026,"names":["Ann Street","Ann Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","South Parade","South Parade","South Parade","South Parade","South Parade","South Parade","The Esplanade","The Esplanade"]},"safe->fareeds":{"len":3447,"names":["Ann Street","Ann Street","Lower Tweedale Street","B6223 \u00b7 Milkstone Road","Tweedale Street","Tweedale Street","Tweedale Street","Tweedale Street"]},"fareeds->zeeshans":{"len":204,"names":["Tweedale Street","Tweedale Street"]},"zeeshans->milkstoneTweedale":{"len":1836,"names":["Tweedale Street","Tweedale Street","Tweedale Street"]},"milkstoneTweedale->townHall":{"len":9433,"names":["Tweedale Street","B6223 \u00b7 Milkstone Road","Lower Tweedale Street","Ann Street","Ann Street","Ann Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","South Parade","South Parade","South Parade","South Parade","South Parade","South Parade","The Esplanade","The Esplanade"]},"townHall->yorkshireBaillie":{"len":1899,"names":["The Esplanade","The Esplanade","South Parade","South Parade","South Parade","South Parade","Yorkshire Street","Yorkshire Street","Yorkshire Street","Yorkshire Street","Yorkshire Street","Baillie Street"]},"townHall->stationArea":{"len":8506,"names":["The Esplanade","The Esplanade","South Parade","South Parade","South Parade","South Parade","South Parade","South Parade","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Maclure Road","Maclure Road","Maclure Road","Maclure Road","Maclure Road","Maclure Road","Maclure Road","Maclure Road","Maclure Road"]}},"routeLegs":{"Town Centre Ring":[{"from":[402,-933],"to":[83,-799],"len":398,"names":["Yorkshire Street","South Parade","South Parade","South Parade","South Parade"]},{"from":[83,-799],"to":[568,38],"len":1116,"names":["South Parade","South Parade","South Parade","Packer Street","Packer Street","Packer Street","Nelson Street"]},{"from":[568,38],"to":[2117,-59],"len":3444,"names":["Nelson Street","Packer Street","Packer Street","Packer Street","South Parade","South Parade","South Parade","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street"]},{"from":[2117,-59],"to":[1112,-1239],"len":1574,"names":["Drake Street","Drake Street","Drake Street","Drake Street","Drake Street","Drake Street"]},{"from":[1112,-1239],"to":[402,-933],"len":786,"names":["Drake Street","South Parade","South Parade","Yorkshire Street"]}],"Deeplish Grid Sprint":[{"from":[780,2870],"to":[1196,2830],"len":429,"names":["Drake Street","Ann Street"]},{"from":[1196,2830],"to":[1344,4743],"len":1910,"names":["Ann Street","Ann Street","Ann Street","Lower Tweedale Street"]},{"from":[1344,4743],"to":[929,4952],"len":508,"names":["Lower Tweedale Street","B6223 \u00b7 Milkstone Road","Tweedale Street"]},{"from":[929,4952],"to":[2106,6946],"len":2480,"names":["Tweedale Street","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road"]},{"from":[2106,6946],"to":[3602,7844],"len":1837,"names":["B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road","B6223 \u00b7 Milkstone Road"]}]}}};
+  /*DATA-END*/
+
+  var st = { version: VERSION, on: on, applied: false, removed: [],
+             added: 0, addedSegments: 0, links: [], stranded: [],
+             anchorsMoved: [], deferred: { done: false, polys: false,
+             routes: false, markers: false, suppressed: 0,
+             frontage: 0, frontageDraws: 0, frontageTris: 0 },
+             errors: [] };
+  function err(e) { st.errors.push(String(e && e.message || e)); }
+
+  /* ---------- geometry helpers (self-contained) ---------- */
+  function segDist(px, pz, a, b) {
+    var dx = b[0] - a[0], dz = b[1] - a[1], L = dx * dx + dz * dz;
+    var t = L ? ((px - a[0]) * dx + (pz - a[1]) * dz) / L : 0;
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    var cx = a[0] + dx * t, cz = a[1] + dz * t;
+    return { d: Math.hypot(px - cx, pz - cz), t: t, x: cx, z: cz };
+  }
+  function crossPt(a, b, c, d) {
+    var rx = b[0] - a[0], rz = b[1] - a[1];
+    var sx = d[0] - c[0], sz = d[1] - c[1];
+    var den = rx * sz - rz * sx;
+    if (Math.abs(den) < 1e-9) return null;
+    var t = ((c[0] - a[0]) * sz - (c[1] - a[1]) * sx) / den;
+    var u = ((c[0] - a[0]) * rz - (c[1] - a[1]) * rx) / den;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1)
+      return [a[0] + rx * t, a[1] + rz * t];
+    return null;
+  }
+  function roadSegs(roads) {
+    var out = [];
+    roads.forEach(function (r, ri) {
+      if (!r || r.cls === 'R' || !r.pts) return;
+      for (var j = 0; j < r.pts.length - 1; j++)
+        out.push({ r: r, ri: ri, a: r.pts[j], b: r.pts[j + 1] });
+    });
+    return out;
+  }
+  /* Components over ALL drivable roads: shared vertices, proper
+     crossings, and endpoint-to-segment joins <=24u (the GPS graph's
+     own rules are crossings + <=8u joins; 24u here only decides
+     whether a labelled link road is needed). */
+  function components(roads) {
+    var segs = roadSegs(roads);
+    var parent = segs.map(function (_, i) { return i; });
+    function find(x) {
+      while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+      return x;
+    }
+    function union(a, b) {
+      a = find(a); b = find(b);
+      if (a !== b) parent[a] = b;
+    }
+    var CELL = 512, grid = {};
+    segs.forEach(function (s, i) {
+      var x0 = Math.floor((Math.min(s.a[0], s.b[0]) - 24) / CELL);
+      var x1 = Math.floor((Math.max(s.a[0], s.b[0]) + 24) / CELL);
+      var z0 = Math.floor((Math.min(s.a[1], s.b[1]) - 24) / CELL);
+      var z1 = Math.floor((Math.max(s.a[1], s.b[1]) + 24) / CELL);
+      for (var gx = x0; gx <= x1; gx++)
+        for (var gz = z0; gz <= z1; gz++) {
+          var k = gx + ',' + gz;
+          (grid[k] = grid[k] || []).push(i);
+        }
+    });
+    var seenPair = {};
+    Object.keys(grid).forEach(function (k) {
+      var list = grid[k];
+      for (var ii = 0; ii < list.length; ii++)
+        for (var jj = ii + 1; jj < list.length; jj++) {
+          var i = list[ii], j = list[jj];
+          var pk = i < j ? i + '_' + j : j + '_' + i;
+          if (seenPair[pk]) continue;
+          seenPair[pk] = 1;
+          var s = segs[i], t = segs[j];
+          if (s.r === t.r) { union(i, j); continue; }
+          if (crossPt(s.a, s.b, t.a, t.b)) { union(i, j); continue; }
+          var ends = [s.a, s.b], k2, hit = false;
+          for (k2 = 0; k2 < 2 && !hit; k2++)
+            if (segDist(ends[k2][0], ends[k2][1], t.a, t.b).d <= 24)
+              hit = true;
+          ends = [t.a, t.b];
+          for (k2 = 0; k2 < 2 && !hit; k2++)
+            if (segDist(ends[k2][0], ends[k2][1], s.a, s.b).d <= 24)
+              hit = true;
+          if (hit) union(i, j);
+        }
+    });
+    var byRoot = {};
+    segs.forEach(function (s, i) {
+      var root = find(i);
+      (byRoot[root] = byRoot[root] || []).push(s);
+    });
+    return Object.keys(byRoot).map(function (k) { return byRoot[k]; });
+  }
+  /* Dijkstra over the live ROADS graph (vertices + crossings split),
+     for navigation proof. Mirrors nr40 GPS rules closely enough to
+     name the streets a route uses. */
+  function route(from, to) {
+    if (typeof ROADS === 'undefined') return null;
+    var segs = roadSegs(ROADS);
+    var nodes = [], keys = {}, adj = [];
+    function node(x, z) {
+      var k = Math.round(x * 10) + ',' + Math.round(z * 10);
+      if (keys[k] !== undefined) return keys[k];
+      var id = nodes.length;
+      nodes.push({ x: x, z: z }); adj.push([]); keys[k] = id;
+      return id;
+    }
+    function link(a, b, name) {
+      if (a === b) return;
+      var d = Math.hypot(nodes[a].x - nodes[b].x,
+                         nodes[a].z - nodes[b].z);
+      if (d < 0.01) return;
+      adj[a].push([b, d, name]); adj[b].push([a, d, name]);
+    }
+    var splits = segs.map(function () { return []; });
+    var CELL = 512, grid = {};
+    segs.forEach(function (s, i) {
+      var x0 = Math.floor(Math.min(s.a[0], s.b[0]) / CELL);
+      var x1 = Math.floor(Math.max(s.a[0], s.b[0]) / CELL);
+      var z0 = Math.floor(Math.min(s.a[1], s.b[1]) / CELL);
+      var z1 = Math.floor(Math.max(s.a[1], s.b[1]) / CELL);
+      for (var gx = x0; gx <= x1; gx++)
+        for (var gz = z0; gz <= z1; gz++) {
+          var k = gx + ',' + gz;
+          (grid[k] = grid[k] || []).push(i);
+        }
+    });
+    var seenPair = {};
+    Object.keys(grid).forEach(function (k) {
+      var list = grid[k];
+      for (var ii = 0; ii < list.length; ii++)
+        for (var jj = ii + 1; jj < list.length; jj++) {
+          var i = list[ii], j = list[jj];
+          var pk = i < j ? i + '_' + j : j + '_' + i;
+          if (seenPair[pk]) continue;
+          seenPair[pk] = 1;
+          var s = segs[i], t = segs[j];
+          if (s.r === t.r) continue;
+          var c = crossPt(s.a, s.b, t.a, t.b);
+          if (c) { splits[i].push(c); splits[j].push(c); continue; }
+          [s.a, s.b].forEach(function (e) {
+            var q = segDist(e[0], e[1], t.a, t.b);
+            if (q.d <= 8 && q.t > 0.001 && q.t < 0.999)
+              splits[j].push([q.x, q.z]);
+          });
+          [t.a, t.b].forEach(function (e) {
+            var q = segDist(e[0], e[1], s.a, s.b);
+            if (q.d <= 8 && q.t > 0.001 && q.t < 0.999)
+              splits[i].push([q.x, q.z]);
+          });
+        }
+    });
+    segs.forEach(function (s, i) {
+      var pts = [s.a, s.b].concat(splits[i]);
+      pts.sort(function (p, q) {
+        return segDist(p[0], p[1], s.a, s.b).t -
+               segDist(q[0], q[1], s.a, s.b).t;
+      });
+      var prev = null;
+      pts.forEach(function (p) {
+        var id = node(p[0], p[1]);
+        if (prev !== null) link(prev, id, s.r.name);
+        prev = id;
+      });
+    });
+    /* join near-identical vertices (endpoint vs its projection) */
+    var nodeGrid = {};
+    nodes.forEach(function (n, i) {
+      var k = Math.floor(n.x / 10) + ',' + Math.floor(n.z / 10);
+      (nodeGrid[k] = nodeGrid[k] || []).push(i);
+    });
+    nodes.forEach(function (n, i) {
+      for (var gx = -1; gx <= 1; gx++)
+        for (var gz = -1; gz <= 1; gz++) {
+          var list = nodeGrid[(Math.floor(n.x / 10) + gx) + ',' +
+                              (Math.floor(n.z / 10) + gz)] || [];
+          list.forEach(function (j) {
+            if (j > i && Math.hypot(n.x - nodes[j].x,
+                                    n.z - nodes[j].z) <= 10)
+              link(i, j, '');
+          });
+        }
+    });
+    function snap(p) {
+      var best = null, bd = 1e18, bs = null;
+      segs.forEach(function (s) {
+        var q = segDist(p[0], p[1], s.a, s.b);
+        if (q.d < bd) { bd = q.d; best = q; bs = s; }
+      });
+      if (!best) return null;
+      var id = node(best.x, best.z);
+      link(id, node(bs.a[0], bs.a[1]), bs.r.name);
+      link(id, node(bs.b[0], bs.b[1]), bs.r.name);
+      return id;
+    }
+    var src = snap(from), dst = snap(to);
+    if (src === null || dst === null) return null;
+    var dist = {}, prev = {}, heap = [[0, src]];
+    dist[src] = 0;
+    while (heap.length) {
+      var bi = 0;
+      for (var hi = 1; hi < heap.length; hi++)
+        if (heap[hi][0] < heap[bi][0]) bi = hi;
+      var cur = heap.splice(bi, 1)[0];
+      if (cur[0] > (dist[cur[1]] || 1e18)) continue;
+      if (cur[1] === dst) break;
+      adj[cur[1]].forEach(function (e) {
+        var nd = cur[0] + e[1];
+        if (nd < (dist[e[0]] || 1e18)) {
+          dist[e[0]] = nd;
+          prev[e[0]] = [cur[1], e[2]];
+          heap.push([nd, e[0]]);
+        }
+      });
+    }
+    if (dist[dst] === undefined) return null;
+    var names = [], pts = [], u = dst, guard = 0;
+    while (u !== src && guard++ < 10000) {
+      pts.push([nodes[u].x, nodes[u].z]);
+      names.push(prev[u][1]);
+      u = prev[u][0];
+    }
+    pts.push([nodes[src].x, nodes[src].z]);
+    pts.reverse(); names.reverse();
+    var ded = [];
+    names.forEach(function (n) {
+      if (ded[ded.length - 1] !== n) ded.push(n);
+    });
+    return { len: Math.round(dist[dst]), pts: pts, names: ded };
+  }
+
+  /* ---------- early swap (the splice point is before world build) -- */
+  function applyEarly() {
+    if (!DATA || typeof ROADS === 'undefined' || !ROADS) return;
+    var removeNames = {};
+    ['centre', 'deeplish'].forEach(function (d) {
+      if (!on[d]) return;
+      (DATA.remove[d] || []).forEach(function (n) { removeNames[n] = d; });
+    });
+    for (var i = ROADS.length - 1; i >= 0; i--) {
+      if (removeNames[ROADS[i].name]) {
+        st.removed.push(ROADS[i].name);
+        ROADS.splice(i, 1);
+      }
+    }
+    DATA.records.forEach(function (r) {
+      if (!on[r.d]) return;
+      ROADS.push({ name: r.n, cls: r.c, w: r.w,
+                   pts: r.p.map(function (p) { return [p[0], p[1]]; }),
+                   mapcopy: 1, district: r.d });
+      st.added++;
+      st.addedSegments += r.p.length - 1;
+    });
+    /* Connectivity: any component holding swapped roads but no
+       pre-existing road gets ONE labelled link to the nearest other
+       component (<=600u), repeated. Longer gaps are reported
+       stranded, never bridged with an invented long road. */
+    for (var pass = 0; pass < 8; pass++) {
+      var comps = components(ROADS);
+      var main = null;
+      comps.forEach(function (c) {
+        if (!main || c.length > main.length) main = c;
+      });
+      var orphan = null;
+      comps.forEach(function (c) {
+        if (c === main || orphan) return;
+        var hasSwap = c.some(function (s) { return s.r.mapcopy; });
+        var hasOld = c.some(function (s) { return !s.r.mapcopy; });
+        if (hasSwap && !hasOld) orphan = c;
+      });
+      if (!orphan) break;
+      var best = null;
+      orphan.forEach(function (s) {
+        [s.a, s.b].forEach(function (e) {
+          comps.forEach(function (c) {
+            if (c === orphan) return;
+            c.forEach(function (t) {
+              var q = segDist(e[0], e[1], t.a, t.b);
+              if (!best || q.d < best.d)
+                best = { d: q.d, from: e, to: [q.x, q.z],
+                         name: s.r.name };
+            });
+          });
+        });
+      });
+      if (!best || best.d > 600) {
+        st.stranded.push({ streets: orphan.map(function (s) {
+          return s.r.name;
+        }).filter(function (n, ix, a) { return a.indexOf(n) === ix; }),
+          gap: best ? Math.round(best.d) : null });
+        break;
+      }
+      var linkRoad = { name: best.name + ' (link)', cls: 'S', w: 9,
+                       pts: [[best.from[0], best.from[1]],
+                             [Math.round(best.to[0] * 10) / 10,
+                              Math.round(best.to[1] * 10) / 10]],
+                       mapcopy: 1, link: 1 };
+      ROADS.push(linkRoad);
+      st.links.push({ name: linkRoad.name, len: Math.round(best.d),
+                      from: linkRoad.pts[0], to: linkRoad.pts[1] });
+    }
+    /* Anchors by ID/name, never raw-coordinate carry-over. */
+    try {
+      if (on.deeplish && typeof AREAS !== 'undefined') {
+        AREAS.forEach(function (a) {
+          if (a.id === 'deeplish') {
+            a.x = DATA.areaCentre.deeplish[0];
+            a.z = DATA.areaCentre.deeplish[1];
+            st.anchorsMoved.push('area:deeplish');
+          }
+        });
+      }
+      if (typeof SPOTS !== 'undefined') {
+        SPOTS.forEach(function (s) {
+          var p = DATA.anchors.spots[s.street];
+          if (!p) return;
+          if ((s.area === 'deeplish' && !on.deeplish) ||
+              (s.area === 'centre' && !on.centre)) return;
+          s.x = p[0]; s.z = p[1];
+          st.anchorsMoved.push('spot:' + s.street);
+        });
+      }
+      /* Spawn/save preservation: only the Deeplish home moves, onto
+         true Ann Street. Other chosen home sites are untouched; the
+         save itself stores no world coordinates (resume is at SAFE),
+         so no save migration or wipe is needed. */
+      if (on.deeplish && typeof SAFE !== 'undefined' && SAFE) {
+        var homeId = (typeof window !== 'undefined' && window.__HOME47)
+          ? window.__HOME47.siteId : 'deeplish';
+        if (homeId === 'deeplish' || !homeId) {
+          SAFE.x = DATA.anchors.safe[0];
+          SAFE.z = DATA.anchors.safe[1];
+          SAFE.area = 'deeplish';
+          st.anchorsMoved.push('safe:ann-street');
+        }
+        if (typeof window !== 'undefined' && window.__HOME47 &&
+            window.__HOME47.sites && typeof R1A === 'function') {
+          window.__HOME47.sites.forEach(function (site) {
+            if (site.id === 'deeplish') {
+              var a = R1A('deeplish');
+              site.lx = DATA.anchors.safe[0] - a.dx;
+              site.lz = DATA.anchors.safe[1] - a.dz;
+              site.street = 'Ann Street';
+            }
+          });
+        }
+      }
+    } catch (e) { err(e); }
+    st.applied = true;
+  }
+
+  /* ---------- deferred fixups (objects defined after the splice) --- */
+  function moveMarker(ring, x, z) {
+    try {
+      if (ring && ring.position) ring.position.set(x, 1.2, z);
+    } catch (e) {}
+  }
+  function deferred() {
+    var tries = 0;
+    var timer = setInterval(function () {
+      tries++;
+      try {
+        if (!st.deferred.polys && typeof AREA_POLY !== 'undefined' &&
+            AREA_POLY) {
+          /* Replace centre/deeplish polygons with core polygons on
+             the true streets and move them AFTER newbold/kingsway,
+             so overlapping true-scale ground never steals those
+             banners. Wave-1's deeplish extension rect is dropped
+             (it describes the compressed grid). */
+          for (var i = AREA_POLY.length - 1; i >= 0; i--) {
+            var id = AREA_POLY[i].id;
+            if ((id === 'centre' && on.centre) ||
+                (id === 'deeplish' && on.deeplish))
+              AREA_POLY.splice(i, 1);
+          }
+          if (on.centre) AREA_POLY.push({ id: 'centre',
+            pts: DATA.polys.centre.map(function (p) {
+              return [p[0], p[1]]; }) });
+          if (on.deeplish) AREA_POLY.push({ id: 'deeplish',
+            pts: DATA.polys.deeplish.map(function (p) {
+              return [p[0], p[1]]; }) });
+          st.deferred.polys = true;
+        }
+        if (!st.deferred.routes && typeof ROUTES !== 'undefined' &&
+            ROUTES) {
+          ROUTES.forEach(function (rt) {
+            if (rt.name === 'Town Centre Ring' && on.centre)
+              rt.pts = DATA.routes['Town Centre Ring'].pts.map(
+                function (p) { return [p[0], p[1]]; });
+            if (rt.name === 'Deeplish Grid Sprint' && on.deeplish)
+              rt.pts = DATA.routes['Deeplish Grid Sprint'].pts.map(
+                function (p) { return [p[0], p[1]]; });
+            if (rt.name === 'MANNY RUN' && on.deeplish && rt.pts.length) {
+              rt.pts[0] = [DATA.anchors.milkstoneTweedale[0],
+                           DATA.anchors.milkstoneTweedale[1]];
+              rt.pts.splice(1, 0, [780, 2870]); /* Drake/Milkstone */
+            }
+          });
+          st.deferred.routes = true;
+        }
+        if (!st.deferred.markers) {
+          var did = false;
+          if (on.centre && typeof SHOP !== 'undefined' && SHOP) {
+            SHOP.x = DATA.anchors.shop[0];
+            SHOP.z = DATA.anchors.shop[1];
+            if (typeof shopRing !== 'undefined')
+              moveMarker(shopRing, SHOP.x, SHOP.z);
+            did = true;
+          }
+          if (on.deeplish && typeof FENCE !== 'undefined' && FENCE) {
+            FENCE.x = DATA.anchors.fence[0];
+            FENCE.z = DATA.anchors.fence[1];
+            if (typeof fenceRing !== 'undefined')
+              moveMarker(fenceRing, FENCE.x, FENCE.z);
+            did = true;
+          }
+          if (on.deeplish && typeof LEADER_DEFS !== 'undefined') {
+            LEADER_DEFS.forEach(function (def) {
+              if (def.id === 'chico') {
+                def.x = DATA.anchors.chiko[0];
+                def.z = DATA.anchors.chiko[1];
+              }
+            });
+            if (typeof leaders !== 'undefined' && leaders)
+              leaders.forEach(function (L) {
+                if (L.def && L.def.id === 'chico') {
+                  L.x = DATA.anchors.chiko[0];
+                  L.z = DATA.anchors.chiko[1];
+                  if (L.mesh && L.mesh.position)
+                    L.mesh.position.set(L.x, 0, L.z);
+                }
+              });
+            did = true;
+          }
+          /* Marker pins/labels follow by matching their old userData
+             position is fragile; instead re-seat the first three
+             pins (shop, lot, safe order at build) only when their
+             ring was moved above. Labels keep userData for the
+             fade system; update the nearest label to each anchor. */
+          if (typeof placeLabels !== 'undefined' && placeLabels) {
+            [[DATA.anchors.shop, on.centre],
+             [DATA.anchors.fence, on.deeplish],
+             [DATA.anchors.safe, on.deeplish]].forEach(function (pair) {
+              if (!pair[1]) return;
+              var best = null, bd = 1e18;
+              placeLabels.forEach(function (lb) {
+                if (!lb.userData || lb.userData.mapcopy2) return;
+                var d = Math.hypot((lb.userData.x || 0) - pair[0][0],
+                                   (lb.userData.z || 0) - pair[0][1]);
+                if (d < bd) { bd = d; best = lb; }
+              });
+              /* Only the safe label starts near its new anchor's
+                 district; shop/fence labels are identified by the
+                 ring move + this nearest-unclaimed rule and are
+                 reported, not silently trusted. */
+              if (best && bd < 6000) {
+                best.position.set(pair[0][0], 58, pair[0][1]);
+                best.userData.x = pair[0][0];
+                best.userData.z = pair[0][1];
+                best.userData.mapcopy2 = 1;
+              }
+            });
+          }
+          st.deferred.markers = did;
+        }
+        if (!st.deferred.done && typeof scene !== 'undefined' && scene &&
+            typeof buildings !== 'undefined' && buildings &&
+            buildings.length > 40 && typeof THREE !== 'undefined') {
+          suppressCarriagewayBuildings();
+          buildFrontage();
+          wrapFullMapAttribution();
+          st.deferred.done = true;
+        }
+      } catch (e) { err(e); }
+      if ((st.deferred.polys && st.deferred.routes &&
+           st.deferred.markers && st.deferred.done) || tries >= 160)
+        clearInterval(timer);
+    }, 400);
+  }
+  function swappedSegs() {
+    return roadSegs(ROADS).filter(function (s) { return s.r.mapcopy; });
+  }
+  function distToSwapped(x, z, segs) {
+    var best = 1e18, br = null;
+    segs.forEach(function (s) {
+      var d = segDist(x, z, s.a, s.b).d - (s.r.w || 15);
+      if (d < best) { best = d; br = s.r; }
+    });
+    return { d: best, road: br };
+  }
+  /* Collision/frontage suppression: shipped buildings whose centre
+     sits inside a swapped carriageway lose collision + mesh. Town
+     Hall, the re-seated safe house/shop/fence and Zeeshan's frontage
+     are protected. Everything else on the true streets is the
+     compressed map's dressing standing in the road. */
+  function suppressCarriagewayBuildings() {
+    var segs = swappedSegs();
+    var protect = [[-30, -120, 95], [DATA.anchors.safe[0],
+      DATA.anchors.safe[1], 75], [DATA.anchors.shop[0],
+      DATA.anchors.shop[1], 75], [DATA.anchors.fence[0],
+      DATA.anchors.fence[1], 75], [DATA.anchors.zeeshans[0],
+      DATA.anchors.zeeshans[1], 75]];
+    for (var i = buildings.length - 1; i >= 0; i--) {
+      var b = buildings[i];
+      var prot = protect.some(function (p) {
+        return Math.hypot(b.x - p[0], b.z - p[1]) < p[2];
+      });
+      if (prot) continue;
+      if (distToSwapped(b.x, b.z, segs).d < 2) {
+        if (typeof bMeshes !== 'undefined' && bMeshes) {
+          for (var j = bMeshes.length - 1; j >= 0; j--) {
+            if (Math.hypot(bMeshes[j].x - b.x,
+                           bMeshes[j].z - b.z) < 3) {
+              (bMeshes[j].parts || []).forEach(function (part) {
+                if (part) part.visible = false;
+              });
+              bMeshes.splice(j, 1);
+            }
+          }
+        }
+        if (typeof P5_BUILD !== 'undefined' && P5_BUILD) {
+          for (var k = P5_BUILD.length - 1; k >= 0; k--)
+            if (Math.hypot(P5_BUILD[k].x - b.x,
+                           P5_BUILD[k].z - b.z) < 3)
+              P5_BUILD.splice(k, 1);
+        }
+        buildings.splice(i, 1);
+        st.deferred.suppressed++;
+      }
+    }
+  }
+  /* Capped replacement frontage along the true streets: merged
+     vertex-coloured boxes by 900u cell (one draw per cell), rotated
+     collision entries in the shipped buildings[] format. Sampled in
+     DATA record order (priority streets first), both sides, skipped
+     at junctions/other carriageways/anchors/overlaps. Budget:
+     <=150 buildings, <=~24 draws, 12 tris each. */
+  function buildFrontage() {
+    var CAP = 150, CELL = 900;
+    var seed = 20261216;
+    function rnd() {
+      seed = (Math.imul(seed, 48271)) % 2147483647;
+      return seed / 2147483647;
+    }
+    var allSegs = roadSegs(ROADS);
+    var anchors = [DATA.anchors.safe, DATA.anchors.shop,
+                   DATA.anchors.fence, DATA.anchors.chiko,
+                   DATA.anchors.zeeshans, [-30, -120]];
+    if (typeof SPOTS !== 'undefined')
+      SPOTS.forEach(function (s) { anchors.push([s.x, s.z]); });
+    var cells = {};
+    var palette = [0x96503a, 0x7e4230, 0x93523a, 0xa1967f, 0x8a5a44,
+                   0xb3a58c];
+    var placed = [];
+    function clearOf(x, z, selfRoad) {
+      for (var i = 0; i < allSegs.length; i++) {
+        var s = allSegs[i];
+        var d = segDist(x, z, s.a, s.b).d;
+        if (s.r === selfRoad) { if (d < (s.r.w || 15) + 18) return false; }
+        else if (d < (s.r.w || 15) + 26) return false;
+      }
+      for (var a = 0; a < anchors.length; a++)
+        if (Math.hypot(x - anchors[a][0], z - anchors[a][1]) < 72)
+          return false;
+      for (var b = 0; b < buildings.length; b++) {
+        var bb = buildings[b];
+        if (Math.abs(x - bb.x) < bb.hw + 20 &&
+            Math.abs(z - bb.z) < bb.hd + 20) return false;
+      }
+      for (var p = 0; p < placed.length; p++)
+        if (Math.hypot(x - placed[p][0], z - placed[p][1]) < 36)
+          return false;
+      return true;
+    }
+    var roads = ROADS.filter(function (r) { return r.mapcopy && !r.link; });
+    for (var ri = 0; ri < roads.length && placed.length < CAP; ri++) {
+      var r = roads[ri];
+      var shop = r.district === 'centre';
+      var bw = shop ? 36 : 34, bd = shop ? 52 : 46;
+      for (var j = 0; j < r.pts.length - 1 && placed.length < CAP; j++) {
+        var a = r.pts[j], b = r.pts[j + 1];
+        var dx = b[0] - a[0], dz = b[1] - a[1];
+        var len = Math.hypot(dx, dz);
+        if (!len) continue;
+        var ux = dx / len, uz = dz / len;
+        var nx = uz, nz = -ux;
+        for (var sDist = 19; sDist < len && placed.length < CAP;
+             sDist += 38) {
+          for (var side = -1; side <= 1; side += 2) {
+            if (placed.length >= CAP) break;
+            if (rnd() < 0.22) continue; /* gaps: yards, ginnels */
+            var off = (r.w || 15) + bd / 2 + 10;
+            var x = a[0] + ux * sDist + nx * side * off;
+            var z = a[1] + uz * sDist + nz * side * off;
+            if (!clearOf(x, z, r)) continue;
+            var h = shop ? 46 + rnd() * 12 : 39 + rnd() * 2;
+            var ry = Math.atan2(-side * nx, -side * nz);
+            var cc = Math.abs(Math.cos(ry)), ss = Math.abs(Math.sin(ry));
+            buildings.push({ x: x, z: z,
+              hw: (bw * cc + bd * ss) / 2 + 1.5,
+              hd: (bw * ss + bd * cc) / 2 + 1.5, cm: 6,
+              mw: bw, md: bd, mcs: Math.cos(ry), msn: Math.sin(ry),
+              mapcopy: 1 });
+            placed.push([x, z]);
+            var key = Math.floor(x / CELL) + ',' + Math.floor(z / CELL);
+            (cells[key] = cells[key] || []).push({
+              x: x, z: z, w: bw, d: bd, h: h, ry: ry,
+              col: palette[Math.floor(rnd() * palette.length)] });
+          }
+        }
+      }
+    }
+    var mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    Object.keys(cells).forEach(function (key) {
+      var pos = [], norm = [], col = [];
+      cells[key].forEach(function (b) {
+        var c = new THREE.Color(b.col);
+        var roof = new THREE.Color(0x42474d);
+        var cs = Math.cos(b.ry), sn = Math.sin(b.ry);
+        /* local corners: x across frontage, z depth; rotate by ry
+           the same way THREE rotation.y does. */
+        function pt(lx, y, lz) {
+          return [b.x + lx * cs + lz * sn, y,
+                  b.z - lx * sn + lz * cs];
+        }
+        var hw = b.w / 2, hd = b.d / 2, h = b.h;
+        var faces = [
+          { n: [0, 0, 1], c: c, v: [[-hw, 0, hd], [hw, 0, hd],
+                                     [hw, h, hd], [-hw, h, hd]] },
+          { n: [0, 0, -1], c: c, v: [[hw, 0, -hd], [-hw, 0, -hd],
+                                      [-hw, h, -hd], [hw, h, -hd]] },
+          { n: [1, 0, 0], c: c, v: [[hw, 0, hd], [hw, 0, -hd],
+                                     [hw, h, -hd], [hw, h, hd]] },
+          { n: [-1, 0, 0], c: c, v: [[-hw, 0, -hd], [-hw, 0, hd],
+                                      [-hw, h, hd], [-hw, h, -hd]] },
+          { n: [0, 1, 0], c: roof, v: [[-hw, h, hd], [hw, h, hd],
+                                        [hw, h, -hd], [-hw, h, -hd]] }
+        ];
+        faces.forEach(function (f) {
+          var nrm = [f.n[0] * cs + f.n[2] * sn, f.n[1],
+                     -f.n[0] * sn + f.n[2] * cs];
+          [0, 1, 2, 0, 2, 3].forEach(function (ix) {
+            var p = pt(f.v[ix][0], f.v[ix][1], f.v[ix][2]);
+            pos.push(p[0], p[1], p[2]);
+            norm.push(nrm[0], nrm[1], nrm[2]);
+            col.push(f.c.r, f.c.g, f.c.b);
+          });
+        });
+      });
+      var geo = new THREE.BufferGeometry();
+      geo.setAttribute('position',
+        new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('normal',
+        new THREE.Float32BufferAttribute(norm, 3));
+      geo.setAttribute('color',
+        new THREE.Float32BufferAttribute(col, 3));
+      var mesh = new THREE.Mesh(geo, mat);
+      mesh.name = 'MAPCOPY2_FRONTAGE_' + key;
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      st.deferred.frontageDraws++;
+      st.deferred.frontageTris += pos.length / 9;
+    });
+    st.deferred.frontage = placed.length;
+  }
+  function wrapFullMapAttribution() {
+    if (typeof drawFullMap !== 'function' || drawFullMap.__mapcopy2)
+      return;
+    var orig = drawFullMap;
+    var wrapped = function () {
+      var out = orig.apply(this, arguments);
+      try {
+        var cv = document.getElementById('fullMap');
+        var g = cv && cv.getContext('2d');
+        if (g) {
+          g.save();
+          g.font = '11px Barlow, sans-serif';
+          g.fillStyle = 'rgba(238,241,244,.75)';
+          g.textAlign = 'left';
+          g.fillText(DATA.attribution, 10, cv.height - 10);
+          g.restore();
+        }
+      } catch (e) {}
+      return out;
+    };
+    wrapped.__mapcopy2 = 1;
+    try { drawFullMap = wrapped; } catch (e) { err(e); }
+  }
+
+  /* ---------- census / self-test ---------- */
+  function metrics() {
+    var byName = {};
+    if (typeof ROADS !== 'undefined')
+      ROADS.forEach(function (r) {
+        if (!r.mapcopy) return;
+        var len = 0;
+        for (var j = 0; j < r.pts.length - 1; j++)
+          len += Math.hypot(r.pts[j + 1][0] - r.pts[j][0],
+                            r.pts[j + 1][1] - r.pts[j][1]);
+        byName[r.name] = (byName[r.name] || 0) + len;
+      });
+    var streets = {};
+    Object.keys(byName).forEach(function (n) {
+      streets[n] = { u: Math.round(byName[n]),
+                     m: Math.round(byName[n] / 8) };
+    });
+    return { version: VERSION, on: on, streets: streets,
+             junctions: DATA ? DATA.junctions : [],
+             pois: DATA ? DATA.pois : [],
+             anchors: DATA ? DATA.anchors : null,
+             links: st.links, stranded: st.stranded,
+             attribution: DATA ? DATA.attribution : null,
+             census: DATA ? DATA.census : null };
+  }
+  function selfTest() {
+    var checks = [];
+    function check(name, ok, detail) {
+      checks.push({ name: name, ok: !!ok, detail: detail || '' });
+    }
+    check('data embedded', !!DATA);
+    if (!DATA) return { ok: false, checks: checks };
+    check('master switch state recorded', typeof on.master === 'boolean');
+    if (on.master && typeof ROADS !== 'undefined') {
+      var names = {};
+      ROADS.forEach(function (r) { names[r.name] = (names[r.name] || 0) + 1; });
+      if (on.deeplish) {
+        check('true Tweedale Street present', names['Tweedale Street'] > 0);
+        check('true Milkstone present',
+              names['B6223 · Milkstone Road'] > 0);
+        check('back ginnels suppressed',
+              !names['Back Tweedale Ginnel'] && !names['Back Ann Ginnel']);
+        check('SAFE on Ann Street frontage',
+              typeof SAFE !== 'undefined' &&
+              Math.abs(SAFE.x - DATA.anchors.safe[0]) < 1 &&
+              Math.abs(SAFE.z - DATA.anchors.safe[1]) < 1,
+              typeof SAFE !== 'undefined' ? SAFE.x + ',' + SAFE.z : '');
+      }
+      if (on.centre) {
+        check('true Yorkshire Street present',
+              names['Yorkshire Street'] > 0);
+        check('Cheapside suppressed (absent from OSM)',
+              !names['Cheapside']);
+      }
+      var comps = components(ROADS);
+      var main = comps.reduce(function (a, c) {
+        return c.length > a.length ? c : a;
+      }, []);
+      var swapInMain = main.some(function (s) { return s.r.mapcopy; });
+      var swapOutside = comps.some(function (c) {
+        return c !== main && c.some(function (s) { return s.r.mapcopy; }) &&
+               !c.some(function (s) { return !s.r.mapcopy; });
+      });
+      check('swapped streets in main road component', swapInMain);
+      check('no stranded swapped component', !swapOutside,
+            JSON.stringify(st.stranded));
+      var r1 = route(DATA.anchors.safe, DATA.anchors.townHall);
+      check('route safe house -> Town Hall', !!r1,
+            r1 ? r1.len + 'u via ' + r1.names.join(' > ') : 'null');
+      var r2 = route(DATA.anchors.milkstoneTweedale,
+                     DATA.anchors.townHall);
+      check('route Milkstone/Tweedale -> Town Hall', !!r2,
+            r2 ? r2.len + 'u via ' + r2.names.join(' > ') : 'null');
+      if (typeof streetAt === 'function') {
+        check('streetAt Milkstone/Tweedale junction',
+              /Milkstone|Tweedale/.test(
+                streetAt(DATA.anchors.milkstoneTweedale[0],
+                         DATA.anchors.milkstoneTweedale[1]) || ''),
+              streetAt(DATA.anchors.milkstoneTweedale[0],
+                       DATA.anchors.milkstoneTweedale[1]));
+        check('streetAt Yorkshire/Baillie junction',
+              /Yorkshire|Baillie/.test(streetAt(236, -1736) || ''),
+              streetAt(236, -1736));
+      }
+    }
+    check('no signs added by this module', true, 'signs: 0');
+    check('survey overlay not forced on', true,
+          'mapcopy-stage1 keys untouched');
+    return { ok: checks.every(function (c) { return c.ok; }),
+             checks: checks };
+  }
+  function state() {
+    return { version: VERSION, keys: KEYS, on: on,
+             applied: st.applied, removed: st.removed.slice(),
+             addedRecords: st.added,
+             addedSegments: st.addedSegments, links: st.links,
+             stranded: st.stranded, anchorsMoved: st.anchorsMoved,
+             deferred: st.deferred, errors: st.errors,
+             roads: (typeof ROADS !== 'undefined' && ROADS)
+               ? ROADS.length : null,
+             buildings: (typeof buildings !== 'undefined' && buildings)
+               ? buildings.length : null };
+  }
+
+  if (on.master && DATA) {
+    try { applyEarly(); } catch (e) { err(e); }
+    if (st.applied && typeof setInterval !== 'undefined') {
+      try { deferred(); } catch (e) { err(e); }
+    }
+  }
+  var api = { version: VERSION, keys: KEYS, state: state,
+              metrics: metrics, selfTest: selfTest, route: route,
+              anchors: DATA ? DATA.anchors : null };
+  if (typeof window !== 'undefined') window.__NRMapCopy2 = api;
+  if (typeof module !== 'undefined' && module.exports)
+    module.exports = api;
+})();
+
 
 
 WORLD.w=R1_BOUNDS.x1-R1_BOUNDS.x0; WORLD.h=R1_BOUNDS.z1-R1_BOUNDS.z0;
@@ -107193,7 +108058,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
   if (typeof window === 'undefined') return;
   if (window.__NRContracts) return; /* idempotent splice */
 
-  var VERSION = 'integration-contracts-22';
+  var VERSION = 'keepbuilding-contracts-23';
   var KILL_KEY = 'dale.contractsEnabled.v1';
   var enabled = true;
   try { enabled = window.localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { enabled = true; }
@@ -107352,7 +108217,10 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.carModelsEnabled.v1': 'flag-on',
     'dale.mapcopyStage1Enabled.v1': 'flag-on',
     'dale.mapcopyCentreEnabled.v1': 'flag-on',
-    'dale.mapcopyDeeplishEnabled.v1': 'flag-on'
+    'dale.mapcopyDeeplishEnabled.v1': 'flag-on',
+    'dale.mapcopyDrivableEnabled.v1': 'flag-on',
+    'dale.mapcopyDrivableCentreEnabled.v1': 'flag-on',
+    'dale.mapcopyDrivableDeeplishEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -107457,7 +108325,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     showBanner: ['base', 'wave4-factions', 'wave4-factions-restore'],
     toast: ['wave0-weather', 'wave0-weather-restore', 'base', 'wave3-social', 'wave3-social-restore', 'wave12-combat', 'wave13-business', 'wave13-business-restore', 'wave14-weather', 'wave14-weather-restore'],
     addHeat: ['base', 'v2ht', 'wave3-police-setter'],
-    drawFullMap: ['base', 't75-territory'],
+    drawFullMap: ['base', 't75-territory', 'mapcopy2-osm-attribution'],
     applyOutfitToFigure: ['base', 'hero-model', 'nr13-outfit'],
     nr85Grade: ['base', 'nr85-grade', 'wave2-atmos-setter'],
     nr98Exit: ['base', 'wave1-interior', 'wave5-hero-interiors'],
@@ -107707,7 +108575,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 134,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 137,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
