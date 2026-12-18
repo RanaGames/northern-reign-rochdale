@@ -22,7 +22,11 @@ concurrency:
 
 jobs:
   package-ipa:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
       run:
@@ -32,6 +36,12 @@ jobs:
       EXPECTED_GAME_MD5: "39df3f05c4fa3fd1f1de5267be7d870c"
     steps:
       - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          LATEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$LATEST" ]; then sudo xcode-select -s "$LATEST/Contents/Developer"; fi
+          xcodebuild -version
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -91,7 +101,7 @@ jobs:
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: NorthernReignWeb-unsigned-ipa
+          name: NorthernReignWeb-unsigned-ipa-${{ matrix.os }}
           path: ios-app/NorthernReignWeb-unsigned.ipa
           if-no-files-found: error
           retention-days: 30
