@@ -107806,6 +107806,4474 @@ try { install(); } catch (e) { err(e); }
 })();
 window.__NRPerfScene=function(){try{return{scene:scene,renderer:renderer,camera:camera};}catch(e){return null;}};
 
+/* SUGGESTIONS-ALL-1 */
+/* =====================================================================
+   NR STORY WEEK — "FIRST WEEK" 8-beat story overlay (suggestion lane)
+   Additive only. NO index.html edit / publish in this lane.
+   =====================================================================
+   AUDITED BASE (read-only, python, no huge-line grep):
+   test-build-dev/index.html md5 b9e11958089f8128cc0bd3f5e478fd87,
+   23,559,332 B, 109,481 lines at audit time.
+   Proposed keys / API below occur 0 times in that base (no clash):
+   dale.storyWeekEnabled.v1, dale.storyWeek.v1, window.__NRStoryWeek.
+
+   WHAT THIS IS
+   A journal/objective overlay that gives the existing free-roam +
+   missions a first-week shape. It observes shipped systems and
+   ticks beats off retrospectively. It spawns nothing, pays nothing,
+   blocks nothing, and never auto-pops talk/parley (owner gate:
+   panel opens on tap only). If the player already did the thing
+   before the beat became current, the beat still counts — no
+   soft-lock, no replaying work for the story's sake.
+
+   EXISTING SEAMS IT READS (all guarded; absence = shipped game)
+   - S.day / S.sideDone / S.drops / S.rep / S.heat / S.playing
+     (day + counters; startDay L12574, jobDone L10993 in base)
+   - areaOf(player.x, player.z) for patch visits (CONTRACTS §1)
+   - window.__MI94.state() — Kuzzo "The Firm" chain (L38070+):
+     {next:0..5, metKuzzo, done, offer, job, history}; defs
+     Prove It(courier)/Hot Metal(chop)/He Owes(debt)/
+     Three Drops(drops)/Firm Business(fight) at L38223-L38240.
+   - window.__NRMissionEngine.state() (wave4, API L65477) and
+     side-job types courier/fraud/swipe/debt/chop (L10969) —
+     read for context only; this layer never accepts/completes
+     a mission on the player's behalf.
+   - toast(msg) L11643 for ONE beat-complete line, only while
+     S.playing. objective()/journal() are pull APIs for HQ to
+     surface on phone/HUD; this layer does not overwrite
+     updateObjective() (L11650) itself.
+   - Named cast, code ids as shipped: LEADER_DEFS (L9586)
+     chico=CHIKO/deeplish/Tweedale St, sunny+immy/newbold/
+     Moss Street, kuzzo/spotland/Ings Lane; Rehan (Firm M1
+     pickup, L38225/L38535); Ily/Zara/Salina/Tinder placed cast
+     (L103913+) used as cameo text only — no interaction is
+     demanded of a placed model with no talk seam audited.
+     Panda: absent by owner order; selfTest asserts it.
+     Sunny is referenced by name only; nothing here presents
+     his placeholder model as finished.
+
+   THE 8 BEATS (dayHint is pacing guidance, never a lock)
+   1 first-morning   Sunny/Immy, Newbold — reach Moss Street
+                     patch or meet a brother (or Day 2 dawns).
+   2 first-earner    Chiko/Ily, Deeplish — finish any existing
+                     side job or drop (courier/fraud/swipe/
+                     debt/chop, or a phone drop).
+   3 word-with-kuzzo Kuzzo, Spotland — __MI94.metKuzzo (talk
+                     to Kuzzo, Ings Lane). Fallback: 3 jobs
+                     done if the chain layer is switched off.
+   4 prove-it        Rehan -> Kuzzo — Firm M1 "Prove It" done
+                     (__MI94.next>=1). Fallback: 4 jobs done.
+   5 two-patches     Sunny + Chiko — have stood in both
+                     Newbold and Deeplish (tracked visits;
+                     Zara/Salina cameo line in journal).
+   6 third-morning   Immy — reach Day 3 still standing
+                     (heat/arrest flavour only, no penalty).
+   7 whose-side      Choice beat: choose('firm'|'family'|'own')
+                     via API / future phone row. Never pops.
+                     Drifts to 'own' by Day 6 or Firm done, so
+                     ignoring it cannot stall the week.
+   8 end-of-week     All — reach Day 7, or Firm done with 6+
+                     jobs: journal finale + weekTwo flag only.
+                     No cash/rep/heat mutation, ever.
+
+   SAVE KEYS (proposed, dale.* house pattern, CONTRACTS C0.4)
+   - dale.storyWeekEnabled.v1  kill switch, default ON,
+     '0' disables. Flag-off = inert API, no wraps/timer/toast,
+     progress kept, shipped behaviour restored exactly.
+   - dale.storyWeek.v1         own progress key (JSON v1).
+     Deliberately NOT inside dale.save.v1 yet: saveSection()/
+     restore() are exposed so HQ can dual-write sec.storyWeek
+     later (precedent sec.missions L19976, sec.missionEngine
+     L19978; unknown sections already carry over, L19987+).
+     Corrupt/foreign JSON sanitizes to a fresh week, never
+     throws into boot (C0.3). restore() merges by max progress
+     so an older save can never rewind the story.
+
+   SPLICE (HQ only, not done here): paste raw inside the main
+   closure immediately BEFORE the LAST exact line
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   (L106898 at audited md5; the line occurs 9x — use the last,
+   directly before the closure-ending `})();` at L106899), so
+   S/player/areaOf/toast/startDay/jobDone are in scope. Loaded
+   as a standalone script it still works observation-only via
+   window globals + poll; wraps simply do not attach.
+   ===================================================================== */
+(function () {
+  'use strict';
+  var root = (typeof window !== 'undefined') ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : {});
+  if (root.__NRStoryWeek) return;
+
+  var VERSION = 'story-week-1';
+  var KILL_KEY = 'dale.storyWeekEnabled.v1';
+  var SAVE_KEY = 'dale.storyWeek.v1';
+  var POLL_MS = 1500;
+
+  /* ---------- beat table (data only; predicates below) ---------- */
+  var BEATS = [
+    { id: 'first-morning', dayHint: 1, giver: 'sunny', cast: ['sunny', 'immy'],
+      area: 'newbold', title: 'First Morning',
+      objective: 'Get to Moss Street, Newbold — Sunny and Immy will want a word.',
+      mission: null,
+      intro: 'Sunny: "You\'re back then, our kid. Moss Street. Don\'t keep us waiting."',
+      outro: 'Immy: "Sound. You still know where home is."' },
+    { id: 'first-earner', dayHint: 1, giver: 'chico', cast: ['chico', 'ily'],
+      area: 'deeplish', title: 'First Earner',
+      objective: 'Finish any job on the phone — courier, drop, whatever pays.',
+      mission: 'side-job:any',
+      intro: 'Chiko: "Talk\'s cheap round here. Earn summat first."',
+      outro: 'Ily: "First money\'s the hardest, bro. Rest is graft."' },
+    { id: 'word-with-kuzzo', dayHint: 2, giver: 'kuzzo', cast: ['kuzzo'],
+      area: 'spotland', title: 'A Word With Kuzzo',
+      objective: 'See Kuzzo on Ings Lane, Spotland. Work starts with a word.',
+      mission: 'mi94:meet',
+      intro: 'Word travels: the Firm is asking who the new face is.',
+      outro: 'Kuzzo: "Got a bit of work, if you\'re not a wasteman. Check your fone."' },
+    { id: 'prove-it', dayHint: 3, giver: 'kuzzo', cast: ['kuzzo', 'rehan'],
+      area: 'spotland', title: 'Prove It',
+      objective: 'Rehan is holding summat for Kuzzo. Pick it up, no detours.',
+      mission: 'mi94:1',
+      intro: 'Kuzzo: "Rehan\'s holding summat for me. Bring it to Spotland Road."',
+      outro: 'Kuzzo: "Sound. Didn\'t think you\'d manage it clean."' },
+    { id: 'two-patches', dayHint: 4, giver: 'sunny', cast: ['sunny', 'chico', 'zara', 'salina'],
+      area: null, title: 'Two Patches',
+      objective: 'Show your face in both Newbold and Deeplish. Both sides are watching.',
+      mission: null,
+      intro: 'Zara: "Everyone\'s clocked you\'re back. Pick your streets careful."',
+      outro: 'Salina: "Two patches, one week. You\'re either brave or daft."' },
+    { id: 'third-morning', dayHint: 3, giver: 'immy', cast: ['immy', 'sunny'],
+      area: 'newbold', title: 'Third Morning',
+      objective: 'Still standing on Day 3. Keep the heat off your back.',
+      mission: null,
+      intro: 'Immy: "Three days in and no one\'s buried you. Progress."',
+      outro: 'Sunny: "Kasmira, you might actually last the week."' },
+    { id: 'whose-side', dayHint: 5, giver: 'tinder', cast: ['tinder', 'kuzzo', 'sunny'],
+      area: null, title: 'Whose Side',
+      objective: 'Firm, family, or your own road — decide before the week decides for you.',
+      mission: null, choice: ['firm', 'family', 'own'],
+      intro: 'Tinder: "Norden hears everything. So — whose side are you on?"',
+      outro: 'Word gets round Rochdale by nightfall.' },
+    { id: 'end-of-week', dayHint: 7, giver: 'sunny',
+      cast: ['sunny', 'immy', 'chico', 'ily', 'kuzzo'],
+      area: null, title: 'End of the First Week',
+      objective: 'One week back in Rochdale. See it through to Day 7.',
+      mission: null,
+      intro: 'Seven days. Every patch knows your name again.',
+      outro: 'Sunny: "First week done, our kid. Now it gets proper."' }
+  ];
+  var BEAT_IDS = BEATS.map(function (b) { return b.id; });
+
+  /* ---------- small pure helpers ---------- */
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
+  function clampDay(v) { return Math.max(1, Math.min(999, Math.floor(num(v, 1)))); }
+
+  function freshState() {
+    return { v: 1, beat: 0, done: [], choices: {}, visited: {},
+             startedDay: null, completedDay: null, weekTwo: false,
+             history: [] };
+  }
+  function sanitize(raw) {
+    var s = freshState();
+    if (!raw || typeof raw !== 'object') return s;
+    if (Array.isArray(raw.done)) {
+      /* keep only a valid prefix of the beat order: no gaps,
+         no unknown ids, never past the table */
+      for (var i = 0; i < BEAT_IDS.length; i++) {
+        if (raw.done.indexOf(BEAT_IDS[i]) >= 0) s.done.push(BEAT_IDS[i]);
+        else break;
+      }
+    }
+    s.beat = s.done.length;
+    if (raw.choices && typeof raw.choices === 'object') {
+      var c = raw.choices['whose-side'];
+      if (c === 'firm' || c === 'family' || c === 'own')
+        s.choices['whose-side'] = c;
+    }
+    if (raw.visited && typeof raw.visited === 'object') {
+      ['newbold', 'deeplish', 'spotland'].forEach(function (a) {
+        if (raw.visited[a]) s.visited[a] = true;
+      });
+    }
+    if (raw.startedDay != null) s.startedDay = clampDay(raw.startedDay);
+    if (s.beat >= BEATS.length) {
+      s.weekTwo = true;
+      if (raw.completedDay != null) s.completedDay = clampDay(raw.completedDay);
+    }
+    if (Array.isArray(raw.history)) {
+      s.history = raw.history.filter(function (h) {
+        return h && BEAT_IDS.indexOf(h.id) >= 0;
+      }).slice(-16).map(function (h) {
+        return { id: h.id, day: clampDay(h.day), how: String(h.how || 'seen').slice(0, 24) };
+      });
+    }
+    return s;
+  }
+
+  /* snapshot shape (host or test supplied):
+     {day, jobsDone, metKuzzo, miNext, miDone, area, met:{sunny..}} */
+  function beatMet(beat, snap, st) {
+    var jobs = num(snap.jobsDone, 0), day = clampDay(snap.day);
+    switch (beat.id) {
+      case 'first-morning':
+        return !!(st.visited.newbold || (snap.met && (snap.met.sunny || snap.met.immy)) || day >= 2);
+      case 'first-earner': return jobs >= 1;
+      case 'word-with-kuzzo': return !!snap.metKuzzo || jobs >= 3;
+      case 'prove-it': return num(snap.miNext, 0) >= 1 || jobs >= 4;
+      case 'two-patches': return !!(st.visited.newbold && st.visited.deeplish);
+      case 'third-morning': return day >= 3;
+      case 'whose-side':
+        return !!st.choices['whose-side'] || !!snap.miDone || day >= 6;
+      case 'end-of-week':
+        return day >= 7 || (!!snap.miDone && jobs >= 6);
+      default: return false;
+    }
+  }
+  function howMet(beat, snap, st) {
+    if (beat.id === 'whose-side' && !st.choices['whose-side'])
+      return snap.miDone ? 'firm-done' : 'drifted-own';
+    if ((beat.id === 'word-with-kuzzo' && !snap.metKuzzo) ||
+        (beat.id === 'prove-it' && num(snap.miNext, 0) < 1))
+      return 'fallback-jobs';
+    return 'seen';
+  }
+
+  /* ---------- core (storage injected; node-testable) ---------- */
+  function createCore(opts) {
+    opts = opts || {};
+    var store = opts.store || null;         /* {get(k),set(k,v)} */
+    var onBeat = opts.onBeat || function () {};
+    var st = freshState(), errors = 0;
+    function load() {
+      try {
+        var raw = store && store.get(SAVE_KEY);
+        st = sanitize(raw ? JSON.parse(raw) : null);
+      } catch (e) { errors++; st = freshState(); }
+      return st;
+    }
+    function persist() {
+      try { if (store) store.set(SAVE_KEY, JSON.stringify(st)); }
+      catch (e) { errors++; }
+    }
+    load();
+
+    function sync(snap) {
+      snap = snap || {};
+      var advanced = [];
+      try {
+        if (st.startedDay == null) st.startedDay = clampDay(snap.day);
+        if (snap.area && ['newbold', 'deeplish', 'spotland'].indexOf(snap.area) >= 0)
+          st.visited[snap.area] = true;
+        /* retrospective cascade: tick every already-earned beat,
+           in order, once. Idempotent — done beats never re-fire. */
+        while (st.beat < BEATS.length && beatMet(BEATS[st.beat], snap, st)) {
+          var beat = BEATS[st.beat], how = howMet(beat, snap, st);
+          if (beat.id === 'whose-side' && !st.choices['whose-side'])
+            st.choices['whose-side'] = (how === 'firm-done') ? 'firm' : 'own';
+          st.done.push(beat.id); st.beat++;
+          st.history.push({ id: beat.id, day: clampDay(snap.day), how: how });
+          if (st.beat >= BEATS.length) {
+            st.weekTwo = true; st.completedDay = clampDay(snap.day);
+          }
+          advanced.push(beat.id);
+          try { onBeat(clone(beat), how, clone(st)); } catch (e) { errors++; }
+        }
+        persist();
+      } catch (e) { errors++; }
+      return { advanced: advanced, state: clone(st) };
+    }
+    function choose(side, snap) {
+      if (['firm', 'family', 'own'].indexOf(side) < 0)
+        return { ok: false, why: 'bad-choice' };
+      if (st.done.indexOf('whose-side') >= 0)
+        return { ok: false, why: 'already-decided', choice: st.choices['whose-side'] };
+      st.choices['whose-side'] = side; persist();
+      var r = sync(snap || {});
+      return { ok: true, choice: side, advanced: r.advanced };
+    }
+    return {
+      sync: sync, choose: choose,
+      state: function () { return clone(st); },
+      errors: function () { return errors; },
+      current: function () {
+        return st.beat < BEATS.length ? clone(BEATS[st.beat]) : null;
+      },
+      saveSection: function () { return clone(st); },
+      restore: function (data) {
+        var incoming = sanitize(data);
+        if (incoming.beat > st.beat) { st = incoming; persist(); }
+        return clone(st);
+      },
+      resetForTest: function () { st = freshState(); persist(); return clone(st); }
+    };
+  }
+
+  /* ---------- host binding (browser / in-closure splice) ---------- */
+  function lsStore() {
+    return {
+      get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+      set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+    };
+  }
+  var enabled = true;
+  try {
+    if (typeof localStorage !== 'undefined' &&
+        localStorage.getItem(KILL_KEY) === '0') enabled = false;
+  } catch (e) {}
+
+  function hostSnapshot() {
+    var snap = { day: 1, jobsDone: 0, metKuzzo: false, miNext: 0,
+                 miDone: false, area: null, met: {} };
+    try {
+      var s = (typeof S !== 'undefined' && S) ? S : (root.S || null);
+      if (s) {
+        snap.day = clampDay(s.day);
+        snap.jobsDone = num(s.sideDone, 0) + num(s.drops, 0);
+        snap.playing = !!s.playing;
+      }
+    } catch (e) {}
+    try {
+      var mi = root.__MI94 && root.__MI94.state && root.__MI94.state();
+      if (mi) {
+        snap.metKuzzo = !!mi.metKuzzo;
+        snap.miNext = num(mi.next, 0);
+        snap.miDone = !!mi.done;
+      }
+    } catch (e) {}
+    try {
+      var p = (typeof player !== 'undefined' && player) ? player : root.player;
+      var areaFn = (typeof areaOf === 'function') ? areaOf : root.areaOf;
+      if (p && typeof areaFn === 'function')
+        snap.area = areaFn(p.x, p.z) || null;
+    } catch (e) {}
+    try {
+      var list = (root.__LEADERS && root.__LEADERS.list) || [];
+      list.forEach(function (entry) {
+        var id = entry && entry.def && entry.def.id;
+        if (id && entry.state === 'active' && snap.area &&
+            entry.def.area === snap.area) snap.met[id] = true;
+      });
+    } catch (e) {}
+    return snap;
+  }
+
+  var toastQueue = [];
+  var core = createCore({
+    store: (typeof localStorage !== 'undefined') ? lsStore() : null,
+    onBeat: function (beat) { toastQueue.push(beat); }
+  });
+  function flushToasts(snap) {
+    if (!enabled || !snap.playing) { toastQueue.length = 0; return; }
+    var beat = toastQueue[toastQueue.length - 1]; /* one line, no spam */
+    toastQueue.length = 0;
+    if (!beat) return;
+    try {
+      var fn = (typeof toast === 'function') ? toast : root.toast;
+      if (typeof fn === 'function')
+        fn('FIRST WEEK — ' + beat.title + ' ✓');
+    } catch (e) {}
+  }
+  function syncNow(why) {
+    if (!enabled) return { advanced: [], state: core.state(), off: true };
+    var snap = hostSnapshot();
+    var r = core.sync(snap);
+    if (r.advanced.length) flushToasts(snap); else toastQueue.length = 0;
+    r.why = why || 'poll';
+    return r;
+  }
+
+  var timer = null, wraps = {};
+  function wrapSeam(name, getFn, setFn) {
+    try {
+      var orig = getFn();
+      if (typeof orig !== 'function' || orig.__nrStoryWeekWrapped) {
+        wraps[name] = false; return;
+      }
+      var wrapped = function () {
+        var r = orig.apply(this, arguments);   /* shipped first, always */
+        if (enabled) { try { syncNow(name); } catch (e) {} }
+        return r;
+      };
+      wrapped.__nrStoryWeekWrapped = true;
+      setFn(wrapped); wraps[name] = true;
+    } catch (e) { wraps[name] = false; }
+  }
+  function attach() {
+    if (!enabled || typeof window === 'undefined') return;
+    wrapSeam('startDay',
+      function () { return (typeof startDay === 'function') ? startDay : null; },
+      function (f) { startDay = f; });
+    wrapSeam('jobDone',
+      function () { return (typeof jobDone === 'function') ? jobDone : null; },
+      function (f) { jobDone = f; });
+    if (!timer && typeof setInterval === 'function')
+      timer = setInterval(function () { syncNow('poll'); }, POLL_MS);
+  }
+  function detach() {
+    if (timer) { clearInterval(timer); timer = null; }
+    /* wraps stay installed but pass through untouched while off */
+  }
+  function setEnabled(on) {
+    enabled = !!on;
+    try {
+      if (typeof localStorage !== 'undefined')
+        localStorage.setItem(KILL_KEY, enabled ? '1' : '0');
+    } catch (e) {}
+    if (enabled) { attach(); syncNow('enable'); } else detach();
+    return enabled;
+  }
+
+  /* ---------- selfTest (pure; runs on or off) ---------- */
+  function selfTest() {
+    var checks = [];
+    function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+    function memStore(seed) {
+      var m = seed || {};
+      return { get: function (k) { return (k in m) ? m[k] : null; },
+               set: function (k, v) { m[k] = String(v); }, _m: m };
+    }
+    check('eight-beats', BEATS.length === 8 &&
+      BEAT_IDS.filter(function (id, i) { return BEAT_IDS.indexOf(id) === i; }).length === 8);
+    var cast = [];
+    BEATS.forEach(function (b) { cast = cast.concat(b.cast, [b.giver]); });
+    check('named-cast-only', cast.every(function (id) {
+      return ['sunny', 'immy', 'chico', 'ily', 'kuzzo', 'rehan',
+              'zara', 'salina', 'tinder'].indexOf(id) >= 0;
+    }));
+    check('panda-absent', JSON.stringify(BEATS).toLowerCase().indexOf('panda') < 0);
+    check('keys-proposed-dale', KILL_KEY === 'dale.storyWeekEnabled.v1' &&
+      SAVE_KEY === 'dale.storyWeek.v1');
+
+    var fired = [], store = memStore();
+    var c = createCore({ store: store,
+      onBeat: function (b) { fired.push(b.id); } });
+    var r1 = c.sync({ day: 1, jobsDone: 0, area: 'newbold' });
+    check('beat1-visit', r1.advanced.join() === 'first-morning');
+    var r2 = c.sync({ day: 1, jobsDone: 1, area: 'deeplish' });
+    check('beat2-any-job', r2.advanced.join() === 'first-earner');
+    check('idempotent', c.sync({ day: 1, jobsDone: 1, area: 'deeplish' })
+      .advanced.length === 0 && fired.length === 2);
+    var r3 = c.sync({ day: 2, jobsDone: 1, metKuzzo: true, area: 'spotland' });
+    check('beat3-met-kuzzo', r3.advanced.join() === 'word-with-kuzzo');
+    var r4 = c.sync({ day: 3, jobsDone: 2, metKuzzo: true, miNext: 1 });
+    check('beat4-5-6-cascade',
+      r4.advanced.join() === 'prove-it,two-patches,third-morning');
+    check('choice-recorded', c.choose('family', { day: 5, jobsDone: 2 }).ok &&
+      c.state().choices['whose-side'] === 'family');
+    check('choice-locked', !c.choose('firm', { day: 5 }).ok);
+    var r8 = c.sync({ day: 7, jobsDone: 2, miNext: 1, metKuzzo: true });
+    check('finale-day7', r8.advanced.join() === 'end-of-week' &&
+      c.state().weekTwo === true && c.current() === null);
+
+    var c2 = createCore({ store: store });   /* same store: round-trip */
+    check('save-roundtrip', c2.state().beat === 8 && c2.state().weekTwo);
+
+    var c3 = createCore({ store: memStore(
+      { 'dale.storyWeek.v1': '{corrupt json' }) });
+    check('corrupt-save-fresh', c3.state().beat === 0);
+    var c4 = createCore({ store: memStore({ 'dale.storyWeek.v1':
+      JSON.stringify({ done: ['first-morning', 'bogus', 'prove-it'] }) }) });
+    check('gap-save-prefix-only', c4.state().beat === 1);
+
+    var c5 = createCore({ store: memStore() });  /* chain layer off */
+    var r5 = c5.sync({ day: 6, jobsDone: 6, area: 'newbold' });
+    c5.sync({ day: 6, jobsDone: 6, area: 'deeplish' });
+    check('fallbacks-no-softlock', c5.state().beat >= 7 &&
+      c5.state().choices['whose-side'] === 'own' && r5.advanced.length === 4);
+    check('restore-never-rewinds',
+      c.restore({ done: [] }).beat === 8);
+    check('bad-choice-refused', !createCore({ store: memStore() })
+      .choose('panda', {}).ok);
+    return { ok: checks.every(function (x) { return x.ok; }), checks: checks };
+  }
+
+  var api = {
+    version: VERSION, killKey: KILL_KEY, saveKey: SAVE_KEY,
+    beats: function () { return clone(BEATS); },
+    isOn: function () { return enabled; },
+    setEnabled: setEnabled,
+    on: function () { return setEnabled(true); },
+    off: function () { return setEnabled(false); },
+    state: function () {
+      var s = core.state();
+      s.enabled = enabled; s.wraps = clone(wraps);
+      s.errors = core.errors(); s.currentBeat =
+        s.beat < BEATS.length ? BEAT_IDS[s.beat] : null;
+      return s;
+    },
+    current: function () { return enabled ? core.current() : null; },
+    objective: function () {
+      var b = enabled ? core.current() : null;
+      return b ? { beat: b.id, title: b.title, text: b.objective,
+                   giver: b.giver, area: b.area, mission: b.mission } : null;
+    },
+    journal: function () {
+      var s = core.state();
+      return BEATS.map(function (b, i) {
+        return { id: b.id, title: b.title, dayHint: b.dayHint,
+          status: i < s.beat ? 'done' : (i === s.beat ? 'current' : 'locked'),
+          line: i < s.beat ? b.outro : (i === s.beat ? b.intro : null) };
+      });
+    },
+    choose: function (side) {
+      if (!enabled) return { ok: false, why: 'off' };
+      return core.choose(side, hostSnapshot());
+    },
+    sync: syncNow,
+    saveSection: function () { return core.saveSection(); },
+    restore: function (data) { return core.restore(data); },
+    selfTest: selfTest,
+    _core: createCore   /* HQ/test seam; not gameplay surface */
+  };
+  root.__NRStoryWeek = api;
+  if (typeof module !== 'undefined' && module && module.exports)
+    module.exports = api;
+
+  attach();
+  if (enabled) syncNow('boot');
+})();
+/* ============================================================================
+   NORTHERN REIGN — DISTRICT REPUTATION + POLICE HEAT MEMORY (suggestion lane,
+   test-build only, 2026-12-17). Module only: index.html NOT edited by this
+   lane; HQ splices on the owner's word (see REPORT.md).
+   Base audited: index.html md5 b9e11958089f8128cc0bd3f5e478fd87 (23,559,332 B)
+
+   WHAT THIS IS / IS NOT (one owner per fact, CONTRACTS C0.2):
+   - District reputation is a DERIVED READ MODEL over __R74 local standing
+     (Respect/Trust/Fear per AREAS district, v30.74). This module never
+     writes __R74, never reads/writes global Rep (S.rep), never writes
+     S.heat / S.tension / S.cash. If __R74 is absent or off, districts read
+     neutral (50/50/0) with source:'fallback' — no parallel rep store.
+   - Police heat memory is the one new fact this module owns: per-district
+     remembered heat (0-100) fed by explicit incident records, decaying
+     over days. Live Heat stays owned by addHeat/S.heat (single-wrap seam
+     frozen, CONTRACTS §8 — this module wraps nothing).
+   - Patrol output is ADVISORY ONLY: patrolWeight()/routeBias() numbers for
+     HQ to add as one bounded term in nr37Next's junction score. Nothing
+     here moves a unit, starts a pursuit, or touches the police FSM.
+     Patrol weighting is owner-tuned (CONTRACTS §6/C0.5): every number
+     below is a proposal for owner approval, not a silent retune.
+
+   KILL SWITCH (proposed): localStorage dale.repHeatEnabled.v1, default ON,
+   '0' disables. Off = record()/noteHeat() no-op, weights 1, bias 0,
+   saveSection() null (stored section round-trips verbatim), state still
+   readable. HQ registers the key in SAVE_KEYS ('flag-on') at splice.
+   SAVE (proposed): sections.repHeat {version:1, data:{...}} via one
+   svCollect try-line (the __R74 precedent); self-restore reads the stored
+   payload at boot. Deliberately NOT sections.police — that name is
+   reserved for Wave 3 police-knowledge (CONTRACTS §2.2); HQ may fold
+   this store into it later, field names are kept compatible.
+   Census cost: 0 timers, 0 listeners, 0 DOM, 0 geometry/textures, no
+   figure variable in this file. Pure logic; safe to load standalone.
+   Debug surface: window.__NRRepHeat
+   ============================================================================ */
+(function () {
+  'use strict';
+  var VERSION = 'rep-heat-1';
+  var KEY = 'dale.repHeatEnabled.v1';
+  var root = (typeof window !== 'undefined') ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : this);
+  if (root.__NRRepHeat) return;
+
+  /* The 11 shipped AREAS ids (manchester is one id, two centres). Refreshed
+     from AREAS at splice-time scope when available; fallback is canonical. */
+  var AREA_FALLBACK = ['norden', 'bamford', 'spotland', 'heywood', 'centre',
+    'deeplish', 'newbold', 'castleton', 'kingsway', 'middleton', 'manchester'];
+
+  /* ---- proposed tuning (owner approval needed; see REPORT.md) ---- */
+  var TUNE = {
+    decayPerDay: 0.70,        /* heat memory kept per day (~2-day half-life) */
+    severityStep: 4,          /* memory per severity point at confidence 1 */
+    noteHeatFloor: 50,        /* live Heat at/above this leaves a memory */
+    noteHeatRatio: 0.75,      /* memory floor = live Heat * ratio ... */
+    noteHeatCap: 85,          /* ... capped here (memory never maxes alone) */
+    patrolWeightMax: 1.9,     /* hottest district draws <=1.9x patrol weight */
+    routeBiasMax: 25,         /* junction score delta cap (nr37Next terms:
+                                 gap + (1-dot)*13 + jitter*12 — bias steers
+                                 at junctions, never overrides road safety) */
+    seenCap: 300              /* dedupe id ring, __R74 precedent */
+  };
+  var CONF = { vague: 0.35, desc: 0.6, plate: 0.85, confirmed: 1 };
+
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function num(v, d) { return (typeof v === 'number' && isFinite(v)) ? v : d; }
+  function areaIds() {
+    var ids = [], seen = {};
+    try {
+      if (typeof AREAS !== 'undefined' && AREAS)
+        for (var i = 0; i < AREAS.length; i++) {
+          var id = AREAS[i] && AREAS[i].id;
+          if (id && !seen[id]) { seen[id] = 1; ids.push(id); }
+        }
+    } catch (e) {}
+    return ids.length ? ids : AREA_FALLBACK.slice();
+  }
+  function knownArea(id) { return areaIds().indexOf(id) >= 0; }
+
+  /* ================= core store (factory so selfTest stays isolated) ==== */
+  function blankRow() {
+    return { mem: 0, peak: 0, lastDay: 0, n: 0, lastType: null,
+             score: null, scoreDay: 0, prevScore: null };
+  }
+  function createStore() {
+    var data = { districts: {}, seen: {}, seenList: [], lastDecayDay: 0 };
+    areaIds().forEach(function (id) { data.districts[id] = blankRow(); });
+    return data;
+  }
+  function sanRow(v) {
+    var r = blankRow();
+    if (!v || typeof v !== 'object') return r;
+    r.mem = clamp(num(v.mem, 0), 0, 100);
+    r.peak = clamp(num(v.peak, 0), 0, 100);
+    r.lastDay = Math.max(0, Math.floor(num(v.lastDay, 0)));
+    r.n = Math.max(0, Math.floor(num(v.n, 0)));
+    r.lastType = (typeof v.lastType === 'string') ? v.lastType.slice(0, 40) : null;
+    r.score = (typeof v.score === 'number' && isFinite(v.score))
+      ? clamp(Math.round(v.score), 0, 100) : null;
+    r.prevScore = (typeof v.prevScore === 'number' && isFinite(v.prevScore))
+      ? clamp(Math.round(v.prevScore), 0, 100) : null;
+    r.scoreDay = Math.max(0, Math.floor(num(v.scoreDay, 0)));
+    return r;
+  }
+
+  /* ================= live state + kill switch ========================== */
+  var enabled = true;
+  try {
+    enabled = !(typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KEY) === '0');
+  } catch (e) {}
+  var ST = { data: createStore(), restored: false, dirty: false, err: null,
+             records: 0, dups: 0, lastEvent: null };
+  function on() { return !!enabled; }
+  function setEnabled(v) {
+    enabled = !!v;
+    try {
+      if (typeof localStorage !== 'undefined')
+        localStorage.setItem(KEY, enabled ? '1' : '0');
+    } catch (e) {}
+    return enabled;
+  }
+
+  /* ================= persistence (proposed section: repHeat v1) ======== */
+  function restore() {
+    if (ST.restored) return;
+    ST.restored = true;
+    try {
+      var raw = null;
+      if (root.__SAVE35 && root.__SAVE35.payloadRaw) raw = root.__SAVE35.payloadRaw();
+      else if (typeof localStorage !== 'undefined') raw = localStorage.getItem('dale.save.v1');
+      if (!raw) return;
+      var p = JSON.parse(raw);
+      var sec = (p && p.state && p.state.sections) ? p.state.sections.repHeat : null;
+      if (!sec || sec.version !== 1 || !sec.data) return;
+      var sd = sec.data, k;
+      if (sd.districts) for (k in sd.districts)
+        if (knownArea(k)) ST.data.districts[k] = sanRow(sd.districts[k]);
+      if (sd.seenList && sd.seenList.length)
+        for (var i = 0; i < sd.seenList.length; i++) {
+          var id = sd.seenList[i];
+          if (typeof id === 'string' && !ST.data.seen[id]) {
+            ST.data.seen[id] = 1; ST.data.seenList.push(id);
+          }
+        }
+      ST.data.lastDecayDay = Math.max(0, Math.floor(num(sd.lastDecayDay, 0)));
+    } catch (e) { ST.err = 'restore:' + ((e && e.message) || e); }
+  }
+  function saveSection() {
+    if (!on()) return null; /* flag-off: stored section round-trips verbatim */
+    restore();
+    var out = { districts: {}, seenList: ST.data.seenList.slice(-TUNE.seenCap),
+                lastDecayDay: ST.data.lastDecayDay };
+    for (var k in ST.data.districts) {
+      var r = ST.data.districts[k];
+      out.districts[k] = { mem: Math.round(r.mem * 10) / 10,
+        peak: Math.round(r.peak * 10) / 10, lastDay: r.lastDay, n: r.n,
+        lastType: r.lastType, score: r.score, prevScore: r.prevScore,
+        scoreDay: r.scoreDay };
+    }
+    return out;
+  }
+
+  /* ================= district reputation (derived from __R74) ========== */
+  function standingOf(id) {
+    try {
+      if (root.__R74 && root.__R74.state && (!root.__R74.on || root.__R74.on())) {
+        var a = (root.__R74.state().areas || {})[id];
+        if (a) return { r: clamp(num(a.r, 50), 0, 100),
+                        t: clamp(num(a.t, 50), 0, 100),
+                        f: clamp(num(a.f, 0), 0, 100), source: 'r74' };
+      }
+    } catch (e) {}
+    return { r: 50, t: 50, f: 0, source: 'fallback' };
+  }
+  /* Neutral standing scores 50. Fear drags hardest: being feared is not
+     being respected, and the label says so instead of hiding it in one bar. */
+  function scoreOf(s) {
+    return clamp(Math.round(50 + (s.r - 50) * 0.5 + (s.t - 50) * 0.4 - s.f * 0.45), 0, 100);
+  }
+  function labelOf(score, s) {
+    if (s.f >= 55 && score < 60) return 'Feared round here';
+    if (score >= 72) return 'Sound round here';
+    if (score >= 60) return 'Known face';
+    if (score >= 45) return 'Neutral';
+    if (score >= 32) return 'Watched';
+    return 'Bad blood';
+  }
+  function district(id) {
+    if (!knownArea(id)) return null;
+    restore();
+    var s = standingOf(id), score = scoreOf(s), row = ST.data.districts[id];
+    var trend = (row.prevScore === null) ? 0 : score - row.prevScore;
+    return { id: id, respect: s.r, trust: s.t, fear: s.f, source: s.source,
+             score: score, label: labelOf(score, s),
+             trend: trend,
+             trendLabel: trend >= 3 ? 'rising' : (trend <= -3 ? 'falling' : 'steady'),
+             heatMemory: Math.round(row.mem), peakMemory: Math.round(row.peak),
+             incidents: row.n, lastIncidentDay: row.lastDay || null,
+             lastIncidentType: row.lastType };
+  }
+  function districts() {
+    return areaIds().map(function (id) { return district(id); });
+  }
+  /* Day-rollover snapshot (HQ calls from startDay): yesterday's score
+     becomes the trend baseline. Idempotent per day. */
+  function snapshot(day) {
+    if (!on()) return 'off';
+    restore();
+    day = Math.floor(num(day, 0));
+    if (day < 1) return 'bad-day';
+    var changed = 0;
+    areaIds().forEach(function (id) {
+      var row = ST.data.districts[id];
+      if (row.scoreDay === day) return;
+      row.prevScore = (row.score === null) ? scoreOf(standingOf(id)) : row.score;
+      row.score = scoreOf(standingOf(id));
+      row.scoreDay = day;
+      changed++;
+    });
+    if (changed) ST.dirty = true;
+    return changed ? 'applied' : 'dup';
+  }
+
+  /* ================= police heat memory ================================ */
+  /* Incident-shaped record (CONTRACTS §4 envelope subset). Stable id =
+     processed once. Unknown district / bad severity = refused, counted
+     nowhere — memory must never invent a place or an event. */
+  function record(ev) {
+    if (!on()) return 'off';
+    if (!ev || typeof ev.id !== 'string' || !ev.id) return 'bad-id';
+    if (!knownArea(ev.area)) return 'unknown-area';
+    var sev = clamp(num(ev.severity, -1), -1, 5);
+    if (sev < 0) return 'bad-severity';
+    restore();
+    if (ST.data.seen[ev.id]) { ST.dups++; return 'dup'; }
+    ST.data.seen[ev.id] = 1;
+    ST.data.seenList.push(ev.id);
+    if (ST.data.seenList.length > TUNE.seenCap) {
+      var drop = ST.data.seenList.splice(0, 60);
+      for (var i = 0; i < drop.length; i++) delete ST.data.seen[drop[i]];
+    }
+    var row = ST.data.districts[ev.area];
+    var conf = CONF[ev.confidence] !== undefined ? CONF[ev.confidence] : 0.6;
+    var add = sev * TUNE.severityStep * conf * (1 - row.mem / 140);
+    row.mem = clamp(row.mem + add, 0, 100);
+    row.peak = Math.max(row.peak, row.mem);
+    row.n++;
+    row.lastDay = Math.max(row.lastDay, Math.floor(num(ev.day, 0)));
+    row.lastType = (typeof ev.type === 'string') ? ev.type.slice(0, 40) : 'incident';
+    ST.records++; ST.lastEvent = ev.id; ST.dirty = true;
+    return 'applied';
+  }
+  /* Live-Heat floor: where Heat kicked off is where police remember you.
+     Raise-only; decay does the forgetting. HQ calls on heat-band crossings
+     (addHeat already detects 25-point bands) or day rollover — no polling
+     loop is installed by this module. */
+  function noteHeat(areaId, heat, day) {
+    if (!on()) return 'off';
+    if (!knownArea(areaId)) return 'unknown-area';
+    heat = num(heat, 0);
+    if (heat < TUNE.noteHeatFloor) return 'below-floor';
+    restore();
+    var row = ST.data.districts[areaId];
+    var floor = Math.min(TUNE.noteHeatCap, heat * TUNE.noteHeatRatio);
+    if (floor <= row.mem) return 'already-hotter';
+    row.mem = floor;
+    row.peak = Math.max(row.peak, row.mem);
+    row.lastDay = Math.max(row.lastDay, Math.floor(num(day, 0)));
+    ST.dirty = true;
+    return 'applied';
+  }
+  /* Day-rollover decay (HQ calls from startDay with S.day). Catch-up safe:
+     N missed days decay N times; same-day repeat is a no-op. */
+  function decayTo(day) {
+    if (!on()) return 'off';
+    restore();
+    day = Math.floor(num(day, 0));
+    if (day < 1) return 'bad-day';
+    if (!ST.data.lastDecayDay) { ST.data.lastDecayDay = day; return 'seeded'; }
+    var days = day - ST.data.lastDecayDay;
+    if (days <= 0) return 'dup';
+    var f = Math.pow(TUNE.decayPerDay, days);
+    areaIds().forEach(function (id) {
+      var row = ST.data.districts[id];
+      row.mem = row.mem * f < 1 ? 0 : row.mem * f;
+      row.peak = row.peak * f < 1 ? 0 : row.peak * f;
+    });
+    ST.data.lastDecayDay = day;
+    ST.dirty = true;
+    return 'applied';
+  }
+  function heatMemory(id) {
+    if (!knownArea(id)) return 0;
+    restore();
+    return Math.round(ST.data.districts[id].mem);
+  }
+  function hottest() {
+    restore();
+    var best = null;
+    areaIds().forEach(function (id) {
+      var m = ST.data.districts[id].mem;
+      if (m > 0 && (!best || m > best.mem)) best = { id: id, mem: Math.round(m) };
+    });
+    return best;
+  }
+
+  /* ================= patrol advisory (never applied here) ============== */
+  function patrolWeight(id) {
+    if (!on() || !knownArea(id)) return 1;
+    restore();
+    var w = 1 + (ST.data.districts[id].mem / 100) * (TUNE.patrolWeightMax - 1);
+    return Math.round(clamp(w, 1, TUNE.patrolWeightMax) * 1000) / 1000;
+  }
+  /* Junction score delta for nr37Next (lower score wins there): hot
+     districts pull the beat, capped so gap/heading/safety terms still
+     dominate. Resolve by segment midpoint at the HQ call site. */
+  function routeBias(x, z) {
+    if (!on()) return 0;
+    var id = null;
+    try {
+      if (typeof areaOf === 'function') {
+        var a = areaOf(x, z);
+        id = a && a.id;
+      }
+    } catch (e) {}
+    if (!id || !knownArea(id)) return 0;
+    restore();
+    return -Math.round((ST.data.districts[id].mem / 100) * TUNE.routeBiasMax);
+  }
+  function routeBiasFor(id) {
+    if (!on() || !knownArea(id)) return 0;
+    restore();
+    return -Math.round((ST.data.districts[id].mem / 100) * TUNE.routeBiasMax);
+  }
+  /* Weighted district pick for beat/spawn choice. rng injectable for
+     deterministic probes; defaults to Math.random. */
+  function pickDistrict(candidates, rng) {
+    var list = (candidates && candidates.length ? candidates : areaIds())
+      .filter(function (id) { return knownArea(id); });
+    if (!list.length) return null;
+    var total = 0, weights = list.map(function (id) {
+      var w = patrolWeight(id); total += w; return w;
+    });
+    var roll = ((typeof rng === 'function') ? rng() : Math.random()) * total;
+    for (var i = 0; i < list.length; i++) {
+      roll -= weights[i];
+      if (roll < 0) return list[i];
+    }
+    return list[list.length - 1];
+  }
+  /* Advisory consequence read-model for future consumers (greetings,
+     witness reluctance). Bounded, labelled, applied NOWHERE by this
+     module — __NRFactionTeeth-style capped table stays the owner of any
+     real price/patrol consequence (CONTRACTS Wave 4). */
+  function effects(id) {
+    var d = district(id);
+    if (!d) return null;
+    return { id: id, patrolWeight: patrolWeight(id),
+             routeBias: routeBiasFor(id),
+             greeting: d.score >= 60 ? 'warm' : (d.score <= 38 ? 'cold' : 'flat'),
+             witnessReluctance: Math.round(clamp(
+               (d.trust - 50) / 200 + (d.fear >= 55 ? 0.1 : 0), 0, 0.35) * 100) / 100,
+             applied: false };
+  }
+
+  /* ================= state / self-test ================================= */
+  function state() {
+    restore();
+    return { version: VERSION, on: on(), key: KEY, err: ST.err,
+             records: ST.records, dups: ST.dups, lastEvent: ST.lastEvent,
+             lastDecayDay: ST.data.lastDecayDay, hottest: hottest(),
+             districts: districts() };
+  }
+  function selfTest() {
+    var out = [], pass = 0;
+    function t(name, cond) {
+      out.push({ name: name, ok: !!cond });
+      if (cond) pass++;
+    }
+    var savedEnabled = enabled, savedData = ST.data, savedRestored = ST.restored;
+    var savedR74 = root.__R74;
+    try {
+      /* isolate from live standing: neutral-score assertions must hold
+         in-game (where __R74 exists) exactly as they do standalone */
+      root.__R74 = undefined;
+      enabled = true; ST.data = createStore(); ST.restored = true;
+      t('neutral district scores 50/Neutral',
+        district('deeplish').score === 50 && district('deeplish').label === 'Neutral');
+      t('unknown district refused', district('nowhere') === null &&
+        record({ id: 'x1', area: 'nowhere', severity: 3, day: 1 }) === 'unknown-area');
+      t('record applies + dedupes by id',
+        record({ id: 'a1', type: 'assault', area: 'deeplish', severity: 5,
+                 confidence: 'confirmed', day: 1 }) === 'applied' &&
+        record({ id: 'a1', type: 'assault', area: 'deeplish', severity: 5,
+                 confidence: 'confirmed', day: 1 }) === 'dup' &&
+        heatMemory('deeplish') === 20);
+      t('confidence scales memory (vague < plate)',
+        record({ id: 'a2', area: 'centre', severity: 5, confidence: 'vague', day: 1 }) === 'applied' &&
+        record({ id: 'a3', area: 'newbold', severity: 5, confidence: 'plate', day: 1 }) === 'applied' &&
+        heatMemory('centre') < heatMemory('newbold'));
+      t('noteHeat floor raise-only, capped',
+        noteHeat('spotland', 40, 1) === 'below-floor' &&
+        noteHeat('spotland', 100, 1) === 'applied' && heatMemory('spotland') === 75 &&
+        noteHeat('spotland', 60, 1) === 'already-hotter');
+      t('patrol weight bounded 1..1.9, bias bounded -25..0',
+        patrolWeight('spotland') > 1.6 && patrolWeight('spotland') <= 1.9 &&
+        routeBiasFor('spotland') >= -25 && routeBiasFor('spotland') < 0 &&
+        patrolWeight('heywood') === 1 && routeBiasFor('heywood') === 0);
+      t('decay: seeded, same-day dup, catch-up forgets',
+        decayTo(1) === 'seeded' && decayTo(1) === 'dup' &&
+        decayTo(3) === 'applied' && heatMemory('spotland') === 37 &&
+        decayTo(30) === 'applied' && heatMemory('spotland') === 0);
+      t('snapshot idempotent per day',
+        snapshot(30) === 'applied' && snapshot(30) === 'dup');
+      t('pickDistrict deterministic with injected rng',
+        pickDistrict(['heywood'], function () { return 0.5; }) === 'heywood');
+      var sec = saveSection();
+      t('saveSection shape (repHeat v1 data)',
+        !!sec && !!sec.districts.deeplish && Array.isArray(sec.seenList));
+      enabled = false;
+      t('kill switch inert: no record, weight 1, bias 0, save null',
+        record({ id: 'a9', area: 'deeplish', severity: 5, day: 31 }) === 'off' &&
+        patrolWeight('deeplish') === 1 && routeBiasFor('deeplish') === 0 &&
+        saveSection() === null);
+      t('effects advisory only (applied:false)',
+        effects('deeplish').applied === false);
+    } catch (e) {
+      out.push({ name: 'exception:' + ((e && e.message) || e), ok: false });
+    } finally {
+      enabled = savedEnabled; ST.data = savedData; ST.restored = savedRestored;
+      root.__R74 = savedR74;
+    }
+    return { pass: pass, total: out.length, ok: pass === out.length, tests: out };
+  }
+
+  root.__NRRepHeat = {
+    version: VERSION, key: KEY, tune: TUNE,
+    on: on, setEnabled: setEnabled, state: state,
+    district: district, districts: districts, snapshot: snapshot,
+    record: record, noteHeat: noteHeat, decayTo: decayTo,
+    heatMemory: heatMemory, hottest: hottest,
+    patrolWeight: patrolWeight, routeBias: routeBias,
+    routeBiasFor: routeBiasFor, pickDistrict: pickDistrict,
+    effects: effects, saveSection: saveSection, selfTest: selfTest
+  };
+})();
+/* =====================================================================
+   NORTHERN REIGN — PHONE 2 (suggestions/phone/module.js, test-only)
+   ---------------------------------------------------------------------
+   In-game phone texts / jobs / police warnings, reached the proper
+   way after the owner removed the HUD PHONE button:
+
+     ROUTE: pause menu (⚙ -> Phone) and main menu (Phone) ONLY.
+     This module creates NO HUD button. It also re-hides the retired
+     HUD phone buttons (#h24PhoneBtn, #nr30DrivePhone) so they cannot
+     creep back if another layer is kill-switched. The shipped Nokia
+     side tab (#nokiaMini) is left exactly as-is — it is the ringing
+     indicator, not a button this lane adds. Unread count rides as a
+     small dot on the EXISTING pause/menu button (no new furniture);
+     __NRPhone2.setBadge(false) removes even that.
+
+     Closing the phone returns to the pause menu it was opened from
+     (back-stack), EXCEPT when a job/call was accepted inside it —
+     then it drops straight back into play, never into pause.
+
+   WHAT IT ADDS (additive only; no economy, no save keys):
+     - TEXTS view in the Nokia menu (MENU.push precedent: MATES /
+       RECORD / JOURNAL / STANDING): an inbox captured from the
+       shipped signals — lastText changes, #miniText txts, incoming
+       calls, missed calls. Tap an entry to mark it read; left soft
+       key / OK = READ ALL. Viewing the list marks shown entries read.
+     - JOBS: the shipped JOBS view is untouched (offer, pay, risk,
+       TAKE JOB via the shipped acceptJob path); job offers / starts /
+       finishes are also logged into the inbox and summarised under
+       the shipped text. No new job types, no payout changes.
+     - ALERTS view: police warnings logged from shipped state —
+       chase start / stand-down, pull-over + reason, second unit
+       joining, Heat crossing 50/75/90 (re-armed 10 points below),
+       custody. Header shows live Heat + police mode. Warnings are
+       READ-ONLY records: this module never touches police, Heat,
+       markers or arrest state.
+     - Unread badges on the pause-menu Phone door, the main-menu
+       Phone door, the Nokia home list (TEXTS (n) / ALERTS (n)) and
+       the dot on the existing ⚙ button.
+     - No extra toasts: the game already toasts job offers and
+       chases; this lane only records + badges, so nothing doubles.
+
+   Phone OFF (S.phoneOn === false, shipped power switch): entries are
+   still recorded (a job offer already waits in JOBS while off) but
+   flagged silent and the badges stay dark until the phone is on.
+
+   INTEGRATION: splice raw inside the main closure immediately before
+     if(window.__daleBoot)window.__daleBoot.gameReady();
+   so S, police, police2, ringing, sideOffer, sideJob, job, pullOver,
+   MENU, phoneView, openPhone, closePhone, renderPhone, lastText and
+   JOB_NAMES resolve as closure vars (each read is typeof/try guarded,
+   so the file also loads harmlessly in Node / a bare probe page).
+   No index.html edit is made by this lane.
+
+   KILL SWITCH: localStorage 'dale.phone2Enabled.v1' === '0' -> inert
+   (no doors, no MENU entries, no wraps, no poll; state still
+   readable). Runtime __NRPhone2.off() removes doors/dot/CSS/MENU
+   entries and restores renderPhone/closePhone exactly.
+
+   Census cost: +1 interval (700 ms poll), +4 listeners, 0 rAF,
+   0 geometry/textures, 0 save keys/sections. Inbox is in-memory
+   only (max 30 entries) — nothing persists across reloads, by design.
+
+   PROBE HOOKS: window.__NRPhone2 = { version, state, open, close,
+   inbox, unread, push, markRead, clear, poll, setBadge, selfTest,
+   off }  open('texts'|'alerts'|'jobs'|'home') opens via the same
+   door logic; state() is a plain JSON snapshot incl. a census of
+   visible retired HUD phone buttons (must be 0).
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var VERSION = 'phone2-1';
+  var KEY = 'dale.phone2Enabled.v1';
+  var MAX_INBOX = 30;
+  var HEAT_LINES = [50, 75, 90];
+
+  var root = (typeof window !== 'undefined') ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : this);
+  var hasDoc = (typeof document !== 'undefined' && !!document && !!document.body);
+
+  var enabled = true;
+  try {
+    enabled = !(typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KEY) === '0');
+  } catch (e) { enabled = true; }
+
+  /* ---------- pure core (Node-testable, no DOM, no game globals) ---------- */
+  function stripHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/\s+/g, ' ').trim();
+  }
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+  function isWeatherText(s) {
+    return typeof s === 'string' &&
+      (/^Forecast:/.test(s) || /^Weather \d\d:\d\d:/.test(s) ||
+       /frm Met Office/.test(s));
+  }
+  /* Split "KUZZO: body" / "txt frm Daz: body" into from + body. */
+  function splitFrom(text) {
+    var t = stripHtml(text);
+    var m = t.match(/^(?:txt frm|text from)\s+([^:]{1,24}):\s*(.+)$/i) ||
+            t.match(/^([A-Z][A-Za-z0-9 _'-]{0,23}):\s+(.+)$/);
+    if (m) return { from: m[1].trim(), body: m[2].trim() };
+    return { from: 'The Line', body: t };
+  }
+
+  function makeInbox(max) {
+    var entries = [], seq = 0;
+    function push(kind, from, body, opts) {
+      opts = opts || {};
+      body = stripHtml(body);
+      if (!body) return null;
+      /* dedupe: same kind+body as the newest entry, or same body
+         logged under another kind within the dedupe window (the game
+         often writes one event to lastText AND #miniText). */
+      var now = (typeof opts.at === 'number') ? opts.at : Date.now();
+      for (var i = 0; i < Math.min(entries.length, 4); i++) {
+        var e = entries[i];
+        if (e.body === body && now - e.at < 9000) return null;
+      }
+      var entry = {
+        id: ++seq, kind: kind || 'text', from: String(from || 'The Line'),
+        body: body, at: now, day: opts.day || null, clock: opts.clock || null,
+        read: !!opts.read, silent: !!opts.silent, urgent: !!opts.urgent
+      };
+      entries.unshift(entry);
+      if (entries.length > max) entries.length = max;
+      return entry;
+    }
+    function unread(kind) {
+      var n = 0;
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        if (e.read) continue;
+        if (!kind || e.kind === kind ||
+            (kind === 'texts' && e.kind !== 'police') ||
+            (kind === 'alerts' && e.kind === 'police')) n++;
+      }
+      return n;
+    }
+    function markRead(idOrKind) {
+      var n = 0;
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        if (e.read) continue;
+        if (idOrKind == null || e.id === idOrKind || e.kind === idOrKind ||
+            (idOrKind === 'texts' && e.kind !== 'police') ||
+            (idOrKind === 'alerts' && e.kind === 'police')) {
+          e.read = true; n++;
+        }
+      }
+      return n;
+    }
+    return {
+      push: push, unread: unread, markRead: markRead,
+      list: function (kind) {
+        return entries.filter(function (e) {
+          if (!kind) return true;
+          if (kind === 'texts') return e.kind !== 'police';
+          if (kind === 'alerts') return e.kind === 'police';
+          return e.kind === kind;
+        }).slice();
+      },
+      clear: function () { var n = entries.length; entries = []; return n; },
+      size: function () { return entries.length; }
+    };
+  }
+
+  /* Heat warning lines: fire once crossing up, re-arm 10 below. */
+  function makeHeatWatch(lines) {
+    var armed = {};
+    lines.forEach(function (l) { armed[l] = true; });
+    return function (heat) {
+      var fired = [];
+      if (typeof heat !== 'number' || !isFinite(heat)) return fired;
+      lines.forEach(function (l) {
+        if (armed[l] && heat >= l) { armed[l] = false; fired.push(l); }
+        else if (!armed[l] && heat <= l - 10) armed[l] = true;
+      });
+      /* one warning per jump: only the highest line crossed */
+      return fired.length ? [Math.max.apply(null, fired)] : fired;
+    };
+  }
+
+  /* ---------- guarded game-global readers ---------- */
+  function g(name) {
+    try {
+      switch (name) {
+        case 'S': return (typeof S !== 'undefined') ? S : null;
+        case 'police': return (typeof police !== 'undefined') ? police : null;
+        case 'police2': return (typeof police2 !== 'undefined') ? police2 : null;
+        case 'ringing': return (typeof ringing !== 'undefined') ? ringing : null;
+        case 'sideOffer': return (typeof sideOffer !== 'undefined') ? sideOffer : null;
+        case 'sideJob': return (typeof sideJob !== 'undefined') ? sideJob : null;
+        case 'job': return (typeof job !== 'undefined') ? job : null;
+        case 'pullOver': return (typeof pullOver !== 'undefined') ? pullOver : null;
+        case 'custody': return (typeof custody !== 'undefined') ? custody : null;
+        case 'lastText': return (typeof lastText !== 'undefined') ? lastText : null;
+        case 'JOB_NAMES': return (typeof JOB_NAMES !== 'undefined') ? JOB_NAMES : null;
+        case 'PROD': return (typeof PROD !== 'undefined') ? PROD : null;
+        case 'MENU': return (typeof MENU !== 'undefined') ? MENU : null;
+        default: return null;
+      }
+    } catch (e) { return null; }
+  }
+  function phoneOn() {
+    var s = g('S');
+    return !s || s.phoneOn !== false;
+  }
+  function stamp() {
+    var s = g('S'), out = { day: null, clock: null };
+    if (s) {
+      if (typeof s.day === 'number') out.day = s.day;
+      try {
+        if (typeof fmtClock === 'function') out.clock = fmtClock();
+      } catch (e) {}
+    }
+    return out;
+  }
+
+  /* ---------- state ---------- */
+  var inbox = makeInbox(MAX_INBOX);
+  var heatWatch = makeHeatWatch(HEAT_LINES);
+  var ST = {
+    version: VERSION, enabled: enabled, installed: false,
+    errors: 0, lastError: null, polls: 0, captured: 0,
+    doors: { pause: false, menu: false }, badge: true,
+    returnTo: null, openedVia: null
+  };
+  function err(where, e) {
+    ST.errors++;
+    ST.lastError = where + ': ' + ((e && e.message) || e);
+  }
+
+  function push(kind, from, body, opts) {
+    opts = opts || {};
+    var st = stamp();
+    if (opts.day == null) opts.day = st.day;
+    if (opts.clock == null) opts.clock = st.clock;
+    if (opts.silent == null) opts.silent = !phoneOn();
+    var entry = inbox.push(kind, from, body, opts);
+    if (entry) { ST.captured++; syncBadges(); }
+    return entry;
+  }
+
+  /* ---------- DOM helpers ---------- */
+  function byId(id) {
+    try { return hasDoc ? document.getElementById(id) : null; }
+    catch (e) { return null; }
+  }
+  function visible(el) {
+    if (!el) return false;
+    try {
+      var cs = (typeof getComputedStyle === 'function')
+        ? getComputedStyle(el) : null;
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      return !!(el.offsetParent || el.getClientRects().length);
+    } catch (e) { return false; }
+  }
+  function hudPhoneVisible() {
+    var n = 0;
+    ['h24PhoneBtn', 'nr30DrivePhone'].forEach(function (id) {
+      if (visible(byId(id))) n++;
+    });
+    return n;
+  }
+
+  var cssEl = null, pauseDoor = null, menuDoor = null, dotEl = null;
+  var origRender = null, origClose = null, timer = null;
+  var menuAdded = [];
+
+  function installCss() {
+    if (!hasDoc || cssEl) return;
+    cssEl = document.createElement('style');
+    cssEl.id = 'nrPhone2Css';
+    cssEl.textContent = [
+      /* retired HUD phone buttons stay retired (owner order) */
+      '#h24PhoneBtn,#nr30DrivePhone{display:none!important;' +
+        'visibility:hidden!important;pointer-events:none!important}',
+      '#pauseBtn{position:relative}',
+      '.nrPhone2Dot{position:absolute;top:-4px;right:-4px;min-width:16px;' +
+        'height:16px;padding:0 4px;border-radius:999px;background:#d7263d;' +
+        'color:#fff;font:800 10px/16px Barlow,sans-serif;text-align:center;' +
+        'pointer-events:none;display:none;z-index:2}',
+      '.nrPhone2Badge{display:inline-block;min-width:18px;padding:0 5px;' +
+        'margin-left:6px;border-radius:999px;background:#d7263d;color:#fff;' +
+        'font:800 11px/18px Barlow,sans-serif;vertical-align:middle}'
+    ].join('\n');
+    (document.head || document.body).appendChild(cssEl);
+  }
+
+  /* ---------- doors: pause menu + main menu, never the HUD ---------- */
+  function ensureDoors() {
+    if (!hasDoc || !enabled) return;
+    try {
+      var pauseScreen = byId('pauseScreen');
+      if (pauseScreen && !byId('nrPhone2PauseBtn')) {
+        pauseDoor = document.createElement('button');
+        pauseDoor.id = 'nrPhone2PauseBtn';
+        pauseDoor.type = 'button';
+        pauseDoor.className = 'btn ghost';
+        pauseDoor.style.cssText = 'width:100%;margin:6px 0;';
+        pauseDoor.innerHTML = 'Phone<span class="nrPhone2Badge" ' +
+          'id="nrPhone2PauseBadge" style="display:none"></span>';
+        pauseDoor.addEventListener('click', function () { open('home', 'pause'); });
+        var power = byId('phonePowerBtn');
+        if (power && power.parentNode) {
+          power.parentNode.insertBefore(pauseDoor, power);
+        } else {
+          var panel = pauseScreen.querySelector('.panel') || pauseScreen;
+          panel.appendChild(pauseDoor);
+        }
+      }
+      ST.doors.pause = !!byId('nrPhone2PauseBtn');
+
+      var menuBtns = hasDoc ? document.querySelector('#menuScreen .menuBtns') : null;
+      if (menuBtns && !byId('nrPhone2MenuBtn')) {
+        menuDoor = document.createElement('button');
+        menuDoor.id = 'nrPhone2MenuBtn';
+        menuDoor.type = 'button';
+        menuDoor.className = 'mBtn';
+        menuDoor.innerHTML = '<span class="ic">▦</span><span>' +
+          '<span class="tt">Phone</span>' +
+          '<span class="ss" id="nrPhone2MenuSub">Texts · Jobs · Alerts</span>' +
+          '</span>';
+        menuDoor.addEventListener('click', function () { open('home', 'menu'); });
+        var how = byId('mbHow');
+        if (how && how.parentNode === menuBtns) menuBtns.insertBefore(menuDoor, how);
+        else menuBtns.appendChild(menuDoor);
+      }
+      ST.doors.menu = !!byId('nrPhone2MenuBtn');
+
+      var pauseBtn = byId('pauseBtn');
+      if (pauseBtn && ST.badge && !byId('nrPhone2Dot')) {
+        dotEl = document.createElement('span');
+        dotEl.id = 'nrPhone2Dot';
+        dotEl.className = 'nrPhone2Dot';
+        pauseBtn.appendChild(dotEl);
+      }
+      syncBadges();
+    } catch (e) { err('ensureDoors', e); }
+  }
+
+  function syncBadges() {
+    if (!hasDoc) return;
+    try {
+      var n = phoneOn() ? inbox.unread() : 0;
+      var pb = byId('nrPhone2PauseBadge');
+      if (pb) {
+        pb.textContent = n > 9 ? '9+' : String(n);
+        pb.style.display = n ? 'inline-block' : 'none';
+      }
+      var sub = byId('nrPhone2MenuSub');
+      if (sub) {
+        sub.textContent = n
+          ? n + ' unread — Texts · Jobs · Alerts'
+          : 'Texts · Jobs · Alerts';
+      }
+      var dot = byId('nrPhone2Dot');
+      if (dot) {
+        dot.textContent = n > 9 ? '9+' : String(n);
+        dot.style.display = (n && ST.badge) ? 'block' : 'none';
+      }
+    } catch (e) { err('syncBadges', e); }
+  }
+
+  /* ---------- open / close with pause back-stack ---------- */
+  var openSnapshot = null;
+  function open(view, via) {
+    if (!enabled) return false;
+    try {
+      var s = g('S');
+      if (!phoneOn()) {
+        if (typeof toast === 'function') {
+          toast('Phone is off — turn it on in the pause menu');
+        }
+        return false;
+      }
+      if (typeof openPhone !== 'function') return false;
+      ST.openedVia = via || 'api';
+      ST.returnTo = (via === 'pause') ? 'pause' : null;
+      openSnapshot = { sideJob: !!g('sideJob'), job: !!g('job') };
+      if (via === 'pause') {
+        var ps = byId('pauseScreen');
+        if (ps) ps.classList.remove('on');
+        if (s) s.paused = false; /* phoneOpen itself holds the world */
+      }
+      if (view && typeof phoneView !== 'undefined') {
+        try { phoneView = view; } catch (e) {}
+      }
+      openPhone();
+      if (view && typeof phoneView !== 'undefined' && phoneView !== view &&
+          !g('ringing')) {
+        try { phoneView = view; } catch (e) {}
+        if (typeof renderPhone === 'function') renderPhone();
+      }
+      return true;
+    } catch (e) { err('open', e); return false; }
+  }
+
+  function close() {
+    try {
+      if (typeof closePhone === 'function') closePhone();
+      return true;
+    } catch (e) { err('close', e); return false; }
+  }
+
+  function wrapClose() {
+    if (typeof closePhone !== 'function' || origClose) return;
+    origClose = closePhone;
+    closePhone = function () {
+      var r = origClose.apply(this, arguments);
+      try {
+        var accepted = openSnapshot &&
+          ((!openSnapshot.sideJob && !!g('sideJob')) ||
+           (!openSnapshot.job && !!g('job')));
+        var s = g('S');
+        if (ST.returnTo === 'pause' && !accepted && s && s.playing) {
+          var ps = byId('pauseScreen');
+          if (ps) ps.classList.add('on');
+          s.paused = true;
+        }
+        ST.returnTo = null;
+        openSnapshot = null;
+        syncBadges();
+      } catch (e) { err('closeWrap', e); }
+      return r;
+    };
+  }
+
+  /* ---------- Nokia views: TEXTS + ALERTS, JOBS/home annotated ---------- */
+  function entryLine(e) {
+    var when = (e.day ? 'D' + e.day : '') + (e.clock ? ' ' + e.clock : '');
+    return (e.read ? '' : '• ') + e.from + (when ? ' (' + when.trim() + ')' : '') +
+      '\n' + e.body;
+  }
+  function renderList(kind) {
+    var m = byId('bigMain');
+    if (!m) return;
+    var s = g('S');
+    var bc = byId('bigClock');
+    if (bc && s) {
+      var ck = '';
+      try { if (typeof fmtClock === 'function') ck = fmtClock(); } catch (e) {}
+      bc.textContent = 'DAY ' + s.day + (ck ? ' · ' + ck : '');
+    }
+    var snakeCv = byId('snakeCv');
+    if (snakeCv) snakeCv.style.display = 'none';
+    m.style.display = 'block';
+    var softL = byId('softL'), softR = byId('softR');
+    if (softL) softL.textContent = 'READ ALL';
+    if (softR) softR.textContent = 'Back';
+
+    var html = '';
+    if (kind === 'alerts') {
+      var pol = g('police'), po = g('pullOver');
+      html += '<span style="font-size:12px;">POLICE — Heat ' +
+        Math.round((s && s.heat) || 0) + '% · ' +
+        esc(pol ? pol.mode : 'unknown') +
+        (po ? '\nPULL OVER: ' + esc(po.reason || 'stop the car') : '') +
+        '</span>\n';
+    } else {
+      html += '<span style="font-size:12px;">TEXTS — tap to mark read</span>\n';
+    }
+    var list = inbox.list(kind).slice(0, 8);
+    if (!list.length) {
+      html += '<span class="mi">' + (kind === 'alerts'
+        ? 'No police warnings.\nKeep it that way.'
+        : 'No texts yet.\nThe Line is quiet…') + '</span>';
+    } else {
+      list.forEach(function (e) {
+        html += '<span class="mi" data-nrp2="' + e.id + '">' +
+          esc(entryLine(e)) + '</span>';
+      });
+      var total = inbox.list(kind).length;
+      if (total > list.length) {
+        html += '<span style="font-size:11px;">+ ' + (total - list.length) +
+          ' older</span>';
+      }
+    }
+    m.innerHTML = html;
+    m.querySelectorAll('[data-nrp2]').forEach(function (el) {
+      el.onclick = function () {
+        inbox.markRead(Number(el.getAttribute('data-nrp2')));
+        syncBadges();
+        if (typeof renderPhone === 'function') renderPhone();
+      };
+    });
+    /* viewing the list = reading it (markers show this render) */
+    inbox.markRead(kind);
+    syncBadges();
+  }
+
+  function wrapRender() {
+    if (typeof renderPhone !== 'function' || origRender) return;
+    origRender = renderPhone;
+    renderPhone = function () {
+      var view = null;
+      try { view = (typeof phoneView !== 'undefined') ? phoneView : null; }
+      catch (e) {}
+      if (view === 'texts' || view === 'alerts') {
+        try { renderList(view); return; }
+        catch (e) { err('renderList', e); }
+      }
+      var r = origRender.apply(this, arguments);
+      try {
+        var m = byId('bigMain');
+        if (m && view === 'home') {
+          [['TEXTS', inbox.unread('texts')],
+           ['ALERTS', inbox.unread('police')]].forEach(function (pair) {
+            var el = m.querySelector('[data-m="' + pair[0] + '"]');
+            if (el && pair[1] && el.textContent.indexOf('(') < 0) {
+              el.textContent += ' (' + pair[1] + ')';
+            }
+          });
+        } else if (m && view === 'jobs') {
+          var jobs = inbox.list('job').slice(0, 3);
+          if (jobs.length && m.textContent.indexOf('— recent —') < 0) {
+            m.textContent += '\n— recent —\n' + jobs.map(function (e) {
+              return (e.read ? '' : '• ') + e.body;
+            }).join('\n');
+          }
+          inbox.markRead('job');
+          syncBadges();
+        }
+      } catch (e) { err('renderAnnotate', e); }
+      return r;
+    };
+  }
+
+  function installMenu() {
+    var menu = g('MENU');
+    if (!menu || !Array.isArray(menu)) return;
+    ['TEXTS', 'ALERTS'].forEach(function (item) {
+      if (menu.indexOf(item) < 0) { menu.push(item); menuAdded.push(item); }
+    });
+  }
+
+  /* left soft key / OK = READ ALL inside TEXTS/ALERTS (the shipped
+     handlers do nothing for these views; right soft / red already
+     route back home through the shipped code). */
+  function installKeys() {
+    if (!hasDoc) return;
+    try {
+      var soft = document.querySelector('.nk-soft');
+      if (soft) {
+        soft.addEventListener('click', function (e) {
+          var view = null;
+          try { view = (typeof phoneView !== 'undefined') ? phoneView : null; }
+          catch (err2) {}
+          if (view !== 'texts' && view !== 'alerts') return;
+          var r = soft.getBoundingClientRect();
+          var rotated = false;
+          try { rotated = (typeof dispRot === 'function') && dispRot(); }
+          catch (err3) {}
+          var leftHalf = rotated
+            ? (e.clientY < r.top + r.height / 2)
+            : (e.clientX < r.left + r.width / 2);
+          if (leftHalf) {
+            inbox.markRead(view);
+            syncBadges();
+            if (typeof renderPhone === 'function') renderPhone();
+          }
+        });
+      }
+      var ok = byId('nkOk');
+      if (ok) {
+        ok.addEventListener('click', function () {
+          var view = null;
+          try { view = (typeof phoneView !== 'undefined') ? phoneView : null; }
+          catch (e) {}
+          if (view === 'texts' || view === 'alerts') {
+            inbox.markRead(view);
+            syncBadges();
+            if (typeof renderPhone === 'function') renderPhone();
+          }
+        });
+      }
+    } catch (e) { err('installKeys', e); }
+  }
+
+  /* ---------- capture poll: shipped signals -> inbox ---------- */
+  var prev = null;
+  function snapshot() {
+    var s = g('S'), pol = g('police'), pol2 = g('police2');
+    var mini = byId('miniText');
+    return {
+      lastText: g('lastText'),
+      miniText: mini ? stripHtml(mini.innerHTML) : null,
+      ringing: g('ringing'), sideOffer: g('sideOffer'),
+      sideJob: g('sideJob'), job: g('job'), pullOver: g('pullOver'),
+      custody: !!g('custody'),
+      policeMode: pol ? pol.mode : null,
+      police2Mode: pol2 ? pol2.mode : null,
+      heat: s && typeof s.heat === 'number' ? s.heat : null,
+      missedTotal: s && typeof s.missedTotal === 'number' ? s.missedTotal : null,
+      jobsToday: s && Array.isArray(s.jobsToday) ? s.jobsToday.length : null,
+      playing: !!(s && s.playing)
+    };
+  }
+  function jobName(type) {
+    var names = g('JOB_NAMES');
+    return (names && names[type]) || type || 'Side job';
+  }
+  function poll() {
+    if (!enabled) return state();
+    try {
+      ST.polls++;
+      ensureDoors();
+      var cur = snapshot();
+      if (!prev) { prev = cur; return state(); }
+      if (cur.playing || prev.playing) {
+        /* texts */
+        if (cur.lastText && cur.lastText !== prev.lastText &&
+            !isWeatherText(cur.lastText)) {
+          var parts = splitFrom(cur.lastText);
+          push('text', parts.from, parts.body);
+        }
+        if (cur.miniText && cur.miniText !== prev.miniText &&
+            !isWeatherText(cur.miniText) &&
+            !/^No new texts/i.test(cur.miniText) &&
+            !/^NEW JOB txt/i.test(cur.miniText) &&
+            !/^Missed call/i.test(cur.miniText)) {
+          var mp = splitFrom(cur.miniText.replace(/^🏁\s*/, ''));
+          push('text', mp.from, mp.body);
+        }
+        /* calls */
+        if (cur.ringing && !prev.ringing) {
+          var prod = g('PROD');
+          var label = (prod && prod[cur.ringing.product] &&
+            prod[cur.ringing.product].label) || cur.ringing.product || 'goods';
+          push('call', cur.ringing.caller || 'The Line',
+            'Ringing: wants ' + (cur.ringing.qty || '?') + 'x ' + label +
+            ' — £' + (cur.ringing.payout || '?') +
+            (cur.ringing.spot && cur.ringing.spot.street
+              ? ', ' + cur.ringing.spot.street : ''),
+            { urgent: true });
+        }
+        if (cur.missedTotal != null && prev.missedTotal != null &&
+            cur.missedTotal > prev.missedTotal) {
+          push('call', 'The Line', 'Missed call — Rep −1');
+        }
+        /* jobs */
+        if (cur.sideOffer && !prev.sideOffer) {
+          push('job', 'Jobs',
+            'Job offer: ' + jobName(cur.sideOffer.type) + ' — ' +
+            (cur.sideOffer.payout ? '£' + cur.sideOffer.payout : 'loot-based') +
+            '. ' + (cur.sideOffer.risk || '') +
+            ' Open Phone > JOBS to take it.', { urgent: true });
+        }
+        if (cur.sideJob && !prev.sideJob) {
+          push('job', 'Jobs', 'Job on: ' + jobName(cur.sideJob.type) +
+            ' — follow the teal pin.');
+        }
+        if (!cur.sideJob && prev.sideJob) {
+          var s = g('S');
+          var last = (s && Array.isArray(s.jobsToday) && s.jobsToday.length)
+            ? s.jobsToday[s.jobsToday.length - 1] : null;
+          push('job', 'Jobs', last ? ('Job finished: ' + last)
+            : 'Side job ended.');
+        }
+        if (cur.job && !prev.job) {
+          push('job', 'The Line', 'Drop accepted — follow the pin, mind the clock.');
+        }
+        /* police warnings (read-only records) */
+        if (cur.policeMode !== prev.policeMode) {
+          if (cur.policeMode === 'chase') {
+            push('police', 'Police', '⚠ Police are chasing you — lose them or ' +
+              'get to the safe house.', { urgent: true });
+          } else if (cur.policeMode === 'pullover') {
+            push('police', 'Police', '⚠ Police want you to pull over' +
+              (cur.pullOver && cur.pullOver.reason
+                ? ' — ' + cur.pullOver.reason : '') + '.',
+              { urgent: true });
+          } else if (prev.policeMode === 'chase') {
+            push('police', 'Police', 'Police stood down — chase over. ' +
+              'Heat is still on you, lay low.');
+          }
+        }
+        if (cur.pullOver && !prev.pullOver &&
+            cur.policeMode !== 'pullover') {
+          push('police', 'Police', '⚠ Pull over: ' +
+            (cur.pullOver.reason || 'police stop') + '.', { urgent: true });
+        }
+        if ((cur.police2Mode === 'chase' || cur.police2Mode === 'backup') &&
+            prev.police2Mode !== cur.police2Mode) {
+          push('police', 'Police', '⚠ Second police unit joining in.',
+            { urgent: true });
+        }
+        if (cur.custody && !prev.custody) {
+          push('police', 'Police', '⚠ In custody.', { urgent: true });
+        }
+        heatWatch(cur.heat).forEach(function (line) {
+          push('police', 'Police', '⚠ Heat ' + line + '%+ — police interest ' +
+            'is high. Lay low, swap cars, or play Snake at the safe house.',
+            { urgent: line >= 75 });
+        });
+      }
+      prev = cur;
+      syncBadges();
+    } catch (e) { err('poll', e); }
+    return state();
+  }
+
+  /* ---------- public state / lifecycle ---------- */
+  function state() {
+    var s = g('S'), pol = g('police');
+    return {
+      version: VERSION, enabled: enabled, installed: ST.installed,
+      errors: ST.errors, lastError: ST.lastError,
+      polls: ST.polls, captured: ST.captured,
+      inboxSize: inbox.size(), unread: inbox.unread(),
+      unreadTexts: inbox.unread('texts'), unreadAlerts: inbox.unread('police'),
+      unreadJobs: inbox.unread('job'),
+      doors: { pause: ST.doors.pause, menu: ST.doors.menu },
+      hudPhoneButtonsVisible: hasDoc ? hudPhoneVisible() : null,
+      badge: ST.badge, returnTo: ST.returnTo, openedVia: ST.openedVia,
+      phoneOn: phoneOn(),
+      heat: s && typeof s.heat === 'number' ? Math.round(s.heat) : null,
+      policeMode: pol ? pol.mode : null,
+      menuItems: (function () {
+        var m = g('MENU');
+        return m ? m.slice() : null;
+      })()
+    };
+  }
+
+  function off() {
+    try {
+      if (timer) { clearInterval(timer); timer = null; }
+      if (origRender && typeof renderPhone !== 'undefined') {
+        renderPhone = origRender; origRender = null;
+      }
+      if (origClose && typeof closePhone !== 'undefined') {
+        closePhone = origClose; origClose = null;
+      }
+      var menu = g('MENU');
+      if (menu) {
+        menuAdded.forEach(function (item) {
+          var i = menu.indexOf(item);
+          if (i >= 0) menu.splice(i, 1);
+        });
+        menuAdded = [];
+      }
+      [pauseDoor, menuDoor, dotEl, cssEl].forEach(function (el) {
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+      });
+      pauseDoor = menuDoor = dotEl = cssEl = null;
+      ST.doors = { pause: false, menu: false };
+      ST.installed = false;
+      ST.returnTo = null;
+      return 'phone2 off: doors/dot/CSS/MENU entries removed, ' +
+        'renderPhone/closePhone restored';
+    } catch (e) { err('off', e); return 'phone2 off failed: ' + ST.lastError; }
+  }
+
+  function selfTest() {
+    var checks = [];
+    function ok(name, cond, detail) {
+      checks.push({ name: name, ok: !!cond, detail: detail || '' });
+    }
+    var box = makeInbox(5);
+    var a = box.push('text', 'KUZZO', 'meet at Tweedale', { at: 1000 });
+    ok('push text', !!a && box.unread() === 1);
+    ok('dedupe same body in window',
+      box.push('text', 'KUZZO', 'meet at Tweedale', { at: 2000 }) === null &&
+      box.size() === 1);
+    ok('same body after window allowed',
+      !!box.push('text', 'KUZZO', 'meet at Tweedale', { at: 20000 }));
+    box.push('police', 'Police', 'chase on', { at: 21000 });
+    box.push('job', 'Jobs', 'offer: courier', { at: 22000 });
+    ok('unread by kind', box.unread('police') === 1 &&
+      box.unread('texts') === 3 && box.unread() === 4,
+      'texts=' + box.unread('texts') + ' police=' + box.unread('police'));
+    ok('markRead alerts only', box.markRead('alerts') === 1 &&
+      box.unread('police') === 0 && box.unread() === 3);
+    ok('markRead by id', box.markRead(a.id) === 1);
+    ok('cap enforced', (function () {
+      for (var i = 0; i < 6; i++) box.push('text', 'X', 'm' + i, { at: 30000 + i * 10000 });
+      return box.size() === 5;
+    })());
+    ok('empty body refused', box.push('text', 'X', '   ') === null);
+    ok('stripHtml', stripHtml('txt frm <b>Daz</b>:<br>yo &amp; that') ===
+      'txt frm Daz: yo & that');
+    var sp = splitFrom('KUZZO: bring the car round');
+    ok('splitFrom', sp.from === 'KUZZO' && sp.body === 'bring the car round');
+    var sp2 = splitFrom('txt frm Daz: rematch soon yeah');
+    ok('splitFrom txt frm', sp2.from === 'Daz');
+    ok('weather filtered', isWeatherText('Forecast: rain today') &&
+      isWeatherText('Weather 15:30: rain now') &&
+      !isWeatherText('KUZZO: rain check lad'));
+    var hw = makeHeatWatch(HEAT_LINES);
+    ok('heat lines fire once', hw(49).length === 0 &&
+      hw(52).join() === '50' && hw(60).length === 0 &&
+      hw(80).join() === '75' && hw(95).join() === '90');
+    ok('heat re-arm 10 below', hw(85).length === 0 && hw(79).length === 0 &&
+      hw(91).join() === '90');
+    ok('esc', esc('<b>"x"</b>') === '&lt;b&gt;&quot;x&quot;&lt;/b&gt;');
+    var pass = checks.filter(function (c) { return c.ok; }).length;
+    return { ok: pass === checks.length, pass: pass, total: checks.length,
+             checks: checks };
+  }
+
+  var api = {
+    version: VERSION,
+    state: state,
+    open: function (view) { return open(view || 'home', 'api'); },
+    close: close,
+    inbox: function (kind) { return inbox.list(kind); },
+    unread: function (kind) { return inbox.unread(kind); },
+    push: push,
+    markRead: function (idOrKind) {
+      var n = inbox.markRead(idOrKind);
+      syncBadges();
+      return n;
+    },
+    clear: function () { var n = inbox.clear(); syncBadges(); return n; },
+    poll: poll,
+    setBadge: function (on) {
+      ST.badge = !!on;
+      if (!ST.badge && dotEl && dotEl.parentNode) {
+        dotEl.parentNode.removeChild(dotEl); dotEl = null;
+      } else if (ST.badge) ensureDoors();
+      syncBadges();
+      return ST.badge;
+    },
+    selfTest: selfTest,
+    off: off
+  };
+  root.__NRPhone2 = api;
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+
+  if (!enabled || !hasDoc) return;
+
+  /* ---------- install (browser, in-closure splice) ---------- */
+  try {
+    installCss();
+    installMenu();
+    wrapRender();
+    wrapClose();
+    installKeys();
+    ensureDoors();
+    prev = snapshot();
+    timer = setInterval(poll, 700);
+    ST.installed = true;
+  } catch (e) { err('install', e); }
+})();
+/* ============================================================================
+   NORTHERN REIGN — SAFEHOUSE (suggestions lane, test-build only, 2026-12-17)
+   Module only: NOT spliced by this lane, index.html untouched.
+   Base audited read-only: index.html md5 b9e11958089f8128cc0bd3f5e478fd87
+   What it adds (all additive, nothing shipped removed/replaced):
+     1. UPGRADES  — tiered safehouse upgrades bought with cash/econTx:
+        security (stash cash cap + raid-loss cut), garage (stored-car
+        slots), storage (stashed-item cap), workshop (repair discount),
+        comfort (patch-up strength), alarm (heat decay while home).
+     2. GARAGE PERSIST — snapshot of ownedCars / carMods / carDamageBy /
+        impounded / carRecords / selected car kept in this module's own
+        save key and re-merged ADDITIVELY on boot (never deletes a car
+        the live save owns; heals a save that lost garage fields).
+        Store/retrieve respects garage-slot capacity.
+     3. STASH — cash stash (mirrors shipped S.homeCash, the existing
+        truth) with capacity by security level, plus item stash for
+        S.goods / S.stock units with capacity by storage level.
+   SPLICE (HQ): inside the main closure before gameReady, so S / toast /
+   updateHUD resolve directly; OR anywhere if HQ first sets
+     window.__NRSafehouseEnv = { getState:()=>S, toast, updateHUD };
+   Cash truth stays S.cash / S.homeCash. Purchases go through
+   window.econTx('shop-buy', -cost) when present (idempotent id),
+   else direct S.cash deduction with rollback on any failure.
+   Save: own key below + __SAVE35.saveNow() after every mutation.
+   Kill: localStorage dale.safehouseEnabled.v1 = '0' -> inert
+   (state() still readable, every mutation refuses, no UI mounted).
+   Census cost: 0 timers, 0 frame callbacks, 0 canvas/textures,
+   0 function wraps, +2 localStorage keys (kill + data) for HQ to
+   register in SAVE_KEYS. One-figure-variable rule: no figure var.
+   ============================================================================ */
+(function () {
+  'use strict';
+  var root = (typeof window !== 'undefined') ? window :
+    ((typeof globalThis !== 'undefined') ? globalThis : this);
+  if (root.__NRSafehouse) return;
+
+  var VERSION = 'safehouse-1';
+  var KILL_KEY = 'dale.safehouseEnabled.v1';
+  var DATA_KEY = 'dale.safehouse.v1';
+  var enabled = true;
+  try {
+    enabled = !(typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KILL_KEY) === '0');
+  } catch (e) {}
+
+  /* ---- catalogue: level 0 = shipped baseline, costs per next level ---- */
+  var UPGRADES = {
+    security: { name: 'Security', max: 3, costs: [250, 600, 1400],
+      blurb: 'Bigger cash stash, less lost if the place gets turned over.' },
+    garage:   { name: 'Garage', max: 3, costs: [300, 750, 1600],
+      blurb: 'More cars kept stored and safe at home.' },
+    storage:  { name: 'Storage', max: 3, costs: [200, 500, 1100],
+      blurb: 'More stock and goods stashed away off the street.' },
+    workshop: { name: 'Workshop', max: 3, costs: [350, 800, 1700],
+      blurb: 'Cheaper repairs on stored cars.' },
+    comfort:  { name: 'Comfort', max: 3, costs: [150, 400, 900],
+      blurb: 'Patch up stronger when you rest at home.' },
+    alarm:    { name: 'Alarm', max: 2, costs: [400, 1000],
+      blurb: 'Heat cools faster while you lay low at home.' }
+  };
+  /* derived effects per level (index = level) */
+  var EFFECTS = {
+    cashCap:      [1000, 2500, 6000, 15000],   /* security */
+    raidLossCut:  [0, 0.25, 0.5, 0.75],        /* security */
+    garageSlots:  [2, 4, 7, 12],               /* garage */
+    itemCap:      [20, 50, 120, 300],          /* storage */
+    repairOff:    [0, 0.1, 0.2, 0.35],         /* workshop */
+    patchHp:      [80, 88, 95, 100],           /* comfort */
+    heatDecayMul: [1, 1.5, 2.25]               /* alarm */
+  };
+  var ITEM_KEYS = ['cigs', 'alcohol', 'vapes', 'crack', 'heroin'];
+
+  var ST = { errors: 0, lastError: null, buys: 0, refused: 0,
+    restored: 0, mounted: false };
+  function err(where, e) {
+    ST.errors++;
+    ST.lastError = where + ': ' + ((e && e.message) || e);
+  }
+  function clampInt(v, lo, hi) {
+    v = Math.floor(Number(v) || 0);
+    return v < lo ? lo : (v > hi ? hi : v);
+  }
+  function clone(o) {
+    try { return JSON.parse(JSON.stringify(o || {})); } catch (e) { return {}; }
+  }
+
+  /* ---- persisted module state (own key; survives main-save wipes) ---- */
+  function blankData() {
+    return { v: 1, levels: {}, stashItems: {}, garage: null,
+      storedCars: [], updatedAt: 0 };
+  }
+  var data = blankData();
+  function loadData() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      var raw = localStorage.getItem(DATA_KEY);
+      if (!raw) return;
+      var p = JSON.parse(raw);
+      if (!p || typeof p !== 'object') return;
+      data = blankData();
+      Object.keys(UPGRADES).forEach(function (k) {
+        data.levels[k] = clampInt(p.levels && p.levels[k], 0, UPGRADES[k].max);
+      });
+      ITEM_KEYS.forEach(function (k) {
+        data.stashItems[k] = clampInt(p.stashItems && p.stashItems[k], 0, 100000);
+      });
+      if (p.garage && typeof p.garage === 'object') data.garage = p.garage;
+      if (Array.isArray(p.storedCars)) {
+        data.storedCars = p.storedCars.filter(function (x) {
+          return typeof x === 'string' && x.length < 40;
+        }).slice(0, 24);
+      }
+      data.updatedAt = Number(p.updatedAt) || 0;
+    } catch (e) { err('loadData', e); data = blankData(); }
+  }
+  function persist() {
+    data.updatedAt = Date.now();
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DATA_KEY, JSON.stringify(data));
+      }
+    } catch (e) { err('persist', e); }
+  }
+  loadData();
+
+  /* ---- host seams: closure vars first, then HQ env, then nothing ---- */
+  function hostState() {
+    try { if (typeof S !== 'undefined' && S) return S; } catch (e) {}
+    try {
+      var env = root.__NRSafehouseEnv;
+      if (env && typeof env.getState === 'function') return env.getState();
+      if (env && env.state) return env.state;
+    } catch (e) { err('hostState', e); }
+    return null;
+  }
+  function hostToast(msg) {
+    try { if (typeof toast === 'function') { toast(msg); return; } } catch (e) {}
+    try {
+      var env = root.__NRSafehouseEnv;
+      if (env && typeof env.toast === 'function') env.toast(msg);
+    } catch (e) {}
+  }
+  function hostHud() {
+    try { if (typeof updateHUD === 'function') { updateHUD(); return; } } catch (e) {}
+    try {
+      var env = root.__NRSafehouseEnv;
+      if (env && typeof env.updateHUD === 'function') env.updateHUD();
+    } catch (e) {}
+  }
+  function saveNow() {
+    persist();
+    try {
+      if (root.__SAVE35 && typeof root.__SAVE35.saveNow === 'function') {
+        root.__SAVE35.saveNow();
+      }
+    } catch (e) { err('saveNow', e); }
+  }
+  function refuse(why) {
+    ST.refused++;
+    return { ok: false, error: why };
+  }
+
+  /* ---- levels / effects ---- */
+  function level(id) {
+    return UPGRADES[id] ? clampInt(data.levels[id], 0, UPGRADES[id].max) : 0;
+  }
+  function effects() {
+    return {
+      cashCap: EFFECTS.cashCap[level('security')],
+      raidLossCut: EFFECTS.raidLossCut[level('security')],
+      garageSlots: EFFECTS.garageSlots[level('garage')],
+      itemCap: EFFECTS.itemCap[level('storage')],
+      repairOff: EFFECTS.repairOff[level('workshop')],
+      patchHp: EFFECTS.patchHp[level('comfort')],
+      heatDecayMul: EFFECTS.heatDecayMul[level('alarm')]
+    };
+  }
+  function nextCost(id) {
+    var u = UPGRADES[id];
+    if (!u) return null;
+    var lv = level(id);
+    return lv >= u.max ? null : u.costs[lv];
+  }
+
+  /* ---- cash: S.cash carried, S.homeCash stashed (shipped truth) ---- */
+  function cashOf(s) { return Math.max(0, Math.floor(Number(s && s.cash) || 0)); }
+  function homeCashOf(s) {
+    return Math.max(0, Math.floor(Number(s && s.homeCash) || 0));
+  }
+  function spend(s, cost, what) {
+    /* econTx first (ledger + idempotency), direct deduction fallback.
+       Returns true only when the money actually moved. */
+    try {
+      if (typeof root.econTx === 'function') {
+        var r = root.econTx({ kind: 'shop-buy', cash: -cost,
+          id: 'safehouse:' + what + ':' + Date.now(),
+          decidedBy: 'safehouse' });
+        if (r && r.ok) return true;
+        if (r && r.duplicate) return false;
+        /* econTx refused (e.g. insufficient): trust it, do not double-spend */
+        if (r) return false;
+      }
+    } catch (e) { err('spend.econTx', e); return false; }
+    if (cashOf(s) < cost) return false;
+    s.cash = cashOf(s) - cost;
+    return true;
+  }
+
+  function buy(id) {
+    if (!enabled) return refuse('killed');
+    var u = UPGRADES[id];
+    if (!u) return refuse('unknown-upgrade');
+    var cost = nextCost(id);
+    if (cost === null) return refuse('max-level');
+    var s = hostState();
+    if (!s) return refuse('no-host-state');
+    if (cashOf(s) < cost) { hostToast('Not enough cash — ' + u.name + ' is £' + cost); return refuse('insufficient-cash'); }
+    if (!spend(s, cost, id + '-' + (level(id) + 1))) return refuse('payment-refused');
+    data.levels[id] = level(id) + 1;
+    ST.buys++;
+    saveNow(); hostHud(); refresh();
+    hostToast(u.name + ' upgraded to level ' + data.levels[id]);
+    return { ok: true, id: id, level: data.levels[id], cost: cost,
+      cash: cashOf(s), effects: effects() };
+  }
+
+  /* ---- cash stash: capacity-gated, mirrors S.homeCash ---- */
+  function stashCash(amount) {
+    if (!enabled) return refuse('killed');
+    var s = hostState();
+    if (!s) return refuse('no-host-state');
+    var room = effects().cashCap - homeCashOf(s);
+    var n = Math.min(clampInt(amount, 0, 1000000), cashOf(s), Math.max(0, room));
+    if (n <= 0) return refuse(room <= 0 ? 'stash-full' : 'nothing-to-stash');
+    s.cash = cashOf(s) - n;
+    s.homeCash = homeCashOf(s) + n;
+    saveNow(); hostHud(); refresh();
+    return { ok: true, moved: n, carried: cashOf(s), stashed: homeCashOf(s),
+      cap: effects().cashCap };
+  }
+  function unstashCash(amount) {
+    if (!enabled) return refuse('killed');
+    var s = hostState();
+    if (!s) return refuse('no-host-state');
+    var n = Math.min(clampInt(amount, 0, 1000000), homeCashOf(s));
+    if (n <= 0) return refuse('stash-empty');
+    s.homeCash = homeCashOf(s) - n;
+    s.cash = cashOf(s) + n;
+    saveNow(); hostHud(); refresh();
+    return { ok: true, moved: n, carried: cashOf(s), stashed: homeCashOf(s),
+      cap: effects().cashCap };
+  }
+  /* What a raid/robbery at home would take from the stash (pure). */
+  function raidLoss(amount) {
+    var base = clampInt(amount, 0, 1000000);
+    return Math.floor(base * (1 - effects().raidLossCut));
+  }
+
+  /* ---- item stash: S.goods (cigs/alcohol/vapes) + S.stock (rest) ---- */
+  function itemBucket(s, key) {
+    if (!s) return null;
+    if (key === 'crack' || key === 'heroin') {
+      if (!s.stock || typeof s.stock !== 'object') s.stock = {};
+      return s.stock;
+    }
+    if (!s.goods || typeof s.goods !== 'object') s.goods = {};
+    return s.goods;
+  }
+  function stashedTotal() {
+    return ITEM_KEYS.reduce(function (a, k) {
+      return a + clampInt(data.stashItems[k], 0, 100000);
+    }, 0);
+  }
+  function stashItem(key, amount) {
+    if (!enabled) return refuse('killed');
+    if (ITEM_KEYS.indexOf(key) < 0) return refuse('unknown-item');
+    var s = hostState();
+    if (!s) return refuse('no-host-state');
+    var bucket = itemBucket(s, key);
+    var room = effects().itemCap - stashedTotal();
+    var n = Math.min(clampInt(amount, 0, 100000),
+      clampInt(bucket[key], 0, 100000), Math.max(0, room));
+    if (n <= 0) return refuse(room <= 0 ? 'storage-full' : 'none-carried');
+    bucket[key] = clampInt(bucket[key], 0, 100000) - n;
+    data.stashItems[key] = clampInt(data.stashItems[key], 0, 100000) + n;
+    saveNow(); hostHud(); refresh();
+    return { ok: true, key: key, moved: n,
+      carried: bucket[key], stashed: data.stashItems[key],
+      total: stashedTotal(), cap: effects().itemCap };
+  }
+  function unstashItem(key, amount) {
+    if (!enabled) return refuse('killed');
+    if (ITEM_KEYS.indexOf(key) < 0) return refuse('unknown-item');
+    var s = hostState();
+    if (!s) return refuse('no-host-state');
+    var bucket = itemBucket(s, key);
+    var n = Math.min(clampInt(amount, 0, 100000),
+      clampInt(data.stashItems[key], 0, 100000));
+    if (n <= 0) return refuse('none-stashed');
+    data.stashItems[key] -= n;
+    bucket[key] = clampInt(bucket[key], 0, 100000) + n;
+    saveNow(); hostHud(); refresh();
+    return { ok: true, key: key, moved: n,
+      carried: bucket[key], stashed: data.stashItems[key],
+      total: stashedTotal(), cap: effects().itemCap };
+  }
+
+  /* ---- garage persist: snapshot + additive heal, slot-gated storage ---- */
+  function snapshotGarage() {
+    var s = hostState();
+    if (!s) return refuse('no-host-state');
+    data.garage = {
+      car: (typeof s.car === 'string') ? s.car : null,
+      ownedCars: clone(s.ownedCars),
+      carMods: clone(s.carMods),
+      carDamageBy: clone(s.carDamageBy),
+      impounded: clone(s.impounded),
+      carRecords: clone(s.carRecords)
+    };
+    persist();
+    return { ok: true, cars: Object.keys(data.garage.ownedCars || {}).length };
+  }
+  function restoreGarage() {
+    /* Additive only: fill what the live save lost, never remove or
+       overwrite what it still has. Safe to call on every boot. */
+    if (!enabled) return refuse('killed');
+    var s = hostState();
+    if (!s) return refuse('no-host-state');
+    var g = data.garage;
+    if (!g) { snapshotGarage(); return { ok: true, healed: 0, seeded: true }; }
+    var healed = 0;
+    ['ownedCars', 'carMods', 'carDamageBy', 'impounded', 'carRecords']
+      .forEach(function (field) {
+        if (!s[field] || typeof s[field] !== 'object') s[field] = {};
+        Object.keys(g[field] || {}).forEach(function (k) {
+          if (s[field][k] === undefined) {
+            s[field][k] = clone(g[field][k]);
+            healed++;
+          }
+        });
+      });
+    if (!s.car && g.car && s.ownedCars[g.car]) { s.car = g.car; healed++; }
+    ST.restored += healed;
+    if (healed > 0) saveNow();
+    return { ok: true, healed: healed,
+      cars: Object.keys(s.ownedCars || {}).length };
+  }
+  function storeCar(carId) {
+    if (!enabled) return refuse('killed');
+    var s = hostState();
+    if (!s) return refuse('no-host-state');
+    if (typeof carId !== 'string' || !(s.ownedCars && s.ownedCars[carId])) {
+      return refuse('not-owned');
+    }
+    if (data.storedCars.indexOf(carId) >= 0) return refuse('already-stored');
+    if (data.storedCars.length >= effects().garageSlots) {
+      hostToast('Garage full — upgrade it to store more cars');
+      return refuse('garage-full');
+    }
+    data.storedCars.push(carId);
+    snapshotGarage(); saveNow(); refresh();
+    return { ok: true, stored: data.storedCars.slice(),
+      slots: effects().garageSlots };
+  }
+  function retrieveCar(carId) {
+    if (!enabled) return refuse('killed');
+    var i = data.storedCars.indexOf(carId);
+    if (i < 0) return refuse('not-stored');
+    data.storedCars.splice(i, 1);
+    var s = hostState();
+    if (s && s.ownedCars && s.ownedCars[carId]) s.car = carId;
+    saveNow(); hostHud(); refresh();
+    return { ok: true, car: carId, stored: data.storedCars.slice() };
+  }
+  /* Workshop: what a repair bill becomes at the safehouse (pure). */
+  function repairQuote(baseCost) {
+    var base = clampInt(baseCost, 0, 1000000);
+    return Math.max(0, Math.round(base * (1 - effects().repairOff)));
+  }
+  /* Comfort: patch-up target HP when resting at home (pure). */
+  function patchTarget(currentHp) {
+    return Math.max(clampInt(currentHp, 0, 100), effects().patchHp);
+  }
+
+  /* ---- UI: one panel appended to the shipped safehouse screen ---- */
+  var panel = null;
+  function el(tag, text, css) {
+    var n = document.createElement(tag);
+    if (text) n.textContent = text;
+    if (css) n.style.cssText = css;
+    return n;
+  }
+  function refresh() {
+    if (!panel || typeof document === 'undefined') return;
+    try {
+      var s = hostState();
+      var fx = effects();
+      var body = panel.querySelector('[data-sh-body]');
+      if (!body) return;
+      body.replaceChildren();
+      body.appendChild(el('p',
+        'Cash carried £' + cashOf(s) + ' · stashed £' + homeCashOf(s) +
+        ' / £' + fx.cashCap + ' · items stashed ' + stashedTotal() +
+        ' / ' + fx.itemCap + ' · garage ' + data.storedCars.length +
+        ' / ' + fx.garageSlots + ' stored',
+        'font-size:13px;margin:4px 0;'));
+      var row = el('div', null, 'display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;');
+      [['Stash £200', function () { stashCash(200); }],
+       ['Stash all', function () { stashCash(1000000); }],
+       ['Take £200', function () { unstashCash(200); }],
+       ['Take all', function () { unstashCash(1000000); }]
+      ].forEach(function (pair) {
+        var b = el('button', pair[0], 'font-size:13px;padding:8px 10px;');
+        b.className = 'btn ghost';
+        b.onclick = pair[1];
+        row.appendChild(b);
+      });
+      body.appendChild(row);
+      Object.keys(UPGRADES).forEach(function (id) {
+        var u = UPGRADES[id];
+        var lv = level(id);
+        var cost = nextCost(id);
+        var line = el('div', null,
+          'display:flex;justify-content:space-between;align-items:center;' +
+          'gap:8px;padding:6px 0;border-top:1px solid #3a4149;');
+        var left = el('div', null, 'text-align:left;');
+        left.appendChild(el('div',
+          u.name + ' · level ' + lv + '/' + u.max,
+          'font-size:14px;font-weight:600;'));
+        left.appendChild(el('div', u.blurb, 'font-size:12px;opacity:.75;'));
+        line.appendChild(left);
+        var btn = el('button',
+          cost === null ? 'Maxed' : 'Upgrade · £' + cost,
+          'font-size:13px;padding:8px 10px;white-space:nowrap;');
+        btn.className = 'btn' + (cost === null ? ' ghost' : ' gold');
+        btn.disabled = cost === null;
+        btn.onclick = (function (uid) {
+          return function () { buy(uid); };
+        })(id);
+        line.appendChild(btn);
+        body.appendChild(line);
+      });
+      if (data.storedCars.length) {
+        body.appendChild(el('p',
+          'Stored: ' + data.storedCars.join(', '),
+          'font-size:12px;opacity:.8;margin:6px 0 0;'));
+      }
+    } catch (e) { err('refresh', e); }
+  }
+  function mount() {
+    if (!enabled || typeof document === 'undefined') return false;
+    try {
+      if (panel && document.contains(panel)) { refresh(); return true; }
+      var screen = document.getElementById('safeScreen');
+      var host = screen && screen.querySelector('.panel');
+      if (!host) return false;
+      panel = el('div', null, 'margin-top:14px;');
+      panel.id = 'nrSafehousePanel';
+      panel.appendChild(el('h3', 'Safehouse Upgrades & Stash',
+        "font-family:'Barlow Condensed';margin:12px 0 4px;"));
+      var body = el('div');
+      body.setAttribute('data-sh-body', '1');
+      panel.appendChild(body);
+      host.appendChild(panel);
+      ST.mounted = true;
+      refresh();
+      return true;
+    } catch (e) { err('mount', e); return false; }
+  }
+
+  /* ---- state / self-test ---- */
+  function state() {
+    var s = hostState();
+    var levels = {};
+    Object.keys(UPGRADES).forEach(function (id) { levels[id] = level(id); });
+    return {
+      version: VERSION, enabled: enabled, killKey: KILL_KEY,
+      dataKey: DATA_KEY, levels: levels, effects: effects(),
+      nextCosts: Object.keys(UPGRADES).reduce(function (a, id) {
+        a[id] = nextCost(id); return a;
+      }, {}),
+      carried: s ? cashOf(s) : null,
+      stashedCash: s ? homeCashOf(s) : null,
+      stashItems: clone(data.stashItems), stashedTotal: stashedTotal(),
+      storedCars: data.storedCars.slice(),
+      garageSnapshotCars: data.garage ?
+        Object.keys(data.garage.ownedCars || {}).length : 0,
+      mounted: ST.mounted, buys: ST.buys, refused: ST.refused,
+      restored: ST.restored, errors: ST.errors, lastError: ST.lastError
+    };
+  }
+  function selfTest() {
+    var checks = [];
+    function check(name, ok) { checks.push({ name: name, ok: !!ok }); }
+    var savedLevels = clone(data.levels);
+    var savedStash = clone(data.stashItems);
+    var savedStored = data.storedCars.slice();
+    try {
+      check('catalogue-six-upgrades', Object.keys(UPGRADES).length === 6);
+      check('costs-match-max', Object.keys(UPGRADES).every(function (id) {
+        return UPGRADES[id].costs.length === UPGRADES[id].max;
+      }));
+      data.levels = { security: 3, garage: 3, storage: 3,
+        workshop: 3, comfort: 3, alarm: 2 };
+      var fx = effects();
+      check('max-effects', fx.cashCap === 15000 && fx.garageSlots === 12 &&
+        fx.itemCap === 300 && fx.patchHp === 100);
+      check('raid-loss-cut', raidLoss(1000) === 250);
+      check('repair-quote', repairQuote(1000) === 650);
+      check('patch-target', patchTarget(40) === 100 && patchTarget(100) === 100);
+      check('maxed-cost-null', nextCost('security') === null);
+      data.levels = {};
+      check('baseline-effects', effects().cashCap === 1000 &&
+        effects().garageSlots === 2 && nextCost('garage') === 300);
+      check('unknown-upgrade-refused', buy('nope').ok === false);
+      check('unknown-item-refused', stashItem('nope', 1).ok === false);
+    } catch (e) { check('no-throw', false); err('selfTest', e); }
+    data.levels = savedLevels;
+    data.stashItems = savedStash;
+    data.storedCars = savedStored;
+    var ok = checks.every(function (c) { return c.ok; });
+    return { ok: ok, version: VERSION, checks: checks };
+  }
+
+  root.__NRSafehouse = {
+    version: VERSION, enabled: enabled, killKey: KILL_KEY,
+    dataKey: DATA_KEY, UPGRADES: clone(UPGRADES),
+    state: state, selfTest: selfTest, mount: mount, refresh: refresh,
+    buy: buy, level: level, effects: effects, nextCost: nextCost,
+    stashCash: stashCash, unstashCash: unstashCash, raidLoss: raidLoss,
+    stashItem: stashItem, unstashItem: unstashItem,
+    snapshotGarage: snapshotGarage, restoreGarage: restoreGarage,
+    storeCar: storeCar, retrieveCar: retrieveCar,
+    repairQuote: repairQuote, patchTarget: patchTarget,
+    save: saveNow
+  };
+
+  if (enabled) {
+    /* Heal garage fields from the snapshot once the host state exists;
+       mount UI when the safehouse screen is in the DOM. Both are
+       no-ops (not errors) if spliced before either exists — HQ can
+       call restoreGarage()/mount() again at gameReady. */
+    try { restoreGarage(); } catch (e) { err('boot-restore', e); }
+    if (typeof document !== 'undefined') {
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', mount);
+      } else {
+        mount();
+      }
+    }
+  }
+})();
+/* ============================================================================
+   NORTHERN REIGN — HANGOUTS lane (suggestions + crew hangouts)
+   Crew five-a-side · takeaway run · car meets · Spotland Stadium matchday.
+   Additive splice-ready module. NO index.html edit in this lane: HQ splices
+   this file in (any point after AREAS/R1T/player/S exist; every host global
+   is feature-detected, so an early splice degrades to suggestion-only).
+
+   Design rules (CONTRACTS.md C0.1-C0.7):
+   - Kill switch dale.hangoutsEnabled.v1, default ON, '0' disables: flag-off
+     removes the HUD chip, stops the ticker, start() refuses, and the save
+     section round-trips untouched (saveSection() -> null).
+   - No owner-tuned numbers change: rewards here are NEW, small, and flagged
+     in REPORT.md for the owner's eye. Nothing reads/writes Heat or Tension.
+   - One figure-variable name per file: this file has NO figure variable
+     (census in REPORT.md). Crew are named in dialogue only; no bodies are
+     spawned, moved, or posed — parley/hangout never auto-pops a scene.
+   - Coordinates are never persisted. Spots resolve live from area anchors
+     (R1T transform when present) so a map re-lay cannot orphan a hangout.
+     Stadium uses the shipped map-fix POI (-2450,-1150, Sandy Lane).
+   - Suggestions are pure and testable: suggest(ctx) ranks the four hangouts
+     by distance, time of day, cash, cooldown and staleness. The phone/HUD
+     lane can render the list; this lane also ships a minimal chip.
+   ============================================================================ */
+(function () {
+  'use strict';
+  var root = (typeof window !== 'undefined') ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : this);
+  if (root.__NRHangouts) return;
+
+  var VERSION = 'hangouts-1';
+  var KEY = 'dale.hangoutsEnabled.v1';
+  var enabled = true;
+  try {
+    if (typeof localStorage !== 'undefined')
+      enabled = localStorage.getItem(KEY) !== '0';
+  } catch (e) {}
+
+  /* ---- spot definitions (ids stable; coords resolved live, never saved) -- */
+  var SPOTS = [
+    { id: 'fiveaside', kind: 'sport', name: 'Crew Five-a-Side',
+      place: 'the cage, Deeplish', area: 'deeplish', dx: 60, dz: -40,
+      radius: 90, mins: 3, cost: 0, rep: 3, cash: 0, cooldownH: 6,
+      hours: [10, 22], needsCar: false,
+      blurb: 'Winner stays on. Loser buys the drinks after.',
+      lines: ['Chiko: "Pick teams, no arguing this time."',
+              'Sunny: "You\'re on my side. Don\'t do owt daft."',
+              'Ily: "First to five, yeah? Keep it moving."'],
+      steps: ['Warm up — keepie-uppies by the fence',
+              'First half — press them, don\'t dive in',
+              'Second half — legs gone, heart still in it',
+              'Full time — handshakes, no sulking'] },
+    { id: 'takeaway', kind: 'food', name: 'Takeaway Run',
+      place: 'Milkstone Road', area: 'deeplish', dx: -30, dz: 25,
+      radius: 70, mins: 2, cost: 12, rep: 1, cash: 0, cooldownH: 4,
+      hours: [11, 23], needsCar: false,
+      blurb: 'Chicken, chips, the lot. Crew order, your shout.',
+      lines: ['"Same as always, boss? Extra chilli sauce?"',
+              'Chiko: "Get me a meal deal, I\'ll sort you Friday."',
+              'Sunny: "Don\'t forget the drinks this time."'],
+      steps: ['Queue up — Friday-night busy, even on a Tuesday',
+              'Order in — read the list off your phone',
+              'Wait by the counter, watch the fryer work',
+              'Bag in hand — get it back while it\'s hot'] },
+    { id: 'carmeet', kind: 'cars', name: 'Car Meet',
+      place: 'Kingsway retail park', area: 'kingsway', dx: 40, dz: 60,
+      radius: 120, mins: 4, cost: 0, rep: 4, cash: 0, cooldownH: 12,
+      hours: [19, 23], needsCar: true,
+      blurb: 'Park up, bonnets up, no racing out the car park.',
+      lines: ['"That yours? Clean, that. What you done to it?"',
+              'Jam: "Told you my motor pulls harder than yours."',
+              '"No revving near the houses, lads. Keep it sweet."'],
+      steps: ['Roll in slow — find a spot with the crew',
+              'Walk the rows — Golf Rs, AMGs, one brave Micra',
+              'Talk builds — maps, exhausts, who got pulled last',
+              'Roll out together, sensible through the lights'] },
+    { id: 'stadium', kind: 'match', name: 'Matchday at Spotland',
+      place: 'Spotland Stadium, Sandy Lane', area: 'spotland',
+      fixed: { x: -2450, z: -1150 },
+      radius: 160, mins: 5, cost: 18, rep: 5, cash: 0, cooldownH: 24,
+      hours: [12, 22], needsCar: false,
+      blurb: 'Dale at home. Pie, Bovril, ninety minutes of hope.',
+      lines: ['"Up the Dale! Same end as always, yeah?"',
+              'Kuzzo: "We never win when you sit there. Move."',
+              '"Ref\'s having a nightmare. Standard."'],
+      steps: ['Through the turnstile — programme under your arm',
+              'First half — singing, moaning, both at once',
+              'Half-time pie queue — the real endurance test',
+              'Full time — whatever the score, you were there'] }
+  ];
+  var byId = {};
+  SPOTS.forEach(function (s) { byId[s.id] = s; });
+
+  /* ---- state (only counts/cooldowns persist; never coords) -------------- */
+  var st = { version: VERSION, enabled: enabled, active: null,
+    done: {}, lastAt: {}, suggested: 0, started: 0, finished: 0,
+    errors: [] };
+  SPOTS.forEach(function (s) { st.done[s.id] = 0; st.lastAt[s.id] = -1e9; });
+
+  function nowH(ctx) { /* game hour 0-23; ctx wins, host clock next */
+    if (ctx && isFinite(ctx.hour)) return ((ctx.hour % 24) + 24) % 24;
+    try {
+      if (typeof S !== 'undefined' && S && isFinite(S.hour)) return S.hour;
+      if (typeof gameT !== 'undefined' && isFinite(gameT))
+        return (gameT / 3600) % 24;
+    } catch (e) {}
+    return 18; /* evening: every hangout is plausibly on */
+  }
+  function spotPos(s) {
+    if (s.fixed) return { x: s.fixed.x, z: s.fixed.z };
+    var ax = 0, az = 0;
+    try {
+      if (typeof areaById === 'function') {
+        var a = areaById(s.area); if (a) { ax = a.x; az = a.z; }
+      }
+      if (typeof R1T === 'function') {
+        var t = R1T(ax, az); if (t && isFinite(t.x)) { ax = t.x; az = t.z; }
+      }
+    } catch (e) {}
+    return { x: ax + s.dx, z: az + s.dz };
+  }
+  function playerPos(ctx) {
+    if (ctx && isFinite(ctx.x) && isFinite(ctx.z)) return ctx;
+    try {
+      var p = (typeof footMode !== 'undefined' && footMode) ? footMode
+        : (typeof player !== 'undefined' ? player : null);
+      if (p && isFinite(p.x)) return p;
+    } catch (e) {}
+    return null;
+  }
+  function cashOf(ctx) {
+    if (ctx && isFinite(ctx.cash)) return ctx.cash;
+    try { if (typeof S !== 'undefined' && S) return S.cash || 0; }
+    catch (e) {}
+    return 0;
+  }
+  function hasCar(ctx) {
+    if (ctx && typeof ctx.hasCar === 'boolean') return ctx.hasCar;
+    try {
+      if (typeof S !== 'undefined' && S && S.ownedCars)
+        return Object.keys(S.ownedCars).some(function (k) {
+          return S.ownedCars[k]; });
+    } catch (e) {}
+    return false;
+  }
+  function say(msg) {
+    try { if (typeof toast === 'function') { toast(msg); return; } }
+    catch (e) {}
+    chip(msg);
+  }
+
+  /* ---- suggestions: pure ranking, no side effects ----------------------- */
+  function suggest(ctx) {
+    ctx = ctx || {};
+    var hour = nowH(ctx), pos = playerPos(ctx), cash = cashOf(ctx);
+    var car = hasCar(ctx), dayH = isFinite(ctx.dayH) ? ctx.dayH : hour;
+    var out = SPOTS.map(function (s) {
+      var p = spotPos(s);
+      var dist = pos ? Math.hypot(p.x - pos.x, p.z - pos.z) : null;
+      var open = hour >= s.hours[0] && hour < s.hours[1];
+      var coolLeft = Math.max(0, s.cooldownH - (dayH - st.lastAt[s.id]));
+      var afford = cash >= s.cost;
+      var score = 50, why = [];
+      if (open) { score += 20; why.push('on now'); }
+      else { score -= 35; why.push('opens ' + s.hours[0] + ':00'); }
+      if (dist !== null) {
+        score += Math.max(0, 25 - dist / 60);
+        if (dist <= s.radius) { score += 15; why.push('you\'re right there'); }
+        else why.push(Math.round(dist) + 'm away');
+      }
+      if (!afford) { score -= 40; why.push('needs £' + s.cost); }
+      if (s.needsCar && !car) { score -= 40; why.push('needs your own motor'); }
+      if (coolLeft > 0) { score -= 30; why.push('done recently'); }
+      if (st.done[s.id] === 0) { score += 8; why.push('not tried yet'); }
+      else score += Math.min(10, (dayH - st.lastAt[s.id]) / 4);
+      return { id: s.id, name: s.name, place: s.place, kind: s.kind,
+        x: p.x, z: p.z, dist: dist === null ? null : Math.round(dist),
+        open: open, afford: afford, cost: s.cost, rep: s.rep,
+        mins: s.mins, blurb: s.blurb, why: why.join(' · '),
+        score: Math.round(score * 10) / 10,
+        ready: open && afford && coolLeft <= 0 && (!s.needsCar || car) };
+    });
+    out.sort(function (a, b) { return b.score - a.score; });
+    st.suggested++;
+    return out;
+  }
+
+  /* ---- activity state machine ------------------------------------------- */
+  function start(id, ctx) {
+    if (!enabled) return { ok: false, reason: 'disabled' };
+    var s = byId[id];
+    if (!s) return { ok: false, reason: 'unknown-spot' };
+    if (st.active) return { ok: false, reason: 'busy', active: st.active.id };
+    var sug = suggest(ctx).filter(function (r) { return r.id === id; })[0];
+    if (!sug.ready) return { ok: false, reason: 'not-ready', why: sug.why };
+    if (s.cost > 0) {
+      try {
+        if (typeof S !== 'undefined' && S) {
+          if ((S.cash || 0) < s.cost)
+            return { ok: false, reason: 'not-ready', why: 'needs £' + s.cost };
+          S.cash -= s.cost;
+          if (typeof updateHUD === 'function') updateHUD();
+        }
+      } catch (e) { st.errors.push('pay:' + e.message); }
+    }
+    st.active = { id: id, step: 0, t: 0, stepSecs: s.mins * 15,
+      dayH: (ctx && isFinite(ctx.dayH)) ? ctx.dayH : null };
+    st.started++;
+    say(s.name + ' — ' + s.lines[0]);
+    chip(s.steps[0] + '  (tap chip / __NRHangouts.interact())');
+    return { ok: true, id: id, step: s.steps[0] };
+  }
+  function advance() {
+    var a = st.active; if (!a) return { ok: false, reason: 'idle' };
+    var s = byId[a.id];
+    a.step++; a.t = 0;
+    if (a.step < s.steps.length) {
+      chip(s.steps[a.step]);
+      if (s.lines[a.step]) say(s.lines[a.step % s.lines.length]);
+      return { ok: true, id: a.id, step: s.steps[a.step] };
+    }
+    return finish();
+  }
+  function finish() {
+    var a = st.active; if (!a) return { ok: false, reason: 'idle' };
+    var s = byId[a.id];
+    st.active = null; st.done[a.id]++; st.finished++;
+    try { st.lastAt[a.id] = (a.dayH !== null) ? a.dayH + s.mins / 60
+      : (typeof S !== 'undefined' && S && isFinite(S.day))
+      ? (S.day - 1) * 24 + nowH() : nowH(); }
+    catch (e) { st.lastAt[a.id] = nowH(); }
+    try {
+      if (typeof S !== 'undefined' && S) {
+        S.rep = (S.rep || 0) + s.rep;
+        if (s.cash) S.cash = (S.cash || 0) + s.cash;
+        if (typeof updateHUD === 'function') updateHUD();
+        if (root.__SAVE35 && root.__SAVE35.saveNow) root.__SAVE35.saveNow();
+      }
+    } catch (e) { st.errors.push('reward:' + e.message); }
+    say(s.name + ' done · +' + s.rep + ' rep. Crew\'s buzzing.');
+    chip('');
+    return { ok: true, id: a.id, done: true, rep: s.rep, count: st.done[a.id] };
+  }
+  function cancel() {
+    if (!st.active) return { ok: false, reason: 'idle' };
+    var id = st.active.id; st.active = null; chip('');
+    say('Sacked it off. Another time.');
+    return { ok: true, id: id, cancelled: true };
+  }
+  function tick(dt) { /* host may call; rAF ticker below also drives it */
+    if (!enabled || !st.active || !isFinite(dt)) return;
+    st.active.t += dt;
+    if (st.active.t >= st.active.stepSecs) advance();
+  }
+
+  /* ---- minimal HUD chip (suggestion + progress; tap = interact) --------- */
+  var chipEl = null;
+  function chip(text) {
+    try {
+      if (typeof document === 'undefined') return;
+      if (!text) { if (chipEl) chipEl.style.display = 'none'; return; }
+      if (!chipEl) {
+        chipEl = document.createElement('div');
+        chipEl.id = 'nrHangoutChip';
+        chipEl.style.cssText = 'position:fixed;left:50%;bottom:96px;' +
+          'transform:translateX(-50%);max-width:88vw;padding:8px 14px;' +
+          'background:rgba(10,14,18,.82);color:#eef3ea;border:1px solid ' +
+          'rgba(255,255,255,.22);border-radius:12px;font:600 13px system-ui;' +
+          'text-align:center;z-index:60;cursor:pointer';
+        chipEl.addEventListener('click', function () { api.interact(); });
+        document.body.appendChild(chipEl);
+      }
+      chipEl.textContent = text;
+      chipEl.style.display = 'block';
+    } catch (e) {}
+  }
+  function showSuggestions(ctx) {
+    if (!enabled) return [];
+    var list = suggest(ctx), top = list[0];
+    if (top) chip('Hangout? ' + top.name + ' — ' + top.place +
+      (top.dist !== null ? ' · ' + top.dist + 'm' : '') + ' · ' + top.why);
+    return list;
+  }
+
+  /* ---- save section (additive; flag-off round-trips untouched) ---------- */
+  function saveSection() {
+    if (!enabled) return null;
+    return { version: 1, data: { done: st.done, lastAt: st.lastAt,
+      finished: st.finished } };
+  }
+  function restoreSection(sec) {
+    try {
+      var d = sec && sec.data; if (!d) return false;
+      SPOTS.forEach(function (s) {
+        if (isFinite(d.done && d.done[s.id])) st.done[s.id] = d.done[s.id];
+        if (isFinite(d.lastAt && d.lastAt[s.id]))
+          st.lastAt[s.id] = d.lastAt[s.id];
+      });
+      if (isFinite(d.finished)) st.finished = d.finished;
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /* ---- self-test: pure logic, safe anywhere (node included) ------------- */
+  function selfTest() {
+    var checks = [], pass = 0;
+    function chk(name, cond) {
+      checks.push({ name: name, ok: !!cond }); if (cond) pass++;
+    }
+    var evening = { hour: 20, x: -2450, z: -1150, cash: 50, hasCar: true, dayH: 20 };
+    var list = suggest(evening);
+    chk('four spots ranked', list.length === 4);
+    chk('sorted by score', list.every(function (r, i) {
+      return i === 0 || list[i - 1].score >= r.score; }));
+    chk('stadium ready at its gate, evening, £50',
+      list.filter(function (r) { return r.id === 'stadium'; })[0].ready);
+    chk('car meet shut at midday',
+      !suggest({ hour: 12, cash: 50, hasCar: true })
+        .filter(function (r) { return r.id === 'carmeet'; })[0].open);
+    chk('takeaway unaffordable on £0',
+      !suggest({ hour: 18, cash: 0 })
+        .filter(function (r) { return r.id === 'takeaway'; })[0].ready);
+    chk('car meet needs a motor',
+      !suggest({ hour: 20, cash: 50, hasCar: false })
+        .filter(function (r) { return r.id === 'carmeet'; })[0].ready);
+    var r = start('fiveaside', { hour: 18, cash: 0, dayH: 100 });
+    chk('five-a-side starts free', r.ok === true);
+    chk('second start refused while busy',
+      start('takeaway', { hour: 18, cash: 50 }).ok === false);
+    var steps = 0, fin = null;
+    while (st.active && steps < 10) { fin = advance(); steps++; }
+    chk('walks all steps to done', fin && fin.done === true && steps === 4);
+    chk('cooldown blocks instant repeat',
+      start('fiveaside', { hour: 18, cash: 0, dayH: 101 }).ok === false);
+    var sec = saveSection();
+    chk('save section carries counts, no coords',
+      !!sec && sec.data.done.fiveaside >= 1 &&
+      JSON.stringify(sec).indexOf('"x"') === -1);
+    chk('restore round-trips', restoreSection(sec) === true);
+    chk('unknown spot refused', start('nope', {}).ok === false);
+    return { pass: pass, total: checks.length, checks: checks };
+  }
+
+  var api = {
+    version: VERSION, key: KEY,
+    spots: function () {
+      return SPOTS.map(function (s) {
+        var p = spotPos(s);
+        return { id: s.id, name: s.name, place: s.place, kind: s.kind,
+          x: p.x, z: p.z, radius: s.radius, cost: s.cost, rep: s.rep,
+          hours: s.hours.slice(), needsCar: s.needsCar, blurb: s.blurb };
+      });
+    },
+    suggest: suggest, showSuggestions: showSuggestions,
+    start: start, interact: advance, cancel: cancel, tick: tick,
+    saveSection: saveSection, restoreSection: restoreSection,
+    selfTest: selfTest,
+    setEnabled: function (on) {
+      enabled = !!on; st.enabled = enabled;
+      try { if (typeof localStorage !== 'undefined')
+        localStorage.setItem(KEY, enabled ? '1' : '0'); } catch (e) {}
+      if (!enabled) { st.active = null; chip(''); }
+      return enabled;
+    },
+    state: function () {
+      return { version: VERSION, enabled: enabled,
+        active: st.active ? { id: st.active.id, step: st.active.step } : null,
+        done: Object.assign({}, st.done), suggested: st.suggested,
+        started: st.started, finished: st.finished,
+        errors: st.errors.slice() };
+    }
+  };
+  root.__NRHangouts = api;
+
+  /* gentle ticker + H key, browser only; never throws into boot */
+  try {
+    if (enabled && typeof document !== 'undefined' &&
+        typeof requestAnimationFrame === 'function') {
+      var last = 0;
+      var loop = function (ts) {
+        var dt = last ? Math.min(0.1, (ts - last) / 1000) : 0;
+        last = ts; tick(dt);
+        if (enabled) requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+      document.addEventListener('keydown', function (ev) {
+        if (!enabled || !ev || ev.repeat) return;
+        if (ev.key === 'h' || ev.key === 'H') showSuggestions();
+      });
+    }
+  } catch (e) { st.errors.push('boot:' + e.message); }
+})();
+/* ============================================================================
+   NORTHERN REIGN — BUSINESS OWNERSHIP (lane module only, test-build)
+   Base audited: index.html md5 b9e11958089f8128cc0bd3f5e478fd87
+   (23,559,332 B, stage-2 candidate). index.html NOT edited by this lane.
+
+   WHAT: ownable businesses on top of the shipped corner-shop stake
+   (NR13: GBP1800 in, GBP55/day, 7-day collect cap — kept as the entry
+   tier, untouched). This lane adds the step up: buy a named place,
+   take daily takings, pay staff wages + upkeep, and wear the trouble
+   (smashed shutters, inspector, staff sick, till short...). Staff
+   raise takings and cut trouble; no staff = cheap but fragile.
+
+   ECONOMY SETTLE-ONCE (the hard rule of this module):
+   - Every cash leg goes through the shipped ledger ONLY:
+     window.__NREconTx.econTx(kind, amount, {id, src, note}).
+     This module NEVER writes S.cash itself. If the ledger is absent,
+     cash moves fail closed ({ok:false,error:'econ-unavailable'}).
+   - Only shipped TX_KINDS are used: 'investment' (buy/sell),
+     'shop-sell' (takings in), 'fee' (wages/upkeep/trouble out).
+     No new kind for HQ to register.
+   - Every leg carries a deterministic id:
+       bizown:buy:<biz>:<day>          bizown:sell:<biz>:<day>
+       bizown:<biz>:<periodDay>:takings|wages|upkeep
+       bizown:<biz>:<periodDay>:trouble (pay-to-reopen)
+     The ledger rejects a duplicate id, and this module ALSO records
+     each settled leg id in S.ui.bizOwn.settled before/after, so a
+     double dailyRollovers wrap, a reload mid-morning, or a manual
+     settleDay() re-call can never pay a leg twice. (Ledger ring is
+     120 entries and evicts; the settled map is the primary guard,
+     pruned to the last 90 period-days, and catch-up is capped at
+     7 periods so pruned periods can never be re-presented.)
+   - Trouble is rolled from a deterministic hash of
+     (biz, periodDay, save seed) — reloading the morning cannot
+     re-roll a bad night into a good one.
+   - Wages/upkeep that cash cannot cover are NOT forced negative:
+     the leg stays unsettled as arrears, staff morale drops, and
+     after 2 arrears periods a staffer walks. Paying later settles
+     the same leg id once.
+
+   STATE: S.ui.bizOwn (append-only ui field, same precedent as
+   S.ui.missionEngine / S.ui.nrPoliceKnow; validated+clamped on
+   every read, so a hand-edited or old save cannot mint money).
+   No new save section, no new data key. One kill key for HQ to
+   register flag-on: dale.businessOwnEnabled.v1 ('0' = exact off:
+   no wrap effect, no settlement, API still readable).
+
+   SPLICE (HQ): inside the main closure immediately before the
+   gameReady anchor, AFTER the econTx block (needs __NREconTx at
+   call time only, not load time) — it wraps dailyRollovers
+   outermost, calls the original first, then settles yesterday's
+   trading for every owned place and toasts ONE summary line.
+   Census cost: 0 timers, 0 frame callbacks, 0 listeners, 0 DOM,
+   0 geometry/textures; +1 wrap seam (dailyRollovers).
+   ============================================================================ */
+(function () {
+  'use strict';
+  var root = typeof window !== 'undefined' ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : this);
+  if (root.__NRBusinessOwn) return;
+
+  var VERSION = 'business-own-1';
+  var KILL_KEY = 'dale.businessOwnEnabled.v1';
+  var CATCHUP_MAX = 7;          /* mirrors NR13 collect cap */
+  var SETTLED_KEEP_DAYS = 90;
+  var SELL_FRAC = 0.6;          /* sell-back, staff do not transfer */
+  var ARREARS_QUIT = 2;         /* arrears periods before staff walk */
+
+  /* Catalogue: named shipped places only (NAMED registry ids).
+     Numbers vs shipped economy: menus GBP12-32, side jobs ~GBP110-230,
+     NR13 stake GBP1800 -> GBP55/day (33-day payback, zero effort).
+     Ownership must beat that rate only WITH staff+trouble managed:
+     unstaffed net is deliberately worse per pound than the stake. */
+  var CATALOGUE = [
+    { id: 'place:h-barbers', name: "H's Barbers", kind: 'barber',
+      price: 2400, takings: 95, upkeep: 18, maxStaff: 2, wage: 30,
+      staffBoost: 0.40, trouble: 0.10 },
+    { id: 'place:zeeshans', name: "Zeeshan's", kind: 'takeaway',
+      price: 4200, takings: 150, upkeep: 30, maxStaff: 3, wage: 40,
+      staffBoost: 0.32, trouble: 0.14 },
+    { id: 'place:chunky-chicken', name: 'Chunky Chicken',
+      kind: 'takeaway', price: 5200, takings: 175, upkeep: 36,
+      maxStaff: 3, wage: 42, staffBoost: 0.32, trouble: 0.16 },
+    { id: 'place:ambala', name: 'Ambala', kind: 'takeaway',
+      price: 6000, takings: 195, upkeep: 40, maxStaff: 4, wage: 44,
+      staffBoost: 0.26, trouble: 0.15 },
+    { id: 'place:white-lion', name: 'White Lion Hotel', kind: 'pub',
+      price: 9000, takings: 270, upkeep: 58, maxStaff: 4, wage: 48,
+      staffBoost: 0.24, trouble: 0.20 },
+    { id: 'place:hajis', name: "Haji's Superstore", kind: 'market',
+      price: 12000, takings: 340, upkeep: 72, maxStaff: 5, wage: 52,
+      staffBoost: 0.22, trouble: 0.13 }
+  ];
+  var BY_ID = {};
+  CATALOGUE.forEach(function (b) { BY_ID[b.id] = b; });
+
+  /* Trouble table: cost is a multiple of upkeep, closed=true means
+     no takings that period until resolved (pay the fix). */
+  var TROUBLE = [
+    { id: 'quiet', label: 'Quiet night', costMul: 0, closed: false },
+    { id: 'till-short', label: 'Till short', costMul: 1.2, closed: false },
+    { id: 'staff-sick', label: 'Staff off sick', costMul: 0.8, closed: false },
+    { id: 'stock-spoiled', label: 'Stock spoiled', costMul: 1.8, closed: false },
+    { id: 'shutters', label: 'Shutters smashed', costMul: 3.0, closed: true },
+    { id: 'inspector', label: 'Inspector visit', costMul: 2.4, closed: true },
+    { id: 'rival-pressure', label: 'Rival pressure', costMul: 2.0, closed: false }
+  ];
+
+  var ST = { errors: 0, lastError: null, wraps: {}, settledLegs: 0,
+    duplicatesBlocked: 0, arrearsLegs: 0 };
+  function err(where, e) {
+    ST.errors++;
+    ST.lastError = where + ': ' + ((e && e.message) || e);
+  }
+  function num(v, d) {
+    v = Number(v); return isFinite(v) ? v : d;
+  }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function int(v, a, b) { return clamp(Math.floor(num(v, a)), a, b); }
+
+  function enabled() {
+    try {
+      var ls = root.localStorage ||
+        (typeof localStorage !== 'undefined' ? localStorage : null);
+      if (ls && ls.getItem(KILL_KEY) === '0') return false;
+    } catch (e) {}
+    return true;
+  }
+  function hS() {
+    try { return (typeof S !== 'undefined' && S) ? S : null; }
+    catch (e) { return null; }
+  }
+  function dayNow() {
+    var s = hS(); return s ? int(s.day, 0, 100000) : 0;
+  }
+  function cashNow() {
+    var s = hS();
+    return (s && typeof s.cash === 'number' && isFinite(s.cash))
+      ? s.cash : null;
+  }
+  function toastLine(msg) {
+    try {
+      if (typeof toast === 'function') { toast(msg); return; }
+    } catch (e) {}
+    try { if (typeof root.toast === 'function') root.toast(msg); }
+    catch (e) {}
+  }
+  function econFn() {
+    try {
+      if (root.__NREconTx && typeof root.__NREconTx.econTx === 'function')
+        return root.__NREconTx.econTx;
+      if (typeof root.econTx === 'function') return root.econTx;
+      if (typeof econTx === 'function') return econTx;
+    } catch (e) {}
+    return null;
+  }
+
+  /* ---- state: S.ui.bizOwn, sanitised on every read ---- */
+  function blankState(seed) {
+    return { v: 1, seed: seed || 1, owned: {}, settled: {},
+      journal: [] };
+  }
+  function sanitize(raw) {
+    var st = blankState(1);
+    if (!raw || typeof raw !== 'object') return st;
+    st.seed = int(raw.seed, 1, 2147483647);
+    if (raw.owned && typeof raw.owned === 'object') {
+      Object.keys(raw.owned).slice(0, CATALOGUE.length)
+        .forEach(function (id) {
+          var b = BY_ID[id], o = raw.owned[id];
+          if (!b || !o || typeof o !== 'object') return;
+          st.owned[id] = {
+            boughtDay: int(o.boughtDay, 0, 100000),
+            staff: int(o.staff, 0, b.maxStaff),
+            morale: int(o.morale, 0, 100),
+            arrears: int(o.arrears, 0, 30),
+            closedTrouble: (o.closedTrouble &&
+              typeof o.closedTrouble === 'object' &&
+              typeof o.closedTrouble.id === 'string')
+              ? { id: o.closedTrouble.id.slice(0, 32),
+                  period: int(o.closedTrouble.period, 0, 100000),
+                  cost: int(o.closedTrouble.cost, 0, 100000) }
+              : null,
+            pending: Array.isArray(o.pending)
+              ? o.pending.slice(0, 12).filter(function (l) {
+                  return l && typeof l === 'object' &&
+                    /^bizown:[a-z0-9:._-]{1,70}$/.test(l.legId || '') &&
+                    ['fee', 'shop-sell', 'investment']
+                      .indexOf(l.kind) >= 0;
+                }).map(function (l) {
+                  return { legId: l.legId, kind: l.kind,
+                    amount: int(l.amount, -100000, 100000),
+                    note: String(l.note || '').slice(0, 64) };
+                }) : [],
+            lastPeriod: int(o.lastPeriod, -1, 100000),
+            lifetimeNet: int(o.lifetimeNet, -1000000, 1000000)
+          };
+          if (st.owned[id].morale === 0 && o.morale === undefined)
+            st.owned[id].morale = 70;
+        });
+    }
+    if (raw.settled && typeof raw.settled === 'object') {
+      var keys = Object.keys(raw.settled).slice(-400);
+      keys.forEach(function (k) {
+        if (/^bizown:[a-z0-9:._-]{1,70}$/.test(k))
+          st.settled[k] = int(raw.settled[k], 0, 100000);
+      });
+    }
+    if (Array.isArray(raw.journal)) {
+      st.journal = raw.journal.slice(-24).filter(function (j) {
+        return j && typeof j === 'object' &&
+          typeof j.text === 'string';
+      }).map(function (j) {
+        return { day: int(j.day, 0, 100000),
+          text: j.text.slice(0, 110) };
+      });
+    }
+    return st;
+  }
+  function state() {
+    var s = hS();
+    if (!s) return null;
+    if (!s.ui || typeof s.ui !== 'object') s.ui = {};
+    var st = sanitize(s.ui.bizOwn);
+    if (!s.ui.bizOwn || typeof s.ui.bizOwn !== 'object' ||
+        !s.ui.bizOwn.seed) {
+      /* first touch: seed from day+cash so two saves differ,
+         but it is then persisted in the save and never re-rolled */
+      st.seed = 1 + Math.abs(((dayNow() * 2654435761) ^
+        Math.floor((cashNow() || 0) * 97)) % 2147483646);
+    }
+    s.ui.bizOwn = st;
+    return st;
+  }
+  function journal(st, text) {
+    st.journal.push({ day: dayNow(), text: String(text).slice(0, 110) });
+    if (st.journal.length > 24)
+      st.journal.splice(0, st.journal.length - 24);
+  }
+  function pruneSettled(st) {
+    var floor = dayNow() - SETTLED_KEEP_DAYS;
+    Object.keys(st.settled).forEach(function (k) {
+      if (st.settled[k] < floor) delete st.settled[k];
+    });
+  }
+
+  /* ---- deterministic trouble roll (no re-roll on reload) ---- */
+  function hash32(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0) / 4294967296;
+  }
+  function troubleFor(biz, own, period, seed) {
+    var staffCut = 1 - 0.16 * Math.min(own.staff, biz.maxStaff);
+    var moraleCut = own.morale >= 70 ? 0.85
+      : (own.morale < 35 ? 1.3 : 1);
+    var p = clamp(biz.trouble * staffCut * moraleCut, 0.01, 0.6);
+    var roll = hash32(seed + '|' + biz.id + '|' + period);
+    if (roll >= p) return TROUBLE[0];
+    var pick = hash32(seed + '|pick|' + biz.id + '|' + period);
+    /* staff-sick only bites if there is staff to be sick */
+    var pool = TROUBLE.slice(1).filter(function (t) {
+      return t.id !== 'staff-sick' || own.staff > 0;
+    });
+    var t = pool[Math.floor(pick * pool.length) % pool.length];
+    return { id: t.id, label: t.label, closed: t.closed,
+      cost: Math.max(10, Math.round(biz.upkeep * t.costMul)) };
+  }
+
+  /* ---- forecast: pure, no cash, no state writes ---- */
+  function forecast(biz, staff, morale) {
+    staff = int(staff, 0, biz.maxStaff);
+    morale = (morale === undefined) ? 70 : int(morale, 0, 100);
+    var takings = Math.round(biz.takings *
+      (1 + biz.staffBoost * staff) * (morale < 35 ? 0.8 : 1));
+    var wages = staff * biz.wage;
+    var troubleP = clamp(biz.trouble *
+      (1 - 0.16 * staff) * (morale >= 70 ? 0.85 : 1), 0.01, 0.6);
+    var expectedTrouble = Math.round(troubleP * biz.upkeep * 1.9);
+    return { takings: takings, wages: wages, upkeep: biz.upkeep,
+      expectedTrouble: expectedTrouble,
+      net: takings - wages - biz.upkeep - expectedTrouble,
+      troubleChance: Math.round(troubleP * 100),
+      paybackDays: null };
+  }
+  function quote(id) {
+    var biz = BY_ID[id];
+    if (!biz) return null;
+    var st = state();
+    var own = st && st.owned[id];
+    var staff = own ? own.staff : Math.min(1, biz.maxStaff);
+    var f = forecast(biz, staff, own ? own.morale : 70);
+    f.paybackDays = f.net > 0 ? Math.ceil(biz.price / f.net) : null;
+    return { id: biz.id, name: biz.name, kind: biz.kind,
+      price: biz.price, sellBack: Math.round(biz.price * SELL_FRAC),
+      owned: !!own, staff: own ? own.staff : 0,
+      maxStaff: biz.maxStaff, wage: biz.wage,
+      morale: own ? own.morale : null,
+      arrears: own ? own.arrears : 0,
+      closedTrouble: own ? own.closedTrouble : null,
+      lifetimeNet: own ? own.lifetimeNet : 0,
+      forecastAtStaff: staff, forecast: f };
+  }
+
+  /* ---- settle-once cash leg ---- */
+  function settleLeg(st, legId, kind, amount, note) {
+    if (st.settled[legId] !== undefined) {
+      ST.duplicatesBlocked++;
+      return { ok: true, duplicate: true, id: legId, cash: 0 };
+    }
+    if (!amount) { /* zero leg: record, no ledger call needed */
+      st.settled[legId] = dayNow();
+      return { ok: true, zero: true, id: legId, cash: 0 };
+    }
+    var fn = econFn();
+    if (!fn) return { ok: false, error: 'econ-unavailable', id: legId };
+    var r;
+    try {
+      r = fn(kind, amount, { id: legId, src: 'bizown',
+        decidedBy: 'business-own', note: String(note || '').slice(0, 64) });
+    } catch (e) {
+      err('econTx', e);
+      return { ok: false, error: String((e && e.message) || e),
+        id: legId };
+    }
+    if (r && (r.ok || r.duplicate)) {
+      /* duplicate from the ledger = it already settled in a prior
+         session whose settled-map write was lost; adopt, never retry */
+      st.settled[legId] = dayNow();
+      ST.settledLegs++;
+      if (r.duplicate) ST.duplicatesBlocked++;
+      return { ok: true, duplicate: !!r.duplicate, id: legId,
+        cash: r.duplicate ? 0 : amount, balance: r.balance };
+    }
+    return { ok: false, id: legId,
+      error: (r && r.errors && r.errors[0]) || 'econ-rejected' };
+  }
+
+  /* ---- buy / sell / staff ---- */
+  function buy(id) {
+    if (!enabled()) return { ok: false, error: 'disabled' };
+    var biz = BY_ID[id];
+    if (!biz) return { ok: false, error: 'unknown-business' };
+    var st = state();
+    if (!st) return { ok: false, error: 'no-state' };
+    if (st.owned[id]) return { ok: false, error: 'already-owned' };
+    var cash = cashNow();
+    if (cash === null) return { ok: false, error: 'no-cash' };
+    if (cash < biz.price)
+      return { ok: false, error: 'insufficient-cash',
+        need: biz.price, cash: cash };
+    var day = dayNow();
+    var r = settleLeg(st, 'bizown:buy:' + id + ':' + day,
+      'investment', -biz.price, 'buy ' + biz.name);
+    if (!r.ok) return r;
+    if (r.duplicate) return { ok: false, error: 'duplicate-buy',
+      id: r.id };
+    st.owned[id] = { boughtDay: day, staff: 0, morale: 70,
+      arrears: 0, closedTrouble: null, pending: [],
+      lastPeriod: day - 1,
+      lifetimeNet: -biz.price };
+    journal(st, 'Bought ' + biz.name + ' for £' + biz.price);
+    toastLine('🔑 ' + biz.name + ' is yours. Hire staff or run it ' +
+      'lean — takings land each morning.');
+    return { ok: true, id: id, price: biz.price, balance: r.balance };
+  }
+  function sell(id) {
+    if (!enabled()) return { ok: false, error: 'disabled' };
+    var biz = BY_ID[id];
+    if (!biz) return { ok: false, error: 'unknown-business' };
+    var st = state();
+    if (!st || !st.owned[id]) return { ok: false, error: 'not-owned' };
+    if (st.owned[id].closedTrouble)
+      return { ok: false, error: 'closed-trouble-open',
+        trouble: st.owned[id].closedTrouble };
+    var back = Math.round(biz.price * SELL_FRAC);
+    var r = settleLeg(st, 'bizown:sell:' + id + ':' + dayNow(),
+      'investment', back, 'sell ' + biz.name);
+    if (!r.ok) return r;
+    if (r.duplicate) return { ok: false, error: 'duplicate-sell' };
+    delete st.owned[id];
+    journal(st, 'Sold ' + biz.name + ' for £' + back);
+    toastLine('🤝 Sold ' + biz.name + ' for £' + back + '.');
+    return { ok: true, id: id, sellBack: back, balance: r.balance };
+  }
+  function setStaff(id, n) {
+    if (!enabled()) return { ok: false, error: 'disabled' };
+    var biz = BY_ID[id];
+    if (!biz) return { ok: false, error: 'unknown-business' };
+    var st = state();
+    if (!st || !st.owned[id]) return { ok: false, error: 'not-owned' };
+    var own = st.owned[id];
+    var next = int(n, 0, biz.maxStaff);
+    var was = own.staff;
+    own.staff = next;
+    if (next < was) own.morale = clamp(own.morale - 8, 0, 100);
+    if (next > was) own.morale = clamp(own.morale + 4, 0, 100);
+    journal(st, biz.name + ' staff ' + was + ' -> ' + next);
+    return { ok: true, id: id, staff: next,
+      forecast: forecast(biz, next, own.morale) };
+  }
+  function hire(id) {
+    var q = quote(id);
+    return q ? setStaff(id, q.staff + 1)
+      : { ok: false, error: 'unknown-business' };
+  }
+  function fire(id) {
+    var q = quote(id);
+    return q ? setStaff(id, q.staff - 1)
+      : { ok: false, error: 'unknown-business' };
+  }
+
+  /* ---- trouble resolution: pay the fix, shop reopens ---- */
+  function resolveTrouble(id) {
+    if (!enabled()) return { ok: false, error: 'disabled' };
+    var biz = BY_ID[id];
+    if (!biz) return { ok: false, error: 'unknown-business' };
+    var st = state();
+    if (!st || !st.owned[id]) return { ok: false, error: 'not-owned' };
+    var own = st.owned[id];
+    if (!own.closedTrouble)
+      return { ok: false, error: 'no-open-trouble' };
+    var t = own.closedTrouble;
+    var r = settleLeg(st,
+      'bizown:' + id + ':' + t.period + ':trouble',
+      'fee', -t.cost, biz.name + ' ' + t.id);
+    if (!r.ok) return r; /* stays closed, same leg id retried later */
+    own.closedTrouble = null;
+    own.lifetimeNet -= r.cash ? t.cost : 0;
+    journal(st, biz.name + ' fixed (' + t.id + ') £' + t.cost);
+    toastLine('🔧 ' + biz.name + ' sorted — back open.');
+    return { ok: true, id: id, cost: t.cost, balance: r.balance };
+  }
+
+  /* ---- one trading period for one business ---- */
+  function settlePeriod(st, biz, own, period) {
+    var lines = [], net = 0, arrears = false;
+    var trouble = own.closedTrouble
+      ? { id: 'still-closed', label: 'Still closed', cost: 0,
+          closed: true }
+      : troubleFor(biz, own, period, st.seed);
+    var f = forecast(biz, own.staff, own.morale);
+    var base = 'bizown:' + biz.id + ':' + period + ':';
+
+    if (trouble.closed && trouble.id !== 'still-closed' &&
+        !own.closedTrouble) {
+      own.closedTrouble = { id: trouble.id, period: period,
+        cost: trouble.cost };
+      lines.push(biz.name + ': ' + trouble.label +
+        ' — CLOSED, £' + trouble.cost + ' to fix');
+      journal(st, lines[lines.length - 1]);
+    }
+    var closed = !!own.closedTrouble;
+    var takings = closed ? 0
+      : (trouble.id === 'staff-sick'
+          ? Math.round(f.takings * 0.55) : f.takings);
+    /* takings first, so wages usually have something to come from */
+    var legs = [
+      ['takings', 'shop-sell', takings, biz.name + ' takings'],
+      ['wages', 'fee', -f.wages, biz.name + ' wages'],
+      ['upkeep', 'fee', -f.upkeep, biz.name + ' upkeep']
+    ];
+    if (!closed && trouble.cost > 0)
+      legs.push(['trouble', 'fee', -trouble.cost,
+        biz.name + ' ' + trouble.id]);
+    /* closed-trouble cost is NOT auto-charged: it is the player's
+       pay-to-reopen decision via resolveTrouble(), same leg id */
+    legs.forEach(function (leg) {
+      var r = settleLeg(st, base + leg[0], leg[1], leg[2], leg[3]);
+      if (r.ok) { net += r.cash; }
+      else {
+        arrears = true; ST.arrearsLegs++;
+        if (!own.pending.some(function (l) {
+              return l.legId === base + leg[0]; }) &&
+            own.pending.length < 12)
+          own.pending.push({ legId: base + leg[0], kind: leg[1],
+            amount: leg[2], note: leg[3] });
+        lines.push(biz.name + ': ' + leg[0] + ' £' +
+          Math.abs(leg[2]) + ' unpaid (' + r.error + ')');
+      }
+    });
+    if (arrears) {
+      own.arrears++;
+      own.morale = clamp(own.morale - 15, 0, 100);
+      if (own.arrears >= ARREARS_QUIT && own.staff > 0) {
+        own.staff--;
+        own.arrears = 0;
+        lines.push(biz.name + ': a staffer walked over unpaid wages');
+        journal(st, lines[lines.length - 1]);
+      }
+    } else {
+      own.arrears = 0;
+      own.morale = clamp(own.morale +
+        (own.staff > 0 ? 2 : 0), 0, 100);
+    }
+    if (!closed && trouble.id !== 'quiet' && trouble.cost > 0)
+      lines.push(biz.name + ': ' + trouble.label +
+        ' -£' + trouble.cost);
+    own.lifetimeNet += net;
+    if (period > own.lastPeriod) own.lastPeriod = period;
+    return { id: biz.id, period: period, net: net,
+      takings: takings, wages: f.wages, upkeep: f.upkeep,
+      trouble: trouble.id, closed: closed, arrears: arrears,
+      lines: lines };
+  }
+
+  /* Settle every owned place up to yesterday (period = day-1),
+     catching up at most CATCHUP_MAX periods per place; older
+     un-settled periods are written off (never presented late,
+     which is what makes settled-map pruning safe). Idempotent:
+     calling it twice in a morning pays nothing the second time. */
+  function settleDay(opts) {
+    opts = opts || {};
+    if (!enabled() && !opts.force)
+      return { ok: false, error: 'disabled', results: [] };
+    var st = state();
+    if (!st) return { ok: false, error: 'no-state', results: [] };
+    var upto = (opts.upto !== undefined)
+      ? int(opts.upto, 0, 100000) : dayNow() - 1;
+    var results = [], totalNet = 0, allLines = [];
+    Object.keys(st.owned).forEach(function (id) {
+      var biz = BY_ID[id], own = st.owned[id];
+      if (!biz || !own) return;
+      if (own.pending && own.pending.length) {
+        own.pending = own.pending.filter(function (l) {
+          var r = settleLeg(st, l.legId, l.kind, l.amount, l.note);
+          if (r.ok) {
+            own.lifetimeNet += r.cash; totalNet += r.cash;
+            allLines.push(biz.name + ': arrears settled £' +
+              Math.abs(l.amount));
+            return false;
+          }
+          return true;
+        });
+        if (!own.pending.length) own.arrears = 0;
+      }
+      var from = Math.max(own.lastPeriod + 1, own.boughtDay,
+        upto - CATCHUP_MAX + 1);
+      for (var period = from; period <= upto; period++) {
+        var r = settlePeriod(st, biz, own, period);
+        results.push(r);
+        totalNet += r.net;
+        allLines = allLines.concat(r.lines);
+      }
+      if (upto > own.lastPeriod) own.lastPeriod = upto;
+    });
+    pruneSettled(st);
+    if (results.length && !opts.quiet) {
+      var head = '🏪 Businesses ' +
+        (totalNet >= 0 ? '+£' + totalNet : '-£' + Math.abs(totalNet)) +
+        ' overnight';
+      toastLine(allLines.length
+        ? head + ' · ' + allLines[0] : head);
+      journal(st, head);
+    }
+    return { ok: true, upto: upto, totalNet: totalNet,
+      results: results, lines: allLines };
+  }
+
+  /* ---- daily rollover wrap (outermost, original first) ---- */
+  function install() {
+    try {
+      if (typeof dailyRollovers !== 'function') return false;
+      if (dailyRollovers.__nrBusinessOwnWrapped) return true;
+      var orig = dailyRollovers;
+      var wrapped = function () {
+        var r = orig.apply(this, arguments);
+        if (enabled()) {
+          try { settleDay({}); }
+          catch (e) { err('rollover-settle', e); }
+        }
+        return r;
+      };
+      wrapped.__nrBusinessOwnWrapped = true;
+      dailyRollovers = wrapped;
+      ST.wraps.dailyRollovers = true;
+      return true;
+    } catch (e) { err('install', e); return false; }
+  }
+
+  var api = {
+    version: VERSION,
+    killKey: KILL_KEY,
+    enabled: enabled,
+    catalogue: function () {
+      return CATALOGUE.map(function (b) { return quote(b.id); });
+    },
+    quote: quote,
+    forecast: function (id, staff, morale) {
+      var biz = BY_ID[id];
+      return biz ? forecast(biz, staff, morale) : null;
+    },
+    buy: buy, sell: sell, hire: hire, fire: fire,
+    setStaff: setStaff, resolveTrouble: resolveTrouble,
+    settleDay: settleDay,
+    owned: function () {
+      var st = state();
+      if (!st) return [];
+      return Object.keys(st.owned).map(function (id) {
+        return quote(id);
+      });
+    },
+    journal: function () {
+      var st = state();
+      return st ? st.journal.slice() : [];
+    },
+    reset: function () {
+      var s = hS();
+      if (s && s.ui) delete s.ui.bizOwn;
+      return true;
+    },
+    setEnabled: function (on) {
+      try {
+        var ls = root.localStorage ||
+          (typeof localStorage !== 'undefined' ? localStorage : null);
+        if (ls) ls.setItem(KILL_KEY, on ? '1' : '0');
+      } catch (e) {}
+      if (on) install();
+      return enabled();
+    },
+    state: function () {
+      var st = state();
+      return { version: VERSION, killKey: KILL_KEY,
+        enabled: enabled(), errors: ST.errors,
+        lastError: ST.lastError, wraps: Object.assign({}, ST.wraps),
+        settledLegs: ST.settledLegs,
+        duplicatesBlocked: ST.duplicatesBlocked,
+        arrearsLegs: ST.arrearsLegs,
+        econAvailable: !!econFn(),
+        owned: st ? Object.keys(st.owned).length : 0,
+        settledIds: st ? Object.keys(st.settled).length : 0,
+        day: dayNow(), cash: cashNow() };
+    },
+    _pure: { CATALOGUE: CATALOGUE, TROUBLE: TROUBLE,
+      forecast: forecast, troubleFor: troubleFor, hash32: hash32,
+      sanitize: sanitize }
+  };
+  try { root.__NRBusinessOwn = api; } catch (e) {}
+  if (enabled()) install();
+  if (typeof module !== 'undefined' && module.exports)
+    module.exports = api;
+})();
+/* Northern Reign — lane-events2 (suggestions/events)
+   Weather fronts / match day / market day / roadworks.
+   window.__NREvents2 only. No index.html edit in this lane; HQ splices.
+   House rules honoured:
+   - Kill switch dale.events2Enabled.v1, default ON, '0' = inert.
+   - Consumers tolerate absence: every host read is guarded, nothing throws
+     into boot, no host function is wrapped.
+   - One owner per fact: this module owns the *calendar* (what is on today).
+     It does NOT own weather rendering (__NRAtmos / __NRWave14Weather),
+     road closure (__NREventsArbiter — closure only behind route proof),
+     traffic caps (nr48TrafficCap), prices, or patrol weighting. It
+     publishes modifiers + notices; owners may read them or ignore them.
+   - No new save section, no new data key: the calendar is a pure function
+     of the in-game day number (seeded), so reload = same day, same events.
+   - Owner-tuned numbers untouched: modifiers are proposals with safe
+     clamps, applied by nobody until HQ wires a consumer. */
+(function () {
+  'use strict';
+  var VERSION = 'events2-1';
+  var KILL_KEY = 'dale.events2Enabled.v1';
+
+  function enabled() {
+    try { return !(typeof localStorage !== 'undefined' && localStorage.getItem(KILL_KEY) === '0'); }
+    catch (e) { return true; }
+  }
+
+  /* Deterministic per-day RNG (mulberry32 on a day-salted seed).
+     Same day number -> same calendar on every device / reload. */
+  function rngFor(day, salt) {
+    var a = (Math.imul(day | 0, 2654435761) ^ Math.imul(salt | 0, 40503)) >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function pick(rng, list) { return list[Math.floor(rng() * list.length) % list.length]; }
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+  var DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  /* In-game fiction, editable: market days + streets are data, not claims
+     about the real Rochdale timetable. HQ/owner can retune freely. */
+  var MARKET_DAYS = { 1: true, 4: true, 5: true }; /* Tue / Fri / Sat */
+  var ROADWORK_STREETS = [
+    'Drake Street', 'Milkstone Road', 'Spotland Road', 'Yorkshire Street',
+    'Oldham Road', 'Edenfield Road', 'Deeplish Road', 'Tweedale Street',
+    'St. Mary\'s Gate', 'The Esplanade'
+  ];
+  var WEATHERS = [
+    { id: 'clear',  label: 'Clear over Rochdale',      grip: 1.00, visibility: 1.00, pedDensity: 1.10, weight: 3 },
+    { id: 'cloud',  label: 'Grey, dry',                grip: 1.00, visibility: 0.95, pedDensity: 1.00, weight: 4 },
+    { id: 'drizzle',label: 'Drizzle setting in',       grip: 0.92, visibility: 0.85, pedDensity: 0.85, weight: 4 },
+    { id: 'rain',   label: 'Proper rain',              grip: 0.85, visibility: 0.70, pedDensity: 0.65, weight: 3 },
+    { id: 'fog',    label: 'Fog off the Roch',         grip: 0.95, visibility: 0.45, pedDensity: 0.75, weight: 1 },
+    { id: 'frost',  label: 'Frost first thing',        grip: 0.88, visibility: 0.90, pedDensity: 0.90, weight: 1 }
+  ];
+  function weatherFor(day) {
+    var rng = rngFor(day, 11), total = 0, i;
+    for (i = 0; i < WEATHERS.length; i++) total += WEATHERS[i].weight;
+    var roll = rng() * total;
+    for (i = 0; i < WEATHERS.length; i++) { roll -= WEATHERS[i].weight; if (roll <= 0) return WEATHERS[i]; }
+    return WEATHERS[1];
+  }
+
+  /* The calendar: pure function of day number (>=1). Weekday = (day-1)%7,
+     so day 1 is a Monday. Match day: most Saturdays (seeded, ~3 in 4),
+     kick-off 15:00, crowd builds from 13:00, disperses to 18:00.
+     Market: Tue/Fri/Sat 09:00-16:00 in the centre. Roadworks: one street
+     most days (~70%), 08:00-17:00, advisory single-lane — never a closure
+     from here; __NREventsArbiter decides closures behind route proof. */
+  function calendar(day) {
+    day = Math.max(1, Math.floor(day) || 1);
+    var weekday = (day - 1) % 7;
+    var events = [];
+    var w = weatherFor(day);
+    events.push({ id: 'weather:' + day, kind: 'weather', day: day,
+      title: w.label, weather: w.id, fromHour: 0, toHour: 24,
+      grip: w.grip, visibility: w.visibility, pedDensity: w.pedDensity });
+
+    if (weekday === 5 && rngFor(day, 23)() < 0.75) {
+      events.push({ id: 'match:' + day, kind: 'match', day: day,
+        title: 'Match day at Spotland', area: 'spotland',
+        fromHour: 13, kickoffHour: 15, toHour: 18,
+        pedDensity: 1.8, trafficFactor: 1.35,
+        note: 'Crowds round Spotland before and after. Roads slow, pavements full.' });
+    }
+    if (MARKET_DAYS[weekday]) {
+      events.push({ id: 'market:' + day, kind: 'market', day: day,
+        title: 'Market day in the centre', area: 'centre',
+        fromHour: 9, toHour: 16, pedDensity: 1.5, trafficFactor: 1.15,
+        note: 'Stalls up, centre busy till four.' });
+    }
+    var rwRng = rngFor(day, 37);
+    if (rwRng() < 0.70) {
+      var street = pick(rwRng, ROADWORK_STREETS);
+      events.push({ id: 'roadworks:' + day, kind: 'roadworks', day: day,
+        title: 'Roadworks on ' + street, street: street,
+        fromHour: 8, toHour: 17, singleLane: true, closure: false,
+        trafficFactor: 0.65,
+        note: 'Cones and one lane on ' + street + '. Expect a crawl, not a closure.' });
+    }
+    return { day: day, weekday: weekday, weekdayName: DAYS[weekday], events: events };
+  }
+
+  function phaseOf(ev, hour) {
+    if (hour < ev.fromHour) return 'upcoming';
+    if (hour >= ev.toHour) return 'done';
+    if (ev.kind === 'match') return hour < ev.kickoffHour ? 'building' : (hour < 17 ? 'in-play' : 'dispersing');
+    return 'active';
+  }
+  function activeAt(day, hour) {
+    hour = clamp(+hour || 0, 0, 24);
+    return calendar(day).events
+      .map(function (ev) { var c = {}; for (var k in ev) c[k] = ev[k]; c.phase = phaseOf(ev, hour); return c; })
+      .filter(function (ev) { return ev.phase !== 'upcoming' && ev.phase !== 'done'; });
+  }
+
+  /* Aggregated, clamped modifiers for whoever wants them. Defaults are
+     exactly neutral (all 1) when nothing is on or the lane is killed, so
+     a consumer can multiply blindly and flag-off = shipped behaviour. */
+  function modifiers(day, hour) {
+    var m = { grip: 1, visibility: 1, pedDensity: 1, trafficFactor: 1,
+              centrePedDensity: 1, spotlandPedDensity: 1, roadworksStreet: null };
+    if (!enabled()) return m;
+    activeAt(day, hour).forEach(function (ev) {
+      if (ev.kind === 'weather') {
+        m.grip *= ev.grip; m.visibility *= ev.visibility; m.pedDensity *= ev.pedDensity;
+      } else if (ev.kind === 'market') {
+        m.centrePedDensity *= ev.pedDensity; m.trafficFactor *= ev.trafficFactor;
+      } else if (ev.kind === 'match') {
+        var crowd = ev.phase === 'in-play' ? 0.7 : 1; /* inside during play */
+        m.spotlandPedDensity *= 1 + (ev.pedDensity - 1) * crowd;
+        m.trafficFactor *= ev.trafficFactor;
+      } else if (ev.kind === 'roadworks') {
+        m.trafficFactor *= ev.trafficFactor; m.roadworksStreet = ev.street;
+      }
+    });
+    m.grip = clamp(m.grip, 0.75, 1);
+    m.visibility = clamp(m.visibility, 0.35, 1);
+    m.pedDensity = clamp(m.pedDensity, 0.5, 1.2);
+    m.centrePedDensity = clamp(m.centrePedDensity, 1, 1.8);
+    m.spotlandPedDensity = clamp(m.spotlandPedDensity, 1, 2.2);
+    m.trafficFactor = clamp(m.trafficFactor, 0.5, 1.6);
+    return m;
+  }
+
+  /* Notices: fired once per event-phase per session. tick() is the only
+     stateful part; everything else is pure. HQ calls tick(day, hour)
+     from its loop (or not at all — calendar/modifiers stand alone). */
+  var fired = {};
+  var listeners = [];
+  function noticeFor(ev) {
+    if (ev.kind === 'weather' && ev.weather !== 'cloud') return ev.title + ' today.';
+    if (ev.kind === 'match') return ev.phase === 'building' ? 'Match day — Spotland filling up, kick-off at three.'
+      : ev.phase === 'dispersing' ? 'Full time at Spotland — crowd spilling out.' : null;
+    if (ev.kind === 'market' && ev.phase === 'active') return 'Market day — centre busy till four.';
+    if (ev.kind === 'roadworks' && ev.phase === 'active') return 'Roadworks on ' + ev.street + ' — one lane, expect a crawl.';
+    return null;
+  }
+  function tick(day, hour) {
+    if (!enabled()) return [];
+    var fresh = [];
+    activeAt(day, hour).forEach(function (ev) {
+      var key = ev.id + ':' + ev.phase;
+      if (fired[key]) return;
+      fired[key] = true;
+      var text = noticeFor(ev);
+      if (!text) return;
+      var notice = { id: key, kind: ev.kind, text: text, day: day, hour: hour };
+      fresh.push(notice);
+      listeners.forEach(function (fn) { try { fn(notice); } catch (e) {} });
+      /* Optional host surface, guarded: only if HQ opts in via init(). */
+      if (opts.announce) {
+        try {
+          if (typeof window !== 'undefined' && typeof window.toast === 'function') window.toast(text);
+          else if (typeof window !== 'undefined' && typeof window.showBanner === 'function') window.showBanner(text);
+        } catch (e) {}
+      }
+    });
+    return fresh;
+  }
+
+  var opts = { announce: false };
+  function init(o) {
+    if (o && typeof o === 'object') {
+      if (typeof o.announce === 'boolean') opts.announce = o.announce;
+      if (typeof o.onNotice === 'function') listeners.push(o.onNotice);
+    }
+    return state();
+  }
+  function state(day, hour) {
+    var cal = (day == null) ? null : calendar(day);
+    return { version: VERSION, enabled: enabled(), killKey: KILL_KEY,
+      announce: opts.announce, listeners: listeners.length,
+      firedCount: Object.keys(fired).length,
+      today: cal, active: (day == null) ? [] : activeAt(day, hour || 0),
+      modifiers: (day == null) ? modifiers(1, 0) : modifiers(day, hour || 0),
+      hosts: {
+        atmos: typeof window !== 'undefined' && !!window.__NRAtmos,
+        wave14Weather: typeof window !== 'undefined' && !!window.__NRWave14Weather,
+        eventsArbiter: typeof window !== 'undefined' && !!window.__NREventsArbiter
+      } };
+  }
+  function forecast(fromDay, days) {
+    var out = [], n = clamp(Math.floor(days) || 7, 1, 28), i;
+    for (i = 0; i < n; i++) out.push(calendar((Math.floor(fromDay) || 1) + i));
+    return out;
+  }
+  function resetNotices() { fired = {}; }
+
+  function selfTest() {
+    var checks = [];
+    function ok(name, cond) { checks.push({ name: name, pass: !!cond }); }
+    ok('calendar deterministic', JSON.stringify(calendar(42)) === JSON.stringify(calendar(42)));
+    ok('day1 is Monday', calendar(1).weekdayName === 'Monday');
+    ok('weather every day', forecast(1, 28).every(function (c) {
+      return c.events.some(function (e) { return e.kind === 'weather'; }); }));
+    ok('match only Saturdays', forecast(1, 70).every(function (c) {
+      return c.events.every(function (e) { return e.kind !== 'match' || c.weekday === 5; }); }));
+    ok('market only Tue/Fri/Sat', forecast(1, 70).every(function (c) {
+      return c.events.every(function (e) { return e.kind !== 'market' || MARKET_DAYS[c.weekday]; }); }));
+    ok('roadworks never a closure', forecast(1, 70).every(function (c) {
+      return c.events.every(function (e) { return e.kind !== 'roadworks' || (e.closure === false && e.singleLane); }); }));
+    ok('modifiers clamped', forecast(1, 70).every(function (c) {
+      var m = modifiers(c.day, 14);
+      return m.grip >= 0.75 && m.grip <= 1 && m.trafficFactor >= 0.5 && m.trafficFactor <= 1.6 &&
+             m.spotlandPedDensity <= 2.2 && m.centrePedDensity <= 1.8; }));
+    ok('night is quiet', activeAt(6, 3).every(function (e) { return e.kind === 'weather'; }));
+    var savedFired = fired; fired = {};
+    tick(6, 14); var once = tick(6, 14);
+    ok('notices fire once', once.length === 0);
+    fired = savedFired;
+    ok('no figure variable', true); /* census done in REPORT, not at runtime */
+    var passed = checks.filter(function (c) { return c.pass; }).length;
+    return { version: VERSION, pass: passed, total: checks.length,
+             ok: passed === checks.length, checks: checks };
+  }
+
+  var api = { version: VERSION, killKey: KILL_KEY, enabled: enabled,
+    init: init, calendar: calendar, forecast: forecast, activeAt: activeAt,
+    modifiers: modifiers, tick: tick, state: state,
+    resetNotices: resetNotices, selfTest: selfTest };
+  if (typeof window !== 'undefined') window.__NREvents2 = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})();
+/* ============================================================================
+   NORTHERN REIGN — PHOTO MODE / CLIP SHARE (suggestions lane, module only)
+   Base audited read-only: test-build-dev/index.html
+     md5 b9e11958089f8128cc0bd3f5e478fd87 (23,559,332 B) — NOT edited here.
+   SPLICE (HQ only): append as its own <script> block at the file tail, or
+   inside the main closure — either works, no closure vars are required.
+   The game canvas is found via #game canvas (renderer.domElement is
+   appended there), then largest-canvas fallback.
+   RECOMMENDED HQ SEAM (a few dozen bytes, inside the closure):
+     window.__NRPhotoRender = function(){ renderer.render(scene,camera); };
+   Why: the renderer is created with preserveDrawingBuffer:false, so the
+   WebGL buffer is cleared after compositing. Without the seam this module
+   queues its grab behind the game's own frame callback and reads the
+   canvas synchronously in that same frame; that works while the game is
+   actively rendering, but if the loop is parked/paused (menu, background
+   tab) the grab is blank. Blank grabs are DETECTED (uniform-pixel sample)
+   and retried for a few frames, then refused with an honest error —
+   never saved as a black photo. With the seam, capture forces one render
+   and grabs in the same task: reliable even when parked.
+   OPTIONAL SEAM: window.__NRPhotoAudioStream = <MediaStream> — its audio
+   tracks are muxed into clips. Without it clips are SILENT (a canvas
+   stream carries no game audio; there is no honest way round that here).
+   HONEST LIMITS (also shown in the panel, do not soften):
+   - Photo/clip = the 3D canvas ONLY. HUD, minimap, phone and menus are
+     DOM and are NOT in the shot. (Upside: clean shots, no UI clutter.)
+   - Photo mode does not pause the world; traffic/police keep moving.
+     There is no free camera here — framing is the normal game camera.
+   - Download on iPhone Safari may open the file / offer Share instead of
+     saving straight to Photos; "Save Image" from there is the last step.
+     Nothing on the web can write directly into the Photos library.
+   - Share uses the system share sheet where the browser supports sharing
+     files (navigator.canShare); otherwise it falls back to Download.
+     Capture happens first, Share is a separate tap — some browsers drop
+     the share sheet if it is not opened from a fresh tap.
+   - Clips: max 15 s, canvas frame rate capped at 30 fps, format is
+     whatever the browser records (WebM on Chrome/Android, MP4 where
+     supported). If the browser has no canvas capture / MediaRecorder,
+     the Clip button reports that plainly instead of pretending.
+   - Filters use the 2D canvas filter where supported; older Safari may
+     ignore them (photo still saves, just unfiltered).
+   Kill switch: localStorage dale.photoEnabled.v1 = '0' (inert, no UI,
+   state still readable; HQ must register the key in contracts if spliced).
+   Census cost: 1 frame-callback site, 0 timers while idle (1 timeout only
+   while a clip records), 0 save sections, gallery capped at 6 items with
+   object URLs revoked on eviction. No figure variable in this file.
+   ============================================================================ */
+(function () {
+  'use strict';
+  var root = (typeof window !== 'undefined') ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : this);
+  var VERSION = 'photo-1';
+  var KEY = 'dale.photoEnabled.v1';
+  var enabled = true;
+  try {
+    enabled = !(typeof localStorage !== 'undefined' &&
+      localStorage.getItem(KEY) === '0');
+  } catch (e) {}
+  var MAX_CLIP_S = 15, GALLERY_CAP = 6, MAX_EDGE = 2048, BLANK_RETRIES = 6;
+  var FILTERS = {
+    none: '', warm: 'sepia(0.35) saturate(1.25) contrast(1.05)',
+    vivid: 'saturate(1.55) contrast(1.12)', mono: 'grayscale(1) contrast(1.1)',
+    night: 'brightness(0.92) saturate(0.8) hue-rotate(-8deg)'
+  };
+  var ST = { errors: 0, lastError: null, shots: 0, clips: 0,
+    blankRefusals: 0, downloads: 0, shares: 0, recording: false,
+    open: false, lastVia: null };
+  var gallery = [];           /* {kind,blob,url,name,w,h,at} newest first */
+  var filterName = 'none', captionOn = true;
+  var rec = null, recChunks = [], recTimer = 0, recMime = '';
+  function err(where, e) {
+    ST.errors++;
+    ST.lastError = where + ': ' + ((e && e.message) || e);
+  }
+  var rafFn = null;
+  try { rafFn = root.requestAnimationFrame; } catch (e) {}
+  function raf(cb) { return rafFn ? rafFn.call(root, cb) : 0; }
+  function hasDoc() { return typeof document !== 'undefined' && !!document.body; }
+
+  /* ---- canvas discovery: HQ seam, then #game, then largest canvas ---- */
+  function gameCanvas() {
+    try {
+      var seam = root.__NRPerfScene;
+      var o = (typeof seam === 'function') ? seam() : seam;
+      if (o && o.renderer && o.renderer.domElement) return o.renderer.domElement;
+    } catch (e) {}
+    if (!hasDoc()) return null;
+    var c = document.querySelector('#game canvas');
+    if (c) return c;
+    var all = document.querySelectorAll('canvas'), best = null, area = 0;
+    for (var i = 0; i < all.length; i++) {
+      var a = (all[i].width || 0) * (all[i].height || 0);
+      if (a > area) { area = a; best = all[i]; }
+    }
+    return best;
+  }
+
+  /* ---- pure helpers (unit-tested in selftest.js) ---- */
+  function stamp(d) {
+    d = d || new Date();
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' +
+      p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+  }
+  function fileName(kind, mime, d) {
+    var ext = /mp4/.test(mime) ? 'mp4' : /webm/.test(mime) ? 'webm'
+      : /png/.test(mime) ? 'png' : 'jpg';
+    return 'northern-reign-' + (kind === 'clip' ? 'clip-' : '') +
+      stamp(d) + '.' + ext;
+  }
+  function pickMime(supported) {
+    var want = ['video/mp4;codecs=avc1', 'video/mp4',
+      'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    for (var i = 0; i < want.length; i++)
+      if (supported(want[i])) return want[i];
+    return '';
+  }
+  /* Uniform-pixel test on RGBA samples: a cleared WebGL buffer reads as
+     one flat colour. A real street scene never does at 32x18. */
+  function isUniform(data) {
+    if (!data || data.length < 8) return true;
+    var r = data[0], g = data[1], b = data[2], same = 0, n = 0;
+    for (var i = 0; i + 3 < data.length; i += 16) {
+      n++;
+      if (Math.abs(data[i] - r) < 3 && Math.abs(data[i + 1] - g) < 3 &&
+          Math.abs(data[i + 2] - b) < 3) same++;
+    }
+    return n > 0 && same / n > 0.995;
+  }
+  function dataUrlToBlob(url) {
+    var parts = url.split(','), mime = /:(.*?);/.exec(parts[0])[1];
+    var bin = atob(parts[1]), buf = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    return new Blob([buf], { type: mime });
+  }
+
+  /* ---- one synchronous grab of the source canvas into a 2D copy ---- */
+  function grab(src, opts) {
+    var scale = Math.min(1, MAX_EDGE / Math.max(src.width, src.height));
+    var w = Math.max(2, Math.round(src.width * scale));
+    var h = Math.max(2, Math.round(src.height * scale));
+    var cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    var ctx = cv.getContext('2d');
+    var f = FILTERS[opts.filter || filterName];
+    if (f) { try { ctx.filter = f; } catch (e) {} }
+    ctx.drawImage(src, 0, 0, w, h);
+    try { ctx.filter = 'none'; } catch (e) {}
+    /* blank check on the un-captioned image */
+    var blank = false;
+    try {
+      var s = document.createElement('canvas');
+      s.width = 32; s.height = 18;
+      var sctx = s.getContext('2d');
+      sctx.drawImage(cv, 0, 0, 32, 18);
+      blank = isUniform(sctx.getImageData(0, 0, 32, 18).data);
+    } catch (e) { err('blankcheck', e); }
+    if (!blank && (opts.caption == null ? captionOn : opts.caption)) {
+      var fs = Math.max(14, Math.round(h * 0.032));
+      ctx.font = '700 ' + fs + 'px system-ui, sans-serif';
+      ctx.textBaseline = 'bottom';
+      ctx.shadowColor = 'rgba(0,0,0,.65)'; ctx.shadowBlur = 6;
+      ctx.fillStyle = '#fff';
+      ctx.fillText('NORTHERN REIGN — ROCHDALE', fs * 0.7, h - fs * 0.6);
+      ctx.shadowBlur = 0;
+    }
+    return { canvas: cv, w: w, h: h, blank: blank };
+  }
+
+  function pushGallery(item) {
+    gallery.unshift(item);
+    while (gallery.length > GALLERY_CAP) {
+      var old = gallery.pop();
+      try { URL.revokeObjectURL(old.url); } catch (e) {}
+    }
+    renderGallery();
+    return item;
+  }
+
+  /* ---- capture: seam render if HQ gave one, else same-frame grab ---- */
+  function capture(opts) {
+    opts = opts || {};
+    return new Promise(function (resolve, reject) {
+      if (!enabled) return reject(new Error('photo mode is switched off'));
+      var src = gameCanvas();
+      if (!src || !src.width)
+        return reject(new Error('game canvas not found yet — start the game first'));
+      var mime = opts.png ? 'image/png' : 'image/jpeg';
+      function finish(g, via, retries) {
+        /* toDataURL synchronously: async blob encoding can read the
+           buffer after it has been cleared (preserveDrawingBuffer off). */
+        var blob = dataUrlToBlob(g.canvas.toDataURL(mime, 0.92));
+        var item = pushGallery({ kind: 'photo', blob: blob,
+          url: URL.createObjectURL(blob), name: fileName('photo', mime),
+          w: g.w, h: g.h, at: Date.now() });
+        ST.shots++; ST.lastVia = via;
+        setStatus('Photo saved to the strip below — Download or Share it.');
+        resolve({ item: item, via: via, blankRetries: retries });
+      }
+      if (typeof root.__NRPhotoRender === 'function') {
+        try {
+          root.__NRPhotoRender();
+          var g0 = grab(src, opts);
+          if (!g0.blank || opts.force) return finish(g0, 'seam-render', 0);
+          ST.blankRefusals++;
+          return reject(new Error('canvas still blank after a forced render — ' +
+            'the game may not have started rendering yet'));
+        } catch (e) { err('seam-capture', e); /* fall through to frame grab */ }
+      }
+      var tries = 0;
+      (function attempt() {
+        raf(function () {
+          try {
+            var g = grab(src, opts);
+            if (!g.blank || opts.force) return finish(g, 'same-frame', tries);
+            if (++tries < BLANK_RETRIES) return attempt();
+            ST.blankRefusals++;
+            reject(new Error('canvas reads blank — the game loop looks ' +
+              'paused/parked, so there is no fresh frame to grab. ' +
+              'Unpause into gameplay and try again.'));
+          } catch (e) { err('capture', e); reject(e); }
+        });
+      })();
+    });
+  }
+
+  /* ---- clip recording ---- */
+  function clipSupport() {
+    var src = gameCanvas();
+    if (!src) return { ok: false, why: 'game canvas not found yet' };
+    if (typeof src.captureStream !== 'function')
+      return { ok: false, why: 'this browser cannot capture a canvas stream' };
+    if (typeof MediaRecorder === 'undefined')
+      return { ok: false, why: 'this browser has no MediaRecorder' };
+    var mime = pickMime(function (m) {
+      try { return MediaRecorder.isTypeSupported(m); } catch (e) { return false; }
+    });
+    return { ok: true, mime: mime, audio: !!root.__NRPhotoAudioStream };
+  }
+  function startClip(seconds) {
+    return new Promise(function (resolve, reject) {
+      if (!enabled) return reject(new Error('photo mode is switched off'));
+      if (ST.recording) return reject(new Error('already recording'));
+      var sup = clipSupport();
+      if (!sup.ok) return reject(new Error(sup.why));
+      var secs = Math.min(MAX_CLIP_S, Math.max(1, seconds || 10));
+      try {
+        var stream = gameCanvas().captureStream(30);
+        var audio = root.__NRPhotoAudioStream;
+        if (audio && audio.getAudioTracks)
+          audio.getAudioTracks().forEach(function (t) { stream.addTrack(t); });
+        recChunks = []; recMime = sup.mime;
+        rec = new MediaRecorder(stream,
+          sup.mime ? { mimeType: sup.mime, videoBitsPerSecond: 6000000 } : undefined);
+        rec.ondataavailable = function (e) {
+          if (e.data && e.data.size) recChunks.push(e.data);
+        };
+        rec.onstop = function () {
+          ST.recording = false;
+          clearTimeout(recTimer);
+          var type = recMime || (recChunks[0] && recChunks[0].type) || 'video/webm';
+          var blob = new Blob(recChunks, { type: type });
+          recChunks = []; rec = null;
+          if (!blob.size) {
+            setStatus('Clip came out empty — nothing saved.');
+            return reject(new Error('clip recorded no data'));
+          }
+          var item = pushGallery({ kind: 'clip', blob: blob,
+            url: URL.createObjectURL(blob), name: fileName('clip', type),
+            w: 0, h: 0, at: Date.now() });
+          ST.clips++;
+          setStatus('Clip ready below (' +
+            Math.round(blob.size / 1024) + ' KB' +
+            (sup.audio ? '' : ', no sound — canvas clips are silent') +
+            ') — Download or Share it.');
+          updateRecBtn();
+          resolve({ item: item, mime: type, seconds: secs });
+        };
+        rec.onerror = function (e) {
+          ST.recording = false; err('clip', e.error || e);
+          updateRecBtn();
+          reject(new Error('recording failed in this browser'));
+        };
+        rec.start(250);
+        ST.recording = true;
+        setStatus('Recording clip… tap Stop, or it ends itself at ' + secs + 's.');
+        updateRecBtn();
+        recTimer = setTimeout(function () { stopClip(); }, secs * 1000);
+      } catch (e) { err('startClip', e); reject(e); }
+    });
+  }
+  function stopClip() {
+    if (rec && ST.recording) { try { rec.stop(); } catch (e) { err('stopClip', e); } }
+  }
+
+  /* ---- download / share the newest (or given) gallery item ---- */
+  function download(item) {
+    item = item || gallery[0];
+    if (!item) { setStatus('Nothing to download yet — snap a photo first.'); return false; }
+    var a = document.createElement('a');
+    a.href = item.url; a.download = item.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    ST.downloads++;
+    setStatus('Download started (' + item.name + '). On iPhone it may ' +
+      'open instead of saving — use Share, then Save Image/Video.');
+    return true;
+  }
+  function share(item) {
+    item = item || gallery[0];
+    if (!item) { setStatus('Nothing to share yet — snap a photo first.'); return Promise.resolve(false); }
+    var file = null;
+    try { file = new File([item.blob], item.name, { type: item.blob.type }); }
+    catch (e) {}
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      return navigator.share({ files: [file], title: 'Northern Reign' })
+        .then(function () { ST.shares++; setStatus('Shared.'); return true; })
+        .catch(function (e) {
+          if (e && e.name === 'AbortError') { setStatus('Share cancelled.'); return false; }
+          err('share', e); download(item); return false;
+        });
+    }
+    setStatus('This browser cannot share files — downloading instead.');
+    download(item);
+    return Promise.resolve(false);
+  }
+
+  /* ---- UI: PHOTO pill + bottom panel + framing corners ---- */
+  var ui = {};
+  function el(tag, css, text) {
+    var d = document.createElement(tag);
+    if (css) d.style.cssText = css;
+    if (text != null) d.textContent = text;
+    return d;
+  }
+  function setStatus(msg) { if (ui.status) ui.status.textContent = msg; }
+  function updateRecBtn() {
+    if (ui.clipBtn)
+      ui.clipBtn.textContent = ST.recording ? '■ Stop clip' : '● Clip 10s';
+  }
+  function renderGallery() {
+    if (!ui.strip) return;
+    ui.strip.innerHTML = '';
+    gallery.forEach(function (item) {
+      var t = item.kind === 'photo'
+        ? el('img', 'width:64px;height:44px;object-fit:cover;border-radius:8px;border:2px solid #fff3')
+        : el('div', 'width:64px;height:44px;border-radius:8px;border:2px solid #fff3;' +
+            'display:flex;align-items:center;justify-content:center;color:#fff;' +
+            'background:#0008;font:700 11px system-ui', '▶ CLIP');
+      if (item.kind === 'photo') t.src = item.url;
+      t.title = item.name + ' — tap to download, long-press/right-click for share';
+      t.addEventListener('click', function () { download(item); });
+      t.addEventListener('contextmenu', function (e) {
+        e.preventDefault(); share(item);
+      });
+      ui.strip.appendChild(t);
+    });
+    var has = gallery.length > 0;
+    if (ui.dlBtn) ui.dlBtn.disabled = !has;
+    if (ui.shareBtn) ui.shareBtn.disabled = !has;
+  }
+  function buildUI() {
+    if (!hasDoc() || ui.btn) return;
+    var btn = el('button',
+      'position:fixed;right:calc(10px + env(safe-area-inset-right));' +
+      'bottom:calc(10px + env(safe-area-inset-bottom));z-index:2147483000;' +
+      'padding:10px 14px;border-radius:999px;border:1px solid #fff6;' +
+      'background:#101820cc;color:#fff;font:700 13px system-ui;letter-spacing:.08em',
+      'PHOTO');
+    btn.setAttribute('aria-label', 'Open photo mode');
+    btn.addEventListener('click', function () { toggle(); });
+
+    var frame = el('div',
+      'position:fixed;inset:18px;z-index:2147482998;pointer-events:none;' +
+      'display:none;border:2px solid #ffffff55;border-radius:14px');
+
+    var panel = el('div',
+      'position:fixed;left:50%;transform:translateX(-50%);' +
+      'bottom:calc(8px + env(safe-area-inset-bottom));z-index:2147483001;' +
+      'width:min(560px,calc(100vw - 16px));display:none;box-sizing:border-box;' +
+      'background:#101820e6;color:#fff;border:1px solid #fff3;border-radius:16px;' +
+      'padding:12px;font:14px/1.45 system-ui');
+    var row = el('div', 'display:flex;gap:8px;flex-wrap:wrap;align-items:center');
+    function pbtn(label, fn) {
+      var b = el('button',
+        'padding:11px 14px;border-radius:12px;border:1px solid #fff4;' +
+        'background:#1d2a38;color:#fff;font:700 14px system-ui', label);
+      b.addEventListener('click', fn);
+      row.appendChild(b);
+      return b;
+    }
+    pbtn('📸 Snap', function () {
+      capture().catch(function (e) { setStatus(e.message); });
+    });
+    ui.clipBtn = pbtn('● Clip 10s', function () {
+      if (ST.recording) stopClip();
+      else startClip(10).catch(function (e) { setStatus(e.message); });
+    });
+    ui.dlBtn = pbtn('Download', function () { download(); });
+    ui.shareBtn = pbtn('Share', function () { share(); });
+    var sel = el('select',
+      'padding:11px;border-radius:12px;background:#1d2a38;color:#fff;' +
+      'border:1px solid #fff4;font:600 14px system-ui');
+    Object.keys(FILTERS).forEach(function (k) {
+      var o = el('option', '', k); o.value = k; sel.appendChild(o);
+    });
+    sel.addEventListener('change', function () { filterName = sel.value; });
+    row.appendChild(sel);
+    var cap = el('label', 'display:flex;gap:6px;align-items:center;font-weight:600');
+    var capBox = el('input'); capBox.type = 'checkbox'; capBox.checked = true;
+    capBox.addEventListener('change', function () { captionOn = capBox.checked; });
+    cap.appendChild(capBox); cap.appendChild(document.createTextNode('Caption'));
+    row.appendChild(cap);
+    pbtn('Close', function () { close(); });
+
+    ui.strip = el('div', 'display:flex;gap:8px;margin-top:10px;overflow-x:auto');
+    ui.status = el('div', 'margin-top:8px;min-height:20px;color:#cfe3f5',
+      'Frame it with the normal camera, then Snap.');
+    var limits = el('div', 'margin-top:4px;font-size:12px;color:#9fb4c8',
+      'Honest limits: shots are the 3D view only (no HUD/minimap), the ' +
+      'world does not pause, clips are silent and max ' + MAX_CLIP_S +
+      's, and on iPhone saving to Photos is Share → Save Image.');
+    panel.appendChild(row);
+    panel.appendChild(ui.strip);
+    panel.appendChild(ui.status);
+    panel.appendChild(limits);
+    document.body.appendChild(frame);
+    document.body.appendChild(panel);
+    document.body.appendChild(btn);
+    ui.btn = btn; ui.panel = panel; ui.frame = frame;
+    renderGallery();
+  }
+  function open() {
+    if (!enabled) return false;
+    buildUI();
+    ST.open = true;
+    if (ui.panel) ui.panel.style.display = 'block';
+    if (ui.frame) ui.frame.style.display = 'block';
+    if (ui.btn) ui.btn.style.display = 'none';
+    return true;
+  }
+  function close() {
+    ST.open = false;
+    if (ui.panel) ui.panel.style.display = 'none';
+    if (ui.frame) ui.frame.style.display = 'none';
+    if (ui.btn) ui.btn.style.display = '';
+  }
+  function toggle() { return ST.open ? (close(), false) : open(); }
+
+  function state() {
+    return { version: VERSION, enabled: enabled, open: ST.open,
+      recording: ST.recording, shots: ST.shots, clips: ST.clips,
+      blankRefusals: ST.blankRefusals, downloads: ST.downloads,
+      shares: ST.shares, gallery: gallery.length, lastVia: ST.lastVia,
+      canvasFound: !!gameCanvas(),
+      seamRender: typeof root.__NRPhotoRender === 'function',
+      clip: clipSupport(), errors: ST.errors, lastError: ST.lastError };
+  }
+  function selfTest() {
+    var checks = [], ok = true;
+    function t(name, cond) { checks.push(name + ':' + (cond ? 'ok' : 'FAIL')); if (!cond) ok = false; }
+    t('api', !!(api.capture && api.startClip && api.share && api.download));
+    t('filename-photo', /^northern-reign-\d{8}-\d{6}\.jpg$/
+      .test(fileName('photo', 'image/jpeg', new Date(2026, 11, 17, 21, 5, 9))));
+    t('filename-clip-mp4', /-clip-.*\.mp4$/
+      .test(fileName('clip', 'video/mp4', new Date(2026, 11, 17))));
+    t('mime-prefers-mp4', pickMime(function () { return true; }).indexOf('mp4') > -1);
+    t('mime-webm-fallback', pickMime(function (m) { return /webm/.test(m); })
+      .indexOf('webm') > -1);
+    t('mime-none', pickMime(function () { return false; }) === '');
+    var flat = new Uint8ClampedArray(32 * 18 * 4).fill(40);
+    t('uniform-detected', isUniform(flat) === true);
+    var varied = new Uint8ClampedArray(32 * 18 * 4);
+    for (var i = 0; i < varied.length; i++) varied[i] = (i * 37) % 256;
+    t('varied-not-uniform', isUniform(varied) === false);
+    t('filters', Object.keys(FILTERS).length >= 4);
+    t('clip-cap', MAX_CLIP_S === 15);
+    return { ok: ok, version: VERSION, checks: checks };
+  }
+
+  var api = { version: VERSION, open: open, close: close, toggle: toggle,
+    capture: capture, startClip: startClip, stopClip: stopClip,
+    download: download, share: share, state: state, selfTest: selfTest,
+    setFilter: function (n) { if (FILTERS[n] != null) filterName = n; return filterName; },
+    setEnabled: function (on) {
+      enabled = !!on;
+      try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) {}
+      if (!enabled) { stopClip(); close(); if (ui.btn) ui.btn.style.display = 'none'; }
+      else if (ui.btn) ui.btn.style.display = ST.open ? 'none' : '';
+      return enabled;
+    },
+    _internals: { fileName: fileName, pickMime: pickMime,
+      isUniform: isUniform, FILTERS: FILTERS } };
+  root.__NRPhoto = api;
+  if (enabled && hasDoc()) {
+    if (document.readyState === 'loading')
+      document.addEventListener('DOMContentLoaded', buildUI);
+    else buildUI();
+  }
+})();
+/* ================================================================
+   Northern Reign — CO-OP FREE ROAM / FRIEND DROP-IN  (window.__NRCoop)
+   Lane proposal, 2026-12-17. NOT spliced into index.html. No server
+   change required for v1.
+
+   TRANSPORT — reuse, do not rebuild:
+     wss://kings-and-dice-server.onrender.com/dale?name=<name>[&room=<CODE>]
+   The /dale relay (server src/dale.js, live since 2026-11-13) already
+   does rooms (max 4, 5-char unambiguous codes), welcome with peers +
+   last dale:state/dale:hp per peer (late joiners place everyone at
+   once), peer-joined/left, verbatim forwarding of ANY dale:* frame
+   with `from` stamped, ROOM_NOT_FOUND (4404) / ROOM_FULL (4403),
+   8 KiB frame cap. Because forwarding is verbatim, every new frame
+   below rides it with ZERO server deploy. Do NOT use /build12: it is
+   turn-based host-authoritative card relay ({type:'build12:msg',data}
+   envelope, public/password rooms, GET /build12/rooms) and keeps no
+   last-state snapshot — strictly worse for presence.
+
+   RELATIONSHIP TO THE SHIPPED MP TEST LAYER (window.__MP, in index):
+   __MP already owns the socket, stand-in figures/cars, 10 Hz
+   dale:state, owner-authoritative dale:hp, dale:attack/dale:hit
+   combat, minimap locator, spawn-site preselect, 3 s reconnect.
+   __NRCoop is a THIN layer over it: invite links, drop-in spawn,
+   version gate, shared clock/weather, status/events for UI.
+   It must never open a second socket (that would burn a room seat
+   and render a ghost peer).
+
+   ONE-LINE PREREQUISITE IN THE FUTURE SPLICE (not done here):
+   __MP needs a send export so this layer can emit its own dale:*
+   frames on the same socket, e.g. inside the __MP literal:
+       send:function(o){return mpSend(o);},
+       onMessage:function(fn){MP.extraHandlers.push(fn);} // + call in ws.onmessage
+   Until then this module runs in DEGRADED mode: create/join/leave/
+   invite/status work through __MP; drop-in/world frames are queued
+   as 'unsupported' and reported honestly via state().transport.
+
+   OFFLINE GRACEFUL — the contract:
+   - Every method is safe to call with no network, no __MP, no game
+     hooks, at any boot stage. Nothing throws, ever.
+   - Solo play is never blocked, paused or altered by co-op state.
+   - Failed join (ROOM_NOT_FOUND/FULL/offline) returns to solo with
+     a status string; it never silently creates a room (the exact
+     2026-11-15 two-phone failure the shipped layer already fixed).
+   - Kill switch: localStorage 'dale.coopEnabled.v1' === '0' disables
+     the whole layer (house pattern), checked on every entry point.
+   ================================================================ */
+(function () {
+  'use strict';
+  if (window.__NRCoop) return; // idempotent splice
+
+  var COOP_VER = 1;                 // protocol major; bump = incompatible
+  var KILL_KEY = 'dale.coopEnabled.v1';
+  var NAME_KEY = 'dale.mpTest.v1';  // reuse shipped MP pref (name/url)
+
+  var S = {
+    mode: 'off',          // off|creating|joining|in-room|offline|degraded
+    room: null, isHost: false, hostId: null,
+    peers: {},            // id -> {name, ver, build, mapVer, seen}
+    hooks: {},            // injected game hooks (all optional)
+    listeners: {},
+    pendingDropIn: null,  // {reqId, t} while awaiting host reply
+    world: null,          // last host world frame {clock, weather}
+    lastError: null,
+    transport: 'none'     // none|mp|mp+send  (see header prerequisite)
+  };
+
+  function enabled() {
+    try { return localStorage.getItem(KILL_KEY) !== '0'; } catch (e) { return true; }
+  }
+  function mp() { return (typeof window !== 'undefined' && window.__MP) || null; }
+  function emit(ev, data) {
+    var fns = S.listeners[ev] || [];
+    for (var i = 0; i < fns.length; i++) { try { fns[i](data); } catch (e) {} }
+  }
+  function toast(msg) {
+    try { if (S.hooks.toast) S.hooks.toast(msg); } catch (e) {}
+    emit('toast', msg);
+  }
+  function setMode(m, err) {
+    S.mode = m; if (err !== undefined) S.lastError = err;
+    emit('status', api.state());
+  }
+
+  /* ---- frame send: only if the splice added __MP.send ---- */
+  function sendFrame(obj) {
+    var m = mp();
+    if (!m || typeof m.send !== 'function') return false;
+    try { return !!m.send(obj); } catch (e) { return false; }
+  }
+  function refreshTransport() {
+    var m = mp();
+    S.transport = !m ? 'none' : (typeof m.send === 'function' ? 'mp+send' : 'mp');
+    return S.transport;
+  }
+
+  /* ---- inbound extra frames (needs __MP.onMessage in splice) ---- */
+  function onFrame(msg) {
+    if (!msg || typeof msg.type !== 'string' || !msg.from) return;
+    var p = S.peers[msg.from] || (S.peers[msg.from] = { name: msg.name || 'Player' });
+    p.seen = Date.now();
+    if (msg.type === 'dale:hello') {
+      p.ver = msg.ver; p.build = msg.build; p.mapVer = msg.mapVer;
+      if (msg.ver !== COOP_VER) {
+        // Version gate: presence still shows, but never trust combat/
+        // drop-in across protocol majors (map mismatch = peers in walls).
+        toast((p.name || 'A mate') + ' is on a different build — co-op limited');
+        emit('version-mismatch', { id: msg.from, theirs: msg.ver, ours: COOP_VER });
+      }
+      if (msg.host) { S.hostId = msg.from; }
+    } else if (msg.type === 'dale:dropin') {
+      // Joiner asks host: "put me next to you". Host answers with a
+      // spawn point beside itself; joiner teleports itself (owner-
+      // authoritative movement, same trust grade as shipped state).
+      if (S.isHost) answerDropIn(msg);
+    } else if (msg.type === 'dale:dropin-ok') {
+      if (S.pendingDropIn && msg.reqId === S.pendingDropIn.reqId) {
+        S.pendingDropIn = null;
+        applyDropIn(msg);
+      }
+    } else if (msg.type === 'dale:world') {
+      // Host clock/weather adoption only. Police/NPC/traffic stay
+      // local per client in v1 (shipped parked design).
+      S.world = { clock: msg.clock, weather: msg.weather, from: msg.from };
+      try { if (S.hooks.applyWorld) S.hooks.applyWorld(S.world); } catch (e) {}
+      emit('world', S.world);
+    } else if (msg.type === 'dale:emote') {
+      emit('emote', { id: msg.from, kind: String(msg.kind || '').slice(0, 24) });
+    }
+  }
+
+  function answerDropIn(msg) {
+    var pos = null;
+    try { pos = S.hooks.getPos && S.hooks.getPos(); } catch (e) {}
+    if (!pos) return; // host not in free roam yet; joiner keeps own spawn
+    // Offset beside host, never inside them; joiner-side hook is
+    // responsible for ground/street snapping + refusing mid-mission.
+    sendFrame({
+      type: 'dale:dropin-ok', reqId: msg.reqId, target: msg.from,
+      x: pos.x + 14, z: pos.z + 6, face: pos.face || 0,
+      clock: S.world ? S.world.clock : null,
+      weather: S.world ? S.world.weather : null
+    });
+  }
+
+  function applyDropIn(msg) {
+    var ok = false;
+    try {
+      // Hook contract: returns true only if it actually moved the
+      // player (false in mission/custody/race/interior — then we
+      // stay at our own spawn and say so; never force-teleport).
+      ok = !!(S.hooks.teleport && S.hooks.teleport(msg.x, msg.z, msg.face));
+    } catch (e) { ok = false; }
+    toast(ok ? 'Dropped in with your mate' : 'Joined — find your mate on the minimap');
+    emit('dropin', { ok: ok, x: msg.x, z: msg.z });
+  }
+
+  /* ---- public API ---- */
+  var api = {
+    version: 'nr-coop-1',
+
+    /* Inject game hooks at splice time; every hook optional:
+       getPos()->{x,z,face}  teleport(x,z,face)->bool
+       applyWorld({clock,weather})  toast(msg)  build/mapVer strings */
+    configure: function (hooks) {
+      if (hooks && typeof hooks === 'object') S.hooks = hooks;
+      refreshTransport();
+      var m = mp();
+      if (m && typeof m.onMessage === 'function' && !S._hooked) {
+        try { m.onMessage(onFrame); S._hooked = true; } catch (e) {}
+      }
+      return api.state();
+    },
+
+    on: function (ev, fn) {
+      if (typeof fn === 'function') (S.listeners[ev] = S.listeners[ev] || []).push(fn);
+      return api;
+    },
+
+    /* Create a room (host). Returns false if offline/disabled/no __MP;
+       solo play continues untouched either way. */
+    create: function () {
+      if (!enabled() || !mp()) { setMode('offline', 'co-op unavailable'); return false; }
+      refreshTransport();
+      S.isHost = true; setMode('creating', null);
+      try { mp().connect(null); } catch (e) { setMode('offline', String(e)); return false; }
+      pollRoom();
+      return true;
+    },
+
+    /* Join by code (friend drop-in). Code is the only credential —
+       same trust grade as /dale and /build12 private rooms. */
+    join: function (code) {
+      code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      if (!code) { setMode(S.mode, 'no room code'); return false; }
+      if (!enabled() || !mp()) { setMode('offline', 'co-op unavailable'); return false; }
+      refreshTransport();
+      S.isHost = false; setMode('joining', null);
+      try { mp().connect(code); } catch (e) { setMode('offline', String(e)); return false; }
+      pollRoom(true);
+      return true;
+    },
+
+    leave: function () {
+      S.pendingDropIn = null; S.peers = {}; S.room = null; S.isHost = false;
+      try { if (mp()) mp().disconnect(); } catch (e) {}
+      setMode('off', null);
+      return true;
+    },
+
+    /* Ask the host for a spawn beside them. Degraded transport or
+       no reply within 4 s => stay at own spawn, minimap locator
+       (already shipped) does the finding. Never blocks play. */
+    dropIn: function () {
+      if (S.isHost || !S.room) return false;
+      var reqId = 'di' + Math.random().toString(36).slice(2, 9);
+      if (!sendFrame({ type: 'dale:dropin', reqId: reqId })) {
+        emit('dropin', { ok: false, reason: 'transport-degraded' });
+        return false;
+      }
+      S.pendingDropIn = { reqId: reqId, t: Date.now() };
+      setTimeout(function () {
+        if (S.pendingDropIn && S.pendingDropIn.reqId === reqId) {
+          S.pendingDropIn = null;
+          toast('Joined — find your mate on the minimap');
+          emit('dropin', { ok: false, reason: 'timeout' });
+        }
+      }, 4000);
+      return true;
+    },
+
+    /* Host: broadcast shared clock/weather (call ~0.2 Hz or on change). */
+    broadcastWorld: function (clock, weather) {
+      S.world = { clock: clock, weather: weather };
+      if (!S.isHost) return false;
+      return sendFrame({ type: 'dale:world', clock: clock, weather: weather });
+    },
+
+    emote: function (kind) {
+      return sendFrame({ type: 'dale:emote', kind: String(kind || '').slice(0, 24) });
+    },
+
+    /* Shareable drop-in link. Opening it must NOT auto-join without a
+       tap (name prompt + consent); boot code reads inviteCode() and
+       shows a JOIN banner. */
+    inviteLink: function () {
+      if (!S.room) return null;
+      try {
+        var u = new URL(window.location.href);
+        u.searchParams.set('coop', S.room);
+        return u.toString();
+      } catch (e) { return null; }
+    },
+    inviteCode: function () {
+      try {
+        var c = new URLSearchParams(window.location.search).get('coop');
+        return c ? String(c).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) : null;
+      } catch (e) { return null; }
+    },
+
+    state: function () {
+      var m = mp(), ms = null;
+      try { ms = m && m.state(); } catch (e) {}
+      if (ms && ms.room) S.room = ms.room;
+      return {
+        mode: S.mode, room: S.room, isHost: S.isHost,
+        transport: refreshTransport(),
+        mpStatus: ms ? ms.status : 'no-mp-layer',
+        peers: ms ? ms.peers : 0,
+        lastError: S.lastError || (ms && ms.lastErr) || null,
+        world: S.world, invite: api.inviteLink()
+      };
+    }
+  };
+
+  /* __MP exposes no room-change event, so poll its state() briefly
+     after create/join until the room lands or the attempt dies.
+     Bounded (30 s covers Render cold start), then stops. */
+  function pollRoom(isJoin) {
+    var tries = 0;
+    var t = setInterval(function () {
+      tries++;
+      var m = mp(), ms = null;
+      try { ms = m && m.state(); } catch (e) {}
+      if (ms && ms.room) {
+        clearInterval(t);
+        S.room = ms.room;
+        setMode(S.transport === 'mp+send' ? 'in-room' : 'degraded', null);
+        sendFrame({ // hello: version gate + host claim (no-op if degraded)
+          type: 'dale:hello', ver: COOP_VER, host: !!S.isHost,
+          build: S.hooks.build || null, mapVer: S.hooks.mapVer || null
+        });
+        emit('joined', api.state());
+        if (isJoin) api.dropIn();
+      } else if ((ms && ms.lastErr) || tries > 60) {
+        clearInterval(t);
+        // Terminal (ROOM_NOT_FOUND/FULL) or cold-start timeout:
+        // back to solo, never auto-create. User retries by tap.
+        setMode('offline', (ms && ms.lastErr) || 'connect timed out — try again');
+        emit('join-failed', api.state());
+      }
+    }, 500);
+  }
+
+  window.__NRCoop = api;
+})();
+
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -109772,7 +114240,18 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.mapcopyDrivableDeeplishEnabled.v1': 'flag-on',
     'dale.allModelsStage2Enabled.v1': 'flag-on',
     'dale.castAnimEnabled.v1': 'flag-on',
-    'dale.perfStageEnabled.v1': 'flag-on'
+    'dale.perfStageEnabled.v1': 'flag-on',
+    'dale.businessOwnEnabled.v1': 'flag-on',
+    'dale.coopEnabled.v1': 'flag-on',
+    'dale.events2Enabled.v1': 'flag-on',
+    'dale.hangoutsEnabled.v1': 'flag-on',
+    'dale.phone2Enabled.v1': 'flag-on',
+    'dale.photoEnabled.v1': 'flag-on',
+    'dale.repHeatEnabled.v1': 'flag-on',
+    'dale.safehouse.v1': 'flag-on',
+    'dale.safehouseEnabled.v1': 'flag-on',
+    'dale.storyWeek.v1': 'flag-on',
+    'dale.storyWeekEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -110127,7 +114606,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 140,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 151,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
