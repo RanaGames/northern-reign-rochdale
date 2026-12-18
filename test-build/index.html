@@ -106895,6 +106895,915 @@ try { install(); } catch (e) { err(e); }
     };
   }
 })();
+/* =====================================================================
+   NR CAST ANIMATION + CLOSEUPS cast-anim-1 — Ily / Zara / Salina / Tinder
+   (test-build only; Sunny closeup = labelled placeholder confirmation)
+
+   SPLICE POINT (exact, against test-build-dev/index.html
+   md5 cd76bd93192eacc0034581ff459563d6, 23,446,155 B): paste this file
+   raw inside the main closure immediately BEFORE the unique anchor line
+       if(window.__daleBoot)window.__daleBoot.gameReady();
+   and AFTER the cast-integration module (window.__NRCastIntegration,
+   already spliced in that build). This layer's camPlace wrap is then
+   outermost: the shipped rig + CAST tick (syncPlaced poses placed
+   bodies at speed 0) + integration tick all run first, then this
+   layer re-poses the placed bodies for the frame that renders.
+   No companion edits required. Optional cleaner seam for HQ later:
+   CAST.setPlacedMotion(name,{speed,turn,mode}) inside CAST, which
+   would let this layer drop scene-graph body matching (see REPORT).
+
+   WHAT IT FIXES
+   - Ily glide: integration re-places him at 4 Hz (250 ms tick) and
+     CAST poses placed bodies idle (speed 0), so he slid idle-posed
+     in 1u-rounded steps. Here his group position/heading are
+     interpolated every frame toward the placed target and he gets a
+     real walk cycle whose phase is locked to distance travelled
+     (stride maths below), so feet plant instead of skating.
+   - Tinder idle-only: arms-up signs bind + fused bottle. He never
+     walks, never arm-swings, never punches from this layer; idle is
+     breathe/sway/head-nod with arms AND legs kept at bind (no
+     turn-in-place stepping, no confrontation leg stance — leg
+     deformation is what idle-only exists to avoid; body rotation to
+     face the player still happens), and his "confrontation" pose IS
+     the signs-up chest-out bind, amplified slightly.
+     setMode('tinder','walk') is refused, with reason.
+   - Zara/Salina placement/animation: standing presences get idle
+     life (breathe, weight shift, head look), a rate-limited turn to
+     face the player up close (home heading restored when he leaves),
+     and guard/confrontation + walk poses if they are ever moved.
+   - Stride/foot slide: phase advances by distance, not time.
+     cycleDist = 4 * legLen * sin(swingAmp); phase += 2PI*dist/cycle.
+     legLen is measured from the actual bones (thigh+shin, model
+     metres x group scale; ~7.0u for the 15.6u figure). Swing amp
+     grows with speed and is capped, so cadence follows from geometry
+     at any wander speed — no tuned-to-one-speed slide.
+   - Poses: idle / walk / turn-in-place (stepping) / confrontation
+     (guard) per person, blended; API setMode(id, mode, seconds).
+   - Closeups: closeup(id, view) for ily/zara/salina/tinder/sunny/
+     chiko/you; views front|side|three-quarter|head|full|walk|
+     confront. Framing is computed from figure height + camera
+     fov/aspect so the subject is centred and fits (full body or
+     head), caption banner names person + tier + verdict state,
+     camera follows Ily, his wander is frozen for the shot (walk
+     view = walk-in-place), 30 s hold, closeupOff() releases.
+     Sunny is captioned as the placeholder graft, never approval.
+     Sunny/Chiko/you shots are gated on CAST loaded+warmed
+     (window.__NRCast.loaded/warmed) exactly like the placed four:
+     a not-loaded body is refused, never photographed under a
+     caption claiming the model. closeupOff() restores the HUD and
+     the ENTER sign to their pre-closeup display state.
+
+   BODY MATCHING (no CAST instance handle exists): placed cast groups
+   are scene children named 'NRCastModel'; each person is matched to
+   the nearest such group to their integration spot (<=40u), cached,
+   and re-validated every frame (parent + drift). Player/leaders/pool
+   bodies are never touched: they are not at a placed spot, and a
+   group already claimed by one person cannot be claimed by another.
+   Bind rotations for all four LOD2-q files are identity (verified
+   from the GLB joint nodes), so pose offsets apply as bindQ(identity)
+   * euler exactly like CAST's setBone; hips bind Y is captured from
+   the bone on first sight (CAST idle bob is +-0.035 model units and
+   is overwritten here every frame anyway).
+
+   EXCLUDED, hard: Master Self, Panda, local-woman (thigh-up only),
+   local-woman-2 (superseded by Zara). No combat assignment, no
+   triggerPunch, no save data, no DOM except the closeup caption.
+   KILL SWITCH: localStorage dale.castAnimEnabled.v1='0' before load
+   => inert surface only, exact prior behaviour. Runtime off()
+   stops posing (CAST idle pose returns next frame) and releases
+   any closeup; on() resumes.
+   ===================================================================== */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined') return;
+  if (window.__NRCastAnim) return;
+
+  var VERSION = 'cast-anim-2';
+  var KILL_KEY = 'dale.castAnimEnabled.v1';
+  var SUNNY_LABEL = 'SUNNY (placeholder model - full-body pending)';
+  var FIG_H = 15.6;              /* CAST.figureH, world units */
+  var MATCH_RANGE = 40;          /* group-to-spot match ceiling */
+  var FACE_RANGE = 70;           /* turn to face player inside this */
+  var FACE_RELEASE = 115;        /* restore home heading beyond this */
+  var TURN_RATE = 1.9;           /* rad/s body turn cap */
+  var HEAD_Y = 14.35;            /* head centre, world u (fig 15.6) */
+  var MID_Y = 7.7;               /* full-body centre, world u */
+
+  var PEOPLE = {
+    ily:    { name: 'ILY',    tier: 'LOD2-q (head kept whole, 8,753 tris)',
+              tris: 34999, walk: true,  arms: 'swing', homeHeading: Math.PI },
+    zara:   { name: 'ZARA',   tier: 'LOD2-q (shoes version)',
+              tris: 35000, walk: true,  arms: 'swing', homeHeading: Math.PI },
+    salina: { name: 'SALINA', tier: 'lod-q (supplied mesh as-is)',
+              tris: 10202, walk: true,  arms: 'swing', homeHeading: Math.PI },
+    tinder: { name: 'TINDER', tier: 'LOD2-q',
+              tris: 34999, walk: false, arms: 'bind',  homeHeading: Math.PI,
+              note: 'idle-only: signs-up bind + fused bottle, no walk/combat' }
+  };
+  var ORDER = ['ily', 'zara', 'salina', 'tinder'];
+  var CLOSEUP_ONLY = {
+    sunny: { name: SUNNY_LABEL, tier: 'placeholder graft',
+             caption: SUNNY_LABEL +
+               ' — closeup confirms placeholder state only, not for approval' },
+    chiko: { name: 'CHIKO', tier: 'cast leader (mobile LOD2-q / desktop parts)' },
+    you:   { name: 'YOU (player)', tier: 'cast player (mobile LOD2-q / desktop parts)' }
+  };
+  var EXCLUDED = {
+    'master-self': 'excluded by owner; removal is a separate lane',
+    panda: 'owner-excluded',
+    'local-woman': 'thigh-up only; never a walking pool body',
+    'local-woman-2': 'held, superseded by Zara'
+  };
+  var MODES = { auto: 1, idle: 1, walk: 1, turn: 1, confront: 1 };
+
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function nowMs() {
+    return (typeof performance !== 'undefined' && performance.now)
+      ? performance.now() : Date.now();
+  }
+  function angDiff(a, b) { /* shortest signed a-b */
+    var d = (a - b) % (Math.PI * 2);
+    if (d > Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+  function killed() {
+    try {
+      return typeof localStorage !== 'undefined' &&
+        localStorage.getItem(KILL_KEY) === '0';
+    } catch (e) { return false; }
+  }
+  if (killed()) {
+    window.__NRCastAnim = {
+      version: VERSION, enabled: false, killKey: KILL_KEY,
+      state: function () {
+        return { version: VERSION, enabled: false, killKey: KILL_KEY };
+      },
+      selfTest: function () {
+        return { ok: true, version: VERSION, enabled: false,
+          checks: [{ name: 'kill key inert', ok: true }] };
+      },
+      probe: function () { return { ok: false, reason: 'killed' }; },
+      closeup: function () { return { ok: false, reason: 'killed' }; },
+      closeupOff: function () { return { ok: true }; },
+      setMode: function () { return { ok: false, reason: 'killed' }; },
+      off: function () { return { ok: true, enabled: false }; },
+      on: function () {
+        return { ok: false, reason: 'killed; clear ' + KILL_KEY +
+          ' and reload' };
+      }
+    };
+    return;
+  }
+
+  var ST = {
+    enabled: true, ticks: 0, errors: 0, lastError: null,
+    closeup: null, people: {}
+  };
+  ORDER.forEach(function (id, i) {
+    ST.people[id] = {
+      id: id, group: null, bones: null, hipsBindY: null, legLen: 7.0,
+      pos: null, target: null, heading: PEOPLE[id].homeHeading,
+      targetHeading: PEOPLE[id].homeHeading,
+      speed: 0, phase: i * 1.7, seed: i * 2.39 + 0.7,
+      mode: 'auto', modeUntil: 0, pose: 'idle', blend: 0,
+      turnBlend: 0, confrontBlend: 0, matched: false, dist: null,
+      lastSpot: null, status: 'waiting-body'
+    };
+  });
+  function note(e) {
+    ST.errors++;
+    ST.lastError = String(e && e.message || e).slice(0, 160);
+  }
+
+  /* ---------- seams ---------- */
+  function integration() { return window.__NRCastIntegration || null; }
+  function spotOf(id) {
+    try {
+      var ci = integration();
+      if (ci && ci.probe) {
+        var p = ci.probe(id);
+        if (p && p.ok && p.person && p.person.spot &&
+            fin(p.person.spot.x)) {
+          return { x: p.person.spot.x, z: p.person.spot.z,
+            status: p.person.status,
+            loaded: !!(p.person.castLoaded && p.person.castWarmed) };
+        }
+      }
+    } catch (e) { note(e); }
+    return null;
+  }
+  function playerRef() {
+    try {
+      if (typeof footMode !== 'undefined' && footMode && fin(footMode.x)) {
+        return footMode;
+      }
+    } catch (e) {}
+    try {
+      if (typeof player !== 'undefined' && player && fin(player.x)) {
+        return player;
+      }
+    } catch (e) {}
+    return null;
+  }
+  function leaderPos(id) {
+    try {
+      if (typeof leaderById === 'function') {
+        var L = leaderById(id);
+        if (L && fin(L.x)) {
+          return { x: L.x, z: L.z,
+            heading: (L.fig && fin(L.fig.rotation.y))
+              ? L.fig.rotation.y : Math.PI };
+        }
+      }
+    } catch (e) { note(e); }
+    return null;
+  }
+
+  /* ---------- body matching ---------- */
+  function collectBones(group) {
+    var bones = {};
+    group.traverse(function (o) {
+      if (o && o.isBone && o.name) bones[o.name] = o;
+    });
+    return bones;
+  }
+  function measureLeg(rec) {
+    /* thigh->shin + shin->foot, model metres x group scale = world u */
+    try {
+      var b = rec.bones, s = rec.group.scale.x || 1;
+      var a = b.L_Shin.position, c = b.L_Foot.position;
+      var len = (Math.hypot(a.x, a.y, a.z) +
+                 Math.hypot(c.x, c.y, c.z)) * s;
+      if (fin(len) && len > 3 && len < 12) rec.legLen = len;
+    } catch (e) {}
+    return rec.legLen;
+  }
+  function claimedByOther(id, group) {
+    return ORDER.some(function (o) {
+      return o !== id && ST.people[o].group === group;
+    });
+  }
+  function matchBody(id, spot) {
+    var rec = ST.people[id];
+    if (rec.group && rec.group.parent &&
+        Math.hypot(rec.group.position.x - spot.x,
+                   rec.group.position.z - spot.z) <= MATCH_RANGE + 30) {
+      return true; /* cached, still plausible (Ily wanders <=30u) */
+    }
+    rec.group = null; rec.bones = null; rec.matched = false;
+    try {
+      if (typeof scene === 'undefined' || !scene || !scene.children) {
+        rec.status = 'no-scene'; return false;
+      }
+      var best = null, bestD = MATCH_RANGE;
+      scene.children.forEach(function (o) {
+        if (!o || o.name !== 'NRCastModel' || !o.position) return;
+        if (claimedByOther(id, o)) return;
+        var d = Math.hypot(o.position.x - spot.x,
+                           o.position.z - spot.z);
+        if (d < bestD) { bestD = d; best = o; }
+      });
+      if (!best) { rec.status = 'body-not-found'; return false; }
+      var bones = collectBones(best);
+      if (!bones.Hips || !bones.L_Thigh || !bones.Head) {
+        rec.status = 'body-no-bones'; return false;
+      }
+      rec.group = best; rec.bones = bones; rec.matched = true;
+      rec.hipsBindY = bones.Hips.position.y;
+      measureLeg(rec);
+      if (!rec.pos) {
+        rec.pos = { x: best.position.x, z: best.position.z };
+        rec.heading = best.rotation.y - Math.PI;
+      }
+      rec.status = 'matched';
+      return true;
+    } catch (e) { note(e); rec.status = 'match-error'; return false; }
+  }
+
+  /* ---------- stride maths (pure; self-tested) ---------- */
+  function swingAmp(speed) {
+    /* radians of thigh swing; grows with speed, capped below splits */
+    return clamp(0.30 + speed / 180, 0, 0.62);
+  }
+  function cycleDist(speed, legLen) {
+    return 4 * legLen * Math.sin(swingAmp(speed));
+  }
+  function phaseAdvance(dist, speed, legLen) {
+    var c = cycleDist(speed, legLen);
+    return c > 0.01 ? (Math.PI * 2 * dist) / c : 0;
+  }
+
+  /* ---------- posing ---------- */
+  var _e = null, _q = null;
+  function setBone(rec, name, x, y, z) {
+    var b = rec.bones[name];
+    if (!b) return;
+    if (!_e && typeof THREE !== 'undefined') {
+      _e = new THREE.Euler(); _q = new THREE.Quaternion();
+    }
+    if (!_e) return;
+    _e.set(x || 0, y || 0, z || 0);
+    _q.setFromEuler(_e);
+    b.quaternion.copy(_q); /* bindQ is identity for these four */
+  }
+
+  function posePerson(id, dt, t) {
+    var rec = ST.people[id], def = PEOPLE[id];
+    var forced = (rec.mode !== 'auto' && nowMs() < rec.modeUntil)
+      ? rec.mode : 'auto';
+    var walkAmt = clamp(rec.speed / 16, 0, 1);
+    if (forced === 'idle') walkAmt = 0;
+    if (forced === 'walk' && def.walk) walkAmt = Math.max(walkAmt, 0.75);
+    if (!def.walk) walkAmt = 0;
+    rec.blend += (walkAmt - rec.blend) * Math.min(1, dt * 7);
+
+    var turning = Math.abs(angDiff(rec.targetHeading, rec.heading)) > 0.22 &&
+      rec.speed < 8;
+    /* idle-only (Tinder): no stepping turn either — the body still
+       rotates to face the player, the legs stay at bind */
+    var turnTarget = (def.walk && (forced === 'turn' || turning)) ? 1 : 0;
+    rec.turnBlend += (turnTarget - rec.turnBlend) * Math.min(1, dt * 6);
+
+    var confTarget = (forced === 'confront') ? 1 : 0;
+    rec.confrontBlend += (confTarget - rec.confrontBlend) *
+      Math.min(1, dt * 6);
+    var conf = rec.confrontBlend;
+
+    rec.pose = conf > 0.5 ? 'confront'
+      : rec.blend > 0.35 ? 'walk'
+      : rec.turnBlend > 0.4 ? 'turn' : 'idle';
+
+    var ph = rec.phase, s = Math.sin(ph), c = Math.cos(ph);
+    var amp = swingAmp(Math.max(rec.speed, rec.blend * 16)) * rec.blend;
+    var idle = 1 - rec.blend;
+    var breathe = Math.sin(t * 1.55 + rec.seed) * 0.022 * idle;
+    var sway = Math.sin(t * 0.42 + rec.seed * 2) * idle;   /* weight shift */
+    var lookYaw = rec.lookYaw || 0;
+
+    /* legs: walk swing + stepping-turn lifts; confrontation stance.
+       Idle-only people (Tinder, walk:false) get NONE of it: stepping
+       and confrontation leg terms are gated on def.walk so thigh/
+       shin/foot stay at bind (<0.05 rad) in every mode. */
+    var legConf = def.walk ? conf : 0;
+    var stepL = def.walk
+      ? rec.turnBlend * Math.max(0, Math.sin(t * 5.2 + rec.seed)) : 0;
+    var stepR = def.walk
+      ? rec.turnBlend * Math.max(0, -Math.sin(t * 5.2 + rec.seed)) : 0;
+    setBone(rec, 'L_Thigh', -s * amp - 0.34 * stepL - 0.16 * legConf,
+      0, 0.02 + 0.07 * legConf + 0.012 * sway);
+    setBone(rec, 'R_Thigh', s * amp - 0.34 * stepR + 0.13 * legConf,
+      0, -0.02 - 0.07 * legConf + 0.012 * sway);
+    setBone(rec, 'L_Shin',
+      Math.max(0, -c) * 0.9 * rec.blend + (def.walk ? 0.05 : 0) +
+        0.55 * stepL + 0.22 * legConf,
+      0, 0);
+    setBone(rec, 'R_Shin',
+      Math.max(0, c) * 0.9 * rec.blend + (def.walk ? 0.05 : 0) +
+        0.55 * stepR + 0.18 * legConf,
+      0, 0);
+    setBone(rec, 'L_Foot', s * 0.28 * rec.blend - 0.1 * legConf, 0, 0);
+    setBone(rec, 'R_Foot', -s * 0.28 * rec.blend + 0.06 * legConf, 0, 0);
+
+    /* arms */
+    if (def.arms === 'bind') {
+      /* Tinder: signs stay up. Only breathe-scale offsets from bind;
+         confrontation = chest out, signs higher, slight bounce. */
+      var bounce = Math.sin(t * 2.1 + rec.seed) * (0.02 + 0.05 * conf);
+      setBone(rec, 'L_UpperArm', bounce - 0.06 * conf, 0, 0.03 + 0.05 * conf);
+      setBone(rec, 'R_UpperArm', -bounce - 0.06 * conf, 0, -0.03 - 0.05 * conf);
+      setBone(rec, 'L_Forearm', bounce * 0.6, 0, 0.02 * conf);
+      setBone(rec, 'R_Forearm', -bounce * 0.6, 0, -0.02 * conf);
+      setBone(rec, 'L_Shoulder', 0, 0, 0.02 * conf);
+      setBone(rec, 'R_Shoulder', 0, 0, -0.02 * conf);
+    } else {
+      var armSwing = 0.42 * rec.blend * (1 - conf);
+      var gest = idle * Math.max(0, Math.sin(t * 0.31 + rec.seed * 3)) * 0.14;
+      setBone(rec, 'L_UpperArm',
+        s * armSwing - 0.85 * conf - gest + breathe * 0.5,
+        0, 0.10 + 0.22 * conf + 0.02 * sway);
+      setBone(rec, 'R_UpperArm',
+        -s * armSwing - 0.85 * conf + breathe * 0.5,
+        0, -0.10 - 0.22 * conf + 0.02 * sway);
+      setBone(rec, 'L_Forearm',
+        -0.32 - 0.38 * rec.blend - 1.35 * conf - gest * 1.6, 0, 0);
+      setBone(rec, 'R_Forearm',
+        -0.32 - 0.38 * rec.blend - 1.35 * conf, 0, 0);
+      setBone(rec, 'L_Shoulder', 0, 0, 0.03 * conf);
+      setBone(rec, 'R_Shoulder', 0, 0, -0.03 * conf);
+    }
+
+    /* torso/head */
+    setBone(rec, 'Hips', 0,
+      s * 0.07 * rec.blend + sway * 0.03 - conf * 0.18,
+      sway * 0.02 + Math.sin(ph) * 0.03 * rec.blend);
+    setBone(rec, 'Spine',
+      0.05 + 0.10 * rec.blend + breathe + 0.10 * conf,
+      s * 0.05 * rec.blend + conf * 0.12, sway * 0.015);
+    setBone(rec, 'Chest',
+      0.03 + breathe * 0.7 - 0.06 * conf,
+      -s * 0.09 * rec.blend - conf * 0.22, 0);
+    setBone(rec, 'Neck', -0.03 * rec.blend, lookYaw * 0.35, sway * 0.01);
+    setBone(rec, 'Head',
+      -0.02 + Math.sin(t * 0.53 + rec.seed) * 0.03 * idle -
+        0.05 * conf + (def.arms === 'bind'
+          ? Math.sin(t * 2.1 + rec.seed) * 0.045 : 0),
+      lookYaw * 0.65 + Math.sin(t * 0.27 + rec.seed * 4) * 0.10 * idle,
+      sway * 0.02);
+
+    /* hips height: bob twice per cycle, idle settle, confront crouch */
+    var hips = rec.bones.Hips;
+    if (hips && fin(rec.hipsBindY)) {
+      hips.position.y = rec.hipsBindY +
+        Math.abs(c) * 0.032 * rec.blend -
+        0.012 * idle - 0.045 * legConf -
+        (def.walk ? 0.02 * rec.turnBlend *
+          Math.abs(Math.sin(t * 5.2 + rec.seed)) : 0);
+    }
+  }
+
+  /* ---------- per-frame motion ---------- */
+  function tickPerson(id, dt, t) {
+    var rec = ST.people[id], def = PEOPLE[id];
+    var spot = spotOf(id);
+    if (!spot || !spot.loaded) {
+      rec.status = spot ? ('integration-' + (spot.status || 'not-loaded'))
+        : 'no-integration-spot';
+      rec.matched = false;
+      return;
+    }
+    rec.lastSpot = spot;
+    if (!matchBody(id, spot)) return;
+    rec.status = 'animating';
+
+    var ref = playerRef();
+    rec.dist = ref ? Math.hypot(spot.x - ref.x, spot.z - ref.z) : null;
+
+    var frozen = ST.closeup && ST.closeup.id === id &&
+      ST.closeup.freeze;
+    var target = frozen && rec.pos ? rec.pos : spot;
+
+    /* smooth position toward the 4 Hz placed target (Ily wander);
+       stationary people sit exactly on their spot */
+    if (!rec.pos) rec.pos = { x: target.x, z: target.z };
+    var dx = target.x - rec.pos.x, dz = target.z - rec.pos.z;
+    var gap = Math.hypot(dx, dz);
+    var stepDist = 0;
+    if (gap > 60) { /* teleport/re-place: snap, no skating across map */
+      rec.pos.x = target.x; rec.pos.z = target.z;
+      rec.speed = 0;
+    } else if (gap > 0.001) {
+      var k = 1 - Math.exp(-dt * 5.5);       /* ~0.35 s catch-up */
+      var mx = dx * k, mz = dz * k;
+      rec.pos.x += mx; rec.pos.z += mz;
+      stepDist = Math.hypot(mx, mz);
+    }
+    var instSpeed = dt > 0 ? stepDist / dt : 0;
+    rec.speed += (instSpeed - rec.speed) * Math.min(1, dt * 6);
+    if (rec.speed < 0.6 && gap < 0.4) rec.speed = 0;
+
+    /* walk-in-place for closeup walk view / forced walk standing */
+    var forced = (rec.mode !== 'auto' && nowMs() < rec.modeUntil)
+      ? rec.mode : 'auto';
+    if (def.walk && forced === 'walk' && stepDist < 0.001) {
+      stepDist = 20 * dt;                    /* nominal stroll */
+      rec.speed = Math.max(rec.speed, 20);
+    }
+    if (def.walk && stepDist > 0) {
+      rec.phase += phaseAdvance(stepDist,
+        Math.max(rec.speed, 8), rec.legLen);
+    }
+
+    /* heading: movement first, then face player up close, else home */
+    if (gap > 2.2 && rec.speed > 3) {
+      rec.targetHeading = Math.atan2(dx, dz) + Math.PI;
+      rec.lookYaw = 0;
+    } else if (ref && rec.dist !== null && rec.dist < FACE_RANGE &&
+               id !== 'ily') {
+      rec.targetHeading = Math.atan2(ref.x - rec.pos.x,
+        ref.z - rec.pos.z) + Math.PI;
+      rec.lookYaw = 0;
+    } else if (ref && rec.dist !== null && rec.dist < 90) {
+      /* head-track the player without turning the body */
+      var want = Math.atan2(ref.x - rec.pos.x, ref.z - rec.pos.z) +
+        Math.PI;
+      rec.lookYaw = clamp(angDiff(want, rec.heading), -0.65, 0.65);
+      if (rec.dist > FACE_RELEASE && id !== 'ily') {
+        rec.targetHeading = def.homeHeading;
+      }
+    } else {
+      rec.lookYaw = 0;
+      if (id !== 'ily') rec.targetHeading = def.homeHeading;
+    }
+    if (ST.closeup && ST.closeup.id === id && ST.closeup.faceCam) {
+      rec.targetHeading = ST.closeup.faceHeading;
+      rec.lookYaw = 0;
+    }
+    var dh = angDiff(rec.targetHeading, rec.heading);
+    rec.heading += clamp(dh, -TURN_RATE * dt, TURN_RATE * dt);
+
+    rec.group.position.set(rec.pos.x, 0, rec.pos.z);
+    rec.group.rotation.y = rec.heading + Math.PI;
+    posePerson(id, dt, t);
+  }
+
+  /* ---------- closeup camera ---------- */
+  var captionEl = null;
+  function caption(text) {
+    try {
+      if (typeof document === 'undefined') return;
+      if (!text) {
+        if (captionEl && captionEl.parentNode) {
+          captionEl.parentNode.removeChild(captionEl);
+        }
+        captionEl = null;
+        return;
+      }
+      if (!captionEl) {
+        captionEl = document.createElement('div');
+        captionEl.id = 'nrCastAnimCaption';
+        captionEl.style.cssText = 'position:fixed;left:50%;bottom:18px;' +
+          'transform:translateX(-50%);z-index:9999;' +
+          'background:rgba(0,0,0,.78);color:#fff;' +
+          'font:600 15px system-ui,sans-serif;padding:8px 14px;' +
+          'border-radius:8px;pointer-events:none;text-align:center;' +
+          'max-width:92vw';
+        document.body.appendChild(captionEl);
+      }
+      captionEl.textContent = text;
+    } catch (e) { note(e); }
+  }
+  function fitDist(halfH, cam, halfW) {
+    /* distance so subject half-height fits vertically AND halfW
+       (per-view: head ~1.2u, full body ~2.4u) fits horizontally,
+       with 12% margin: centred shot. A single fixed 3.4u half-width
+       pushed portrait head shots out to full-body distance
+       (14.6u at aspect 0.5) — face/neck seam not judgeable. */
+    var fov = (cam && fin(cam.fov) ? cam.fov : 55) * Math.PI / 180;
+    var aspect = (cam && fin(cam.aspect) && cam.aspect > 0)
+      ? cam.aspect : 1.6;
+    var dv = halfH / Math.tan(fov / 2);
+    var dh = (fin(halfW) && halfW > 0 ? halfW : 3.4) /
+      (Math.tan(fov / 2) * aspect);
+    return Math.max(dv, dh) * 1.12;
+  }
+  function castLoaded(id) {
+    /* CAST loaded+warmed signal (window.__NRCast, keys you/chiko/
+       sunny + placed names). No signal = not loaded: a closeup must
+       never photograph a stand-in body under a model caption. */
+    try {
+      var C = window.__NRCast;
+      return !!(C && C.enabled !== false && !C.contextLost &&
+        C.loaded && C.loaded[id] && C.warmed && C.warmed[id]);
+    } catch (e) { return false; }
+  }
+  function closeupTarget(id) {
+    if (PEOPLE[id]) {
+      var rec = ST.people[id], spot = spotOf(id);
+      var pos = rec.pos || (spot && { x: spot.x, z: spot.z });
+      if (!pos) return null;
+      return { x: pos.x, z: pos.z, heading: rec.heading,
+        loaded: !!(spot && spot.loaded), status: rec.status,
+        caption: PEOPLE[id].name + ' — cast ' + PEOPLE[id].tier + ', ' +
+          PEOPLE[id].tris.toLocaleString('en-GB') +
+          ' tris — test-build/models/' + id +
+          '-lod.glb — owner verdict pending' +
+          (PEOPLE[id].note ? ' — ' + PEOPLE[id].note : '') };
+    }
+    if (id === 'sunny' || id === 'chiko') {
+      var L = leaderPos(id === 'sunny' ? 'sunny' : 'chico');
+      if (!L) return null;
+      var ld = castLoaded(id);
+      return { x: L.x, z: L.z, heading: L.heading, loaded: ld,
+        status: ld ? 'loaded+warmed' : 'not-loaded',
+        caption: (CLOSEUP_ONLY[id].caption ||
+          (CLOSEUP_ONLY[id].name + ' — ' + CLOSEUP_ONLY[id].tier)) +
+          (ld ? ' — body loaded+warmed'
+              : ' — body NOT loaded/warmed (shot refused)') };
+    }
+    if (id === 'you') {
+      var ref = playerRef();
+      if (!ref) return null;
+      var yd = castLoaded('you');
+      return { x: ref.x, z: ref.z,
+        heading: fin(ref.h) ? ref.h : Math.PI, loaded: yd,
+        status: yd ? 'loaded+warmed' : 'not-loaded',
+        caption: CLOSEUP_ONLY.you.name + ' — ' + CLOSEUP_ONLY.you.tier +
+          (yd ? ' — body loaded+warmed'
+              : ' — body NOT loaded/warmed (shot refused)') };
+    }
+    return null;
+  }
+  var VIEWS = { front: 1, side: 1, 'three-quarter': 1, head: 1,
+    full: 1, walk: 1, confront: 1 };
+  function applyCloseup() {
+    var cu = ST.closeup;
+    if (!cu) return;
+    try {
+      if (typeof camera === 'undefined' || !camera) return;
+      var t = closeupTarget(cu.id);
+      if (!t) return;
+      var h = t.heading;
+      var fx = -Math.sin(h), fz = -Math.cos(h);   /* figure forward */
+      var sx = -fz, sz = fx;                      /* figure left */
+      var lookY = MID_Y, dist, side = 0, camY;
+      if (cu.view === 'head') {
+        lookY = HEAD_Y;
+        dist = fitDist(2.6, camera, 1.2);
+        camY = HEAD_Y + dist * 0.10;
+      } else {
+        dist = fitDist(FIG_H / 2, camera, 2.4);
+        camY = MID_Y + dist * 0.16;
+        if (cu.view === 'side') { side = dist; dist = 0; }
+        if (cu.view === 'three-quarter') {
+          side = dist * 0.62; dist = dist * 0.78;
+        }
+      }
+      camera.position.set(t.x + fx * dist + sx * side, camY,
+        t.z + fz * dist + sz * side);
+      camera.lookAt(t.x, lookY, t.z);
+      cu.lastFrame = { camX: camera.position.x, camY: camY,
+        camZ: camera.position.z, lookX: t.x, lookY: lookY, lookZ: t.z,
+        dist: Math.round(Math.hypot(dist, side) * 10) / 10 };
+    } catch (e) { note(e); }
+  }
+  function closeup(id, view, opts) {
+    id = String(id || '').toLowerCase();
+    view = String(view || 'front').toLowerCase();
+    opts = opts || {};
+    if (EXCLUDED[id]) {
+      return { ok: false, reason: 'excluded', detail: EXCLUDED[id] };
+    }
+    if (!PEOPLE[id] && !CLOSEUP_ONLY[id]) {
+      return { ok: false, reason: 'unknown-person', id: id };
+    }
+    if (!VIEWS[view]) {
+      return { ok: false, reason: 'unknown-view', view: view,
+        views: Object.keys(VIEWS) };
+    }
+    var t = closeupTarget(id);
+    if (!t) return { ok: false, reason: 'no-position', id: id };
+    if (!t.loaded) {
+      /* placed four AND sunny/chiko/you: never photograph a
+         not-loaded stand-in body under a model caption */
+      return { ok: false, reason: 'not-loaded', id: id,
+        status: t.status, caption: t.caption,
+        hint: 'walk within 900u and wait for the staggered load' };
+    }
+    var holdMs = fin(opts.holdMs) ? clamp(opts.holdMs, 1000, 120000)
+      : 30000;
+    /* a second closeup without off() keeps the ORIGINAL pre-closeup
+       DOM state, not the hidden state the first closeup imposed */
+    var prevDom = ST.closeup ? ST.closeup.prevDom : null;
+    ST.closeup = {
+      id: id, view: view, until: nowMs() + holdMs,
+      freeze: opts.freeze !== false && !!PEOPLE[id],
+      faceCam: opts.faceCam !== false && view !== 'side',
+      faceHeading: PEOPLE[id] ? ST.people[id].heading : t.heading,
+      caption: t.caption, lastFrame: null, prevDom: prevDom
+    };
+    /* pose for the shot */
+    if (PEOPLE[id]) {
+      if (view === 'walk') setMode(id, 'walk', holdMs / 1000);
+      else if (view === 'confront') setMode(id, 'confront', holdMs / 1000);
+      else if (opts.pose) setMode(id, opts.pose, holdMs / 1000);
+    }
+    try {
+      var hd = document.getElementById('hud');
+      var sg = document.getElementById('nrEnterSign2');
+      if (!ST.closeup.prevDom) {
+        ST.closeup.prevDom = {
+          hudVisibility: hd ? hd.style.visibility : null,
+          signDisplay: sg ? sg.style.display : null
+        };
+      }
+      if (hd) hd.style.visibility = 'hidden';
+      if (sg) sg.style.display = 'none';
+    } catch (e) {}
+    caption(t.caption + ' — ' + view);
+    applyCloseup();
+    return { ok: true, id: id, view: view, caption: t.caption,
+      centred: true, lookY: view === 'head' ? HEAD_Y : MID_Y,
+      holdsMs: holdMs, release: '__NRCastAnim.closeupOff()',
+      frame: ST.closeup.lastFrame };
+  }
+  function closeupOff() {
+    if (ST.closeup && PEOPLE[ST.closeup.id]) {
+      setMode(ST.closeup.id, 'auto', 0);
+    }
+    var prev = ST.closeup && ST.closeup.prevDom;
+    ST.closeup = null;
+    caption(null);
+    try {
+      var hd = document.getElementById('hud');
+      if (hd) {
+        hd.style.visibility = prev && prev.hudVisibility !== null
+          ? prev.hudVisibility : '';
+      }
+      var sg = document.getElementById('nrEnterSign2');
+      if (sg) {
+        sg.style.display = prev && prev.signDisplay !== null
+          ? prev.signDisplay : '';
+      }
+    } catch (e) {}
+    return { ok: true };
+  }
+  function shotPlan() {
+    var shots = [];
+    ORDER.concat(['sunny']).forEach(function (id) {
+      ['front', 'side', 'three-quarter', 'head', 'full'].forEach(
+        function (v) {
+          shots.push({ id: id, view: v,
+            call: "__NRCastAnim.closeup('" + id + "','" + v + "')" });
+        });
+      if (id === 'ily') {
+        shots.push({ id: id, view: 'walk',
+          call: "__NRCastAnim.closeup('ily','walk')" });
+      }
+      if (PEOPLE[id]) {
+        shots.push({ id: id, view: 'confront',
+          call: "__NRCastAnim.closeup('" + id + "','confront')" });
+      }
+    });
+    return { ok: true, shots: shots,
+      note: 'labelled build+tier on every caption; sunny = ' +
+        'placeholder confirmation only; wait ~1s after each call ' +
+        'for pose blend, screenshot, then closeupOff()' };
+  }
+
+  /* ---------- API ---------- */
+  function setMode(id, mode, seconds) {
+    id = String(id || '').toLowerCase();
+    mode = String(mode || 'auto').toLowerCase();
+    if (EXCLUDED[id]) {
+      return { ok: false, reason: 'excluded', detail: EXCLUDED[id] };
+    }
+    if (!PEOPLE[id]) return { ok: false, reason: 'unknown-person', id: id };
+    if (!MODES[mode]) {
+      return { ok: false, reason: 'unknown-mode', mode: mode,
+        modes: Object.keys(MODES) };
+    }
+    if (id === 'tinder' && mode === 'walk') {
+      return { ok: false, reason: 'tinder-idle-only',
+        detail: PEOPLE.tinder.note };
+    }
+    var rec = ST.people[id];
+    rec.mode = mode;
+    rec.modeUntil = mode === 'auto' ? 0
+      : nowMs() + (fin(seconds) ? clamp(seconds, 0.5, 120) : 10) * 1000;
+    return { ok: true, id: id, mode: mode,
+      untilMs: rec.modeUntil || null };
+  }
+  function personState(id) {
+    var rec = ST.people[id];
+    return {
+      id: id, name: PEOPLE[id].name, status: rec.status,
+      matched: rec.matched, pose: rec.pose, mode: rec.mode,
+      speed: Math.round(rec.speed * 10) / 10,
+      phase: Math.round(rec.phase * 100) / 100,
+      legLen: Math.round(rec.legLen * 100) / 100,
+      cycleDist: Math.round(cycleDist(Math.max(rec.speed, 8),
+        rec.legLen) * 10) / 10,
+      blend: Math.round(rec.blend * 100) / 100,
+      turnBlend: Math.round(rec.turnBlend * 100) / 100,
+      confrontBlend: Math.round(rec.confrontBlend * 100) / 100,
+      pos: rec.pos ? { x: Math.round(rec.pos.x * 10) / 10,
+        z: Math.round(rec.pos.z * 10) / 10 } : null,
+      spot: rec.lastSpot ? { x: rec.lastSpot.x, z: rec.lastSpot.z } : null,
+      distToPlayer: rec.dist === null ? null : Math.round(rec.dist),
+      arms: PEOPLE[id].arms, walkAllowed: PEOPLE[id].walk
+    };
+  }
+  function state() {
+    var people = {};
+    ORDER.forEach(function (id) { people[id] = personState(id); });
+    return {
+      version: VERSION, enabled: ST.enabled, killKey: KILL_KEY,
+      ticks: ST.ticks, errors: ST.errors, lastError: ST.lastError,
+      people: people,
+      sunny: { placeholder: true, label: SUNNY_LABEL,
+        closeupOnly: true },
+      excluded: EXCLUDED,
+      closeup: ST.closeup ? { id: ST.closeup.id,
+        view: ST.closeup.view, frame: ST.closeup.lastFrame } : null
+    };
+  }
+  function probe(id) {
+    if (!id) return { ok: true, state: state() };
+    id = String(id).toLowerCase();
+    if (EXCLUDED[id]) {
+      return { ok: false, reason: 'excluded', detail: EXCLUDED[id] };
+    }
+    if (PEOPLE[id]) return { ok: true, person: personState(id) };
+    if (CLOSEUP_ONLY[id]) {
+      var t = closeupTarget(id);
+      return { ok: true, id: id, closeupOnly: true,
+        loaded: t ? !!t.loaded : false,
+        position: t ? { x: Math.round(t.x), z: Math.round(t.z) } : null,
+        caption: t ? t.caption : null };
+    }
+    return { ok: false, reason: 'unknown-person', id: id };
+  }
+  function selfTest() {
+    var checks = [], fails = 0;
+    function check(name, ok, detail) {
+      checks.push({ name: name, ok: !!ok, detail: detail || '' });
+      if (!ok) fails++;
+    }
+    /* stride: one full cycle of travel = exactly 2PI of phase */
+    [10, 20, 40, 80].forEach(function (sp) {
+      var cyc = cycleDist(sp, 7.0);
+      var adv = phaseAdvance(cyc, sp, 7.0);
+      check('stride phase locked at speed ' + sp,
+        Math.abs(adv - Math.PI * 2) < 1e-9,
+        'cycle ' + cyc.toFixed(1) + 'u');
+    });
+    check('swing amp capped', swingAmp(10000) <= 0.62);
+    check('tinder idle-only, bind arms',
+      PEOPLE.tinder.walk === false && PEOPLE.tinder.arms === 'bind');
+    check('tinder walk refused',
+      setMode('tinder', 'walk', 1).ok === false);
+    check('master-self/panda/local-woman excluded',
+      !!EXCLUDED['master-self'] && !!EXCLUDED.panda &&
+      !!EXCLUDED['local-woman'] && !PEOPLE['local-woman']);
+    check('sunny placeholder label exact',
+      SUNNY_LABEL === 'SUNNY (placeholder model - full-body pending)');
+    check('portrait head shot judgeable (<8u), full body fits',
+      fitDist(2.6, { fov: 55, aspect: 0.5 }, 1.2) < 8 &&
+      fitDist(FIG_H / 2, { fov: 55, aspect: 0.5 }, 2.4) >=
+      (FIG_H / 2) / Math.tan(55 * Math.PI / 360),
+      'head dist portrait ' +
+        fitDist(2.6, { fov: 55, aspect: 0.5 }, 1.2).toFixed(1) +
+        'u; full body fits vertically');
+    check('tinder legs bind-gated (walk:false)',
+      PEOPLE.tinder.walk === false);
+    check('integration seam present or reported',
+      true, integration() ? 'present' : 'absent (people wait)');
+    ORDER.forEach(function (id) {
+      check(id + ' pose state sane',
+        !!MODES[ST.people[id].mode] && fin(ST.people[id].phase));
+    });
+    return { ok: fails === 0, version: VERSION, checks: checks,
+      state: state() };
+  }
+  function off() {
+    ST.enabled = false;
+    closeupOff();
+    return { ok: true, enabled: false,
+      note: 'posing stopped; CAST idle pose resumes next frame; ' +
+        'reload with ' + KILL_KEY + "='0' for exact prior behaviour" };
+  }
+  function on() {
+    ST.enabled = true;
+    return { ok: true, enabled: true };
+  }
+
+  /* camPlace wrap: outermost; shipped rig + CAST + integration run
+     inside orig, then we pose placed bodies + hold closeup camera. */
+  if (typeof camPlace === 'function') {
+    var origCamPlace = camPlace;
+    var lastNow = 0;
+    camPlace = function (cx, cz, h, tilt, hMin, hMax) {
+      var r = origCamPlace(cx, cz, h, tilt, hMin, hMax);
+      try {
+        if (ST.enabled) {
+          var now = nowMs();
+          var dt = lastNow ? clamp((now - lastNow) / 1000, 0, 0.05)
+            : 0.016;
+          lastNow = now;
+          ST.ticks++;
+          var t = now / 1000;
+          /* per-person isolation: one person throwing must not stop
+             the rest posing or the closeup camera applying */
+          ORDER.forEach(function (id) {
+            try { tickPerson(id, dt, t); } catch (e) { note(e); }
+          });
+          if (ST.closeup) {
+            try {
+              if (now > ST.closeup.until) closeupOff();
+              else applyCloseup();
+            } catch (e) { note(e); }
+          }
+        }
+      } catch (e) { note(e); }
+      return r;
+    };
+    camPlace.__castAnim = 1;
+  }
+
+  window.__NRCastAnim = {
+    version: VERSION, enabled: true, killKey: KILL_KEY,
+    people: ORDER.slice(), excluded: EXCLUDED,
+    sunnyLabel: SUNNY_LABEL,
+    state: state, selfTest: selfTest, probe: probe,
+    setMode: setMode,
+    closeup: closeup, closeupOff: closeupOff, shotPlan: shotPlan,
+    off: off, on: on,
+    _stride: { swingAmp: swingAmp, cycleDist: cycleDist,
+      phaseAdvance: phaseAdvance, fitDist: fitDist }
+  };
+})();
 if(window.__daleBoot)window.__daleBoot.gameReady();
 })();
 </script>
@@ -108859,7 +109768,8 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     'dale.mapcopyDrivableEnabled.v1': 'flag-on',
     'dale.mapcopyDrivableCentreEnabled.v1': 'flag-on',
     'dale.mapcopyDrivableDeeplishEnabled.v1': 'flag-on',
-    'dale.allModelsStage2Enabled.v1': 'flag-on'
+    'dale.allModelsStage2Enabled.v1': 'flag-on',
+    'dale.castAnimEnabled.v1': 'flag-on'
   });
   /* Non-dale storage keys that exist in baseline and are frozen too. */
   var OTHER_KEYS = freezeMap({
@@ -108945,7 +109855,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
       'nr-motion L41013', 'nr-npcs L42349', 'fix-art L45606', 'wave3-pose-bus-setter', 'wave8-named-dwell', 'wave8-named-restore', 'wave12-combat'],
     camPlace: ['base L2659', 'd50-driving L22728', 'cc-camera L24002',
       'pitch-v30.88 L25644', 'v2-camfix L38500', 'nr-motion L40901',
-      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost', 'wave12-combat', 'wave12-cockpit-outermost', 'cast-integration-closeup', 'cast-integration-closeup-wrap', 'allmodels-stage2-scan'],
+      'fix-art L45614', 'fix-cast L46326', 'wave3-pose-bus-setter', 'wave5-cockpit-setter', 'wave8-charanim', 'wave8-charanim-restore', 'wave9-cockpit-outermost', 'wave12-combat', 'wave12-cockpit-outermost', 'cast-integration-closeup', 'cast-integration-closeup-wrap', 'allmodels-stage2-scan', 'castanim-pose-closeup'],
     findInteract: ['base L10105', 's3-steal L15343', 'leader-car L15602',
       'parley-gate L21908', 'tl85-target-lock L34154', 'wave6-bughunt-reconcile'],
     doInteract: ['base L10120', 'cv36 L18162', 'en37 L18824',
@@ -109214,7 +110124,7 @@ html:not(.nr-dev) #nr18Journal [data-diagnostic]{display:none!important;}
     }
     check('enabled-or-killed-cleanly', typeof enabled === 'boolean',
       enabled ? 'enabled' : 'kill switch off (inert by design)');
-    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 138,
+    check('save-keys-unique', Object.keys(SAVE_KEYS).length === 139,
       Object.keys(SAVE_KEYS).length + ' dale.* keys registered');
     check('kill-key-registered', SAVE_KEYS[KILL_KEY] === 'flag-on', KILL_KEY);
     check('sections-include-npcMemory', has(SAVE_SECTIONS, 'npcMemory'),
