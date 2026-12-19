@@ -1016,7 +1016,7 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
 @media(max-height:380px){#nr215Title{top:18%}#nr215Skip{min-height:30px;padding:4px 12px}#nr215Caption{bottom:14%}}
 </style>
 <style id="nr30-css">#nr30ChapterCard{position:fixed;z-index:95;pointer-events:none;left:50%;top:max(12%,env(safe-area-inset-top));transform:translateX(-50%);width:min(72vw,420px);padding:12px 15px;text-align:center;color:#eee9dd;border-top:1px solid #d5b782;border-bottom:1px solid #d5b782;background:linear-gradient(90deg,transparent,#10141bea 22%,#10141bea 78%,transparent);text-shadow:0 2px 4px #000;font:12px system-ui}#nr30ChapterCard[hidden]{display:none!important}#nr30ChapterCard small,#nr30ChapterCard strong,#nr30ChapterCard span{display:block}#nr30ChapterCard small{color:#dfc390;letter-spacing:.14em;font-size:10px}#nr30ChapterCard strong{font-size:clamp(16px,3.5vw,26px);margin:4px 0}#nr30ChapterCard span{color:#c1c4c8;font-size:11px}@media(max-height:400px){#nr30ChapterCard{top:12%;padding:6px 10px}}</style>
-<script>/* NR BOOT GATE *//* ============================ SECTION 0 ====================================
+<script>window.__NRPlayGate={version:'playgate-1',gatedFrames:0,liveFrames:0,failsafeHeld:0};/* NR BOOT GATE *//* ============================ SECTION 0 ====================================
    EARLY BOOT GATE — splice in <head> before </head>.
    ========================================================================== */
 (function () {
@@ -1035,7 +1035,10 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
       'html.nrba-booting #startScreen{display:none!important;}' +
       /* atomic swap: no boot fade overlapping the menu */
       'html.nrba-menu-ready #bootScreen{display:none!important;transition:none!important;}' +
-      'html:not(.nr-world-live) #game,html:not(.nr-world-live) #hud,html:not(.nr-world-live) #interactBar{visibility:hidden!important;}';
+      'html:not(.nr-world-live) #game,html:not(.nr-world-live) #hud,html:not(.nr-world-live) #interactBar{visibility:hidden!important;}' +
+      'body:not(.in-game) #game,body:not(.in-game) #hud,body:not(.in-game) #interactBar{visibility:hidden!important;}' +
+      'html.nrba-booting #bootScreen{z-index:99999!important;}' +
+      'html:not(.nrba-menu-ready) #menuScreen{visibility:hidden!important;}';
     (document.head || document.documentElement).appendChild(st);
     /* Failsafe: never trap the player behind the gate. If SECTION 1 never
        runs (splice error, boot failure), release after 12 s so the boot
@@ -1043,8 +1046,11 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
     setTimeout(function () {
       try {
         if (!document.documentElement.classList.contains('nrba-menu-ready')) {
-          document.documentElement.classList.remove('nrba-booting');
-          document.documentElement.classList.add('nr-world-live');
+          /* Play-gate fix: slow load must NEVER reveal the world.
+             Keep opaque loading, surface retry only. */
+          /* do NOT show bootRetry here: a world layer treats retry-visible
+             as release-the-gate, which hid loading before menu existed */
+          if(window.__NRPlayGate)window.__NRPlayGate.failsafeHeld++;
         }
       } catch (e) {}
     }, 12000);
@@ -3063,6 +3069,101 @@ window.__daleBoot=(function(){
     maxBucket: 0, maxDispatchMs: 0, lastError: null };
   var rethrowsPending = 0;
 
+  /* ---- NR-SCHEDGATE-1: menu scheduler gate (stacked on play-gate) ----
+     Plain words: once the menu is up and the player is NOT in-game,
+     recurring world/sim/HUD work (intervals + animation frames from
+     game modules) is paused inside this scheduler instead of waking
+     ~28 frame callbacks and ~146 intervals behind the menu. Menu,
+     music, rain, creator and boot callbacks keep running. One-shot
+     timeouts always run (boot/save/audio sequencing). Nothing is
+     dropped: gated intervals coalesce (missed beats skipped, same as
+     md9 already does), gated frame callbacks are held and dispatched
+     on the first frame after PLAY. Loading is NOT gated: boot stages
+     poll with timers, so the gate arms only at menu-ready. Pause
+     keeps body.in-game, so pause behaviour is unchanged. Kill switch:
+     localStorage 'dale.schedGateEnabled.v1' === '0'. */
+  var schedGate = { version: 'schedgate-1', on: false, transitions: 0,
+    skippedIntervals: 0, heldFrames: 0, dispatchedAllowed: 0,
+    bySrc: {}, allowSrc: { 'game/menu/10.js': 1, 'index.html': 1,
+      'game/systems/28.js': 1, 'game/systems/25.js': 1 } };
+  try {
+    schedGate.killed = !!(root.localStorage &&
+      root.localStorage.getItem('dale.schedGateEnabled.v1') === '0');
+  } catch (e) { schedGate.killed = false; }
+  root.__NRSchedGate = schedGate;
+  var fnClassCache = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+  function classifyFn(fn) {
+    if (fnClassCache && fn && (typeof fn === 'function')) {
+      var hit = fnClassCache.get(fn);
+      if (hit) return hit;
+    }
+    var src = 'other';
+    try {
+      var st = String((new Error()).stack || '');
+      var m = st.match(/game\/(?:menu|world|systems|engine|models)\/\d+\.js/);
+      if (m) src = m[0];
+      else if (/index\.html/.test(st)) src = 'index.html';
+    } catch (e) {}
+    var name = (fn && fn.name) ? String(fn.name) : '';
+    var allow = !!schedGate.allowSrc[src] ||
+      /menu|music|rain|creator|boot/i.test(name);
+    if (!allow) {
+      /* Continue-button reveal / save-error polls live in world/09
+         as anonymous intervals; they must run at menu or Continue
+         can stay hidden. Keyword-checked once, cached per fn. */
+      try {
+        allow = /mbContinue|nrsvOwnContinue|nrsvPollSaveErr/
+          .test(String(fn));
+      } catch (e) {}
+    }
+    var out = { src: src, allow: allow };
+    if (fnClassCache && fn && (typeof fn === 'function'))
+      fnClassCache.set(fn, out);
+    return out;
+  }
+  function gateNow() {
+    if (schedGate.killed || !enabled) return false;
+    try {
+      var d = root.document;
+      if (!d || !d.body || !d.documentElement) return false;
+      if (d.body.classList.contains('in-game')) return false;
+      if (!d.documentElement.classList.contains('nrba-menu-ready'))
+        return false;
+      /* transition into game (intro / start screen): world needed */
+      var intro = d.getElementById('nr215Intro');
+      if (intro && !intro.hidden) return false;
+      var start = d.getElementById('startScreen');
+      if (start && start.classList.contains('on')) return false;
+      /* settings/stats/credits panel open: their build/sync polls
+         (in world/09) resume while the panel is up, re-gate on close */
+      if (d.querySelector && d.querySelector('.menuPanel.on'))
+        return false;
+      return true;
+    } catch (e) { return false; }
+  }
+  var gatePollId = null;
+  function gatePoll() {
+    var on = gateNow();
+    if (on !== schedGate.on) {
+      schedGate.on = on;
+      schedGate.transitions++;
+      if (!on) {
+        /* resume: stagger gated intervals over ~250ms, no burst;
+           held frames dispatch on next native frame */
+        var now = nowMs(), n = 0;
+        timers.forEach(function (e) {
+          if (e.alive && e.kind === 'interval' && !e.allow) {
+            e.due = now + Math.min(e.period, 16 + (n++ % 16) * 16);
+          }
+        });
+        armMaster();
+        if (frames.size > 0) armFrame();
+      }
+    }
+    gatePollId = callNative('setTimeout', [gatePoll, 200]);
+  }
+  gatePollId = callNative('setTimeout', [gatePoll, 200]);
+
   function gridCeil(t) {
     return Math.ceil(t / CONFIG.gridMs) * CONFIG.gridMs;
   }
@@ -3076,7 +3177,12 @@ window.__daleBoot=(function(){
   }
   function nextDue() {
     var m = Infinity;
-    timers.forEach(function (e) { if (e.alive && e.due < m) m = e.due; });
+    var gated = schedGate.on;
+    timers.forEach(function (e) {
+      if (!e.alive || e.due >= m) return;
+      if (gated && e.kind === 'interval' && !e.allow) return;
+      m = e.due;
+    });
     return m;
   }
   function armMaster() {
@@ -3123,6 +3229,12 @@ window.__daleBoot=(function(){
     for (var i = 0; i < dueList.length; i++) {
       var e = dueList[i];
       if (!e.alive) continue; /* cleared by an earlier callback */
+      if (schedGate.on && e.kind === 'interval' && !e.allow) {
+        e.due = dueFor('interval', e.period, start);
+        schedGate.skippedIntervals++;
+        schedGate.bySrc[e.src] = (schedGate.bySrc[e.src] || 0) + 1;
+        continue;
+      }
       if (ran >= CONFIG.dispatchMaxCallbacks ||
           (ran > 0 && (ran % 8) === 0 &&
            nowMs() - start > CONFIG.dispatchBudgetMs)) {
@@ -3158,11 +3270,27 @@ window.__daleBoot=(function(){
     frames.clear(); /* registrations during dispatch = next frame */
     for (var i = 0; i < list.length; i++) {
       if (!list[i].alive) continue; /* cancelled mid-frame */
+      if (schedGate.on && !list[i].allow) {
+        frames.set(list[i].id, list[i]); /* held, not dropped */
+        schedGate.heldFrames++;
+        schedGate.bySrc[list[i].src] =
+          (schedGate.bySrc[list[i].src] || 0) + 1;
+        continue;
+      }
+      if (schedGate.on) schedGate.dispatchedAllowed++;
       stats.frameDispatched++;
       invoke(list[i], ts);
       if (!enabled) return;
     }
-    if (frames.size > 0) armFrame();
+    if (frames.size > 0) {
+      /* while gated, only keep native frames coming if an allowed
+         callback (menu rain etc.) is actually pending */
+      var anyAllow = !schedGate.on;
+      if (!anyAllow) frames.forEach(function (e) {
+        if (e.alive && e.allow) anyAllow = true;
+      });
+      if (anyAllow) armFrame();
+    }
   }
   function armFrame() {
     if (!enabled || nativeFrameId !== null || frames.size === 0) return;
@@ -3179,15 +3307,17 @@ window.__daleBoot=(function(){
     return callNative('raf', [fn]);
   }
   function register(kind, fn, period, args, label) {
+    var cls = classifyFn(fn);
     var entry = { id: nextId++, kind: kind, fn: fn, args: args || [],
       period: period, seq: seq++, alive: true,
+      src: cls.src, allow: cls.allow,
       label: label ? String(label).slice(0, 60)
         : (fn && fn.name ? String(fn.name).slice(0, 60) : ''),
       due: 0 };
     if (kind === 'frame') {
       frames.set(entry.id, entry);
       stats.registeredFrame++;
-      armFrame();
+      if (!schedGate.on || entry.allow) armFrame();
     } else {
       entry.due = dueFor(kind, period, nowMs());
       timers.set(entry.id, entry);

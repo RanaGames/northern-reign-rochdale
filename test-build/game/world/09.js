@@ -11310,6 +11310,11 @@ function loop(ms){
  if(NRHot.lost||renderer.getContext().isContextLost()){lastMs=0;NRHot.nextFrame=0;return;}
  if(document.hidden||window.__NR212CreatorOpen){lastMs=0;NRHot.nextFrame=0;if(!nrDirectorSuspended){nr62Quiet();nr15PerfReset();nr60Tick(0,null);nr61Tick(0,null);nr60Stop();nrDirectorSuspended=true;}return;}
  nrDirectorSuspended=false;
+ /* Play-gate fix: world render/sim must not run behind loading/menu.
+    rAF chain stays alive (single loop), body is a no-op until PLAY
+    adds body.in-game and S.playing is true. Pause keeps in-game. */
+ if(!S||!S.playing||!document.body.classList.contains('in-game')){lastMs=0;NRHot.nextFrame=0;if(window.__NRPlayGate)window.__NRPlayGate.gatedFrames++;return;}
+ if(window.__NRPlayGate)window.__NRPlayGate.liveFrames++;
  var gate=nr14FrameGate(ms,NRHot.nextFrame,nrHotLimited());NRHot.nextFrame=gate.next;if(!gate.render)return;
  NRHot.last=ms;NRHot.frames++;
  try{
@@ -41255,10 +41260,10 @@ window.__NRPeoplePolish={version:'1.0',state:function(){return {roughness:(typeo
       if (nrbaGateReady()) {
         clearInterval(nrbaGateTimer);
         nrbaReleaseGate('menu+css');
-      } else if (Date.now() - nrbaGateStart > 12000) {
-        clearInterval(nrbaGateTimer);
-        nrbaReleaseGate('failsafe-12s');
-      }
+      } /* Play-gate fix: no 12s failsafe release. Director36 menu only
+           shows after loader+boot tracker; releasing earlier hid the
+           loading screen into a black gap / exposed the world. Gate
+           releases only when menu is actually .on (nrbaGateReady). */
     }, 50);
     /* boot retry visible = boot is in trouble; never gate the escape hatch */
     var nrbaRetryTimer = setInterval(function () {
@@ -41266,9 +41271,9 @@ window.__NRPeoplePolish={version:'1.0',state:function(){return {roughness:(typeo
       if (retry && retry.style && retry.style.display === 'block' && !nrba.gateReleased) {
         /* keep the gate (boot screen itself is never gated) but stop
            waiting on menu/CSS that may never come */
-        clearInterval(nrbaGateTimer);
-        clearInterval(nrbaRetryTimer);
-        nrbaReleaseGate('boot-retry');
+        /* Play-gate fix: retry visible keeps loading screen up;
+           never release gate into black/world before menu .on */
+        if (nrbaGateReady()) { clearInterval(nrbaGateTimer); clearInterval(nrbaRetryTimer); nrbaReleaseGate('boot-retry-menu-on'); }
       }
       if (nrba.gateReleased) clearInterval(nrbaRetryTimer);
     }, 500);
@@ -65010,7 +65015,7 @@ if (typeof module !== 'undefined' && module && module.exports) {
   if (typeof window !== 'undefined') {
     window.__NRTraffic = nrTrApi;
     try { nrTrInstall(); } catch (e) {  }
-    try{var nrTrLast=Date.now();setInterval(function(){var n=Date.now(),dt=Math.min(.1,(n-nrTrLast)/1000);nrTrLast=n;try{if(nrTrApi.state().activeDrivers>0)nrTrApi.update(dt);}catch(e){}},50);}catch(e){}
+    try{var nrTrLast=Date.now();setInterval(function(){var n=Date.now(),dt=Math.min(.1,(n-nrTrLast)/1000);nrTrLast=n;try{if(document.body.classList.contains('in-game')&&nrTrApi.state().activeDrivers>0)nrTrApi.update(dt);}catch(e){}},50);}catch(e){}
   }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = nrTrApi;
@@ -66488,6 +66493,7 @@ if(typeof nr48TrafficCap==='function'&&!nr48TrafficCap.__nrEvWrapped){ var nrEvO
     function tick(opts) {
       opts = opts || {};
       if (!enabled) return { ok: false, reason: 'disabled' };
+      if (typeof document !== 'undefined' && document.body && !document.body.classList.contains('in-game')) return null; /* play-gate: no NPC steering behind menu */
       stats.ticks++; refresh();
       var c = now();
       var hour = fin(opts.hour) ? opts.hour : c.hour;
@@ -78140,6 +78146,7 @@ try { install(); } catch (e) { err(e); }
     function tick(opts) {
       opts = opts || {};
       if (!enabled) return { ok: false, reason: 'disabled' };
+      if (typeof document !== 'undefined' && document.body && !document.body.classList.contains('in-game')) return null; /* play-gate: no NPC steering behind menu */
       stats.ticks++; refresh();
       var rows = records(), pp = playerPos(), routesLeft = MAX_ROUTES;
       var summary = { ok: true, named: 0, travelling: 0, dwelling: 0,
@@ -80086,6 +80093,7 @@ try { install(); } catch (e) { err(e); }
 
     function tick(atSec) {
       if (!enabled) return null;
+      if (typeof document !== 'undefined' && document.body && !document.body.classList.contains('in-game')) return null; /* play-gate: no NPC steering behind menu */
       var t = fin(atSec) ? atSec : now();
       lastNow = t;
       var t0 = (typeof env.perfNow === 'function') ? env.perfNow() : 0;
