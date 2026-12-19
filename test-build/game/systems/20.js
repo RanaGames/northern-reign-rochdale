@@ -49,6 +49,13 @@
  var lastFeedTop='',lastFeedHeight='';
  function fitFeed(){var tl=by('h24TL');if(!tl)return;var y=tl.offsetTop+tl.offsetHeight+8;var top=Math.max(92,y)+'px',height=Math.max(44,Math.min(150,root.clientHeight-y-125))+'px';if(top!==lastFeedTop){root.style.setProperty('--nr30-feed-top',top);lastFeedTop=top;}if(height!==lastFeedHeight){root.style.setProperty('--nr30-feed-height',height);lastFeedHeight=height;}}
  size();render();fitFeed();window.addEventListener('resize',function(){size();fitFeed();});
- setInterval(function(){if(!document.hidden){render();fitFeed();}},120);
+ // Director 33: observe HUD dimensions; periodically catch position-only shifts.
+ var feedWatch=null,feedTicks=0;
+ try{var panel=by('h24TL');if(panel&&window.ResizeObserver){
+ var watcher=new ResizeObserver(function(){if(!document.hidden)fitFeed();});
+ watcher.observe(root);watcher.observe(panel);feedWatch=watcher;
+ }}catch(e){if(watcher)watcher.disconnect();}
+ document.addEventListener('visibilitychange',function(){if(!document.hidden)fitFeed();});
+ setInterval(function(){if(!document.hidden){render();if(!feedWatch||++feedTicks>=5){feedTicks=0;fitFeed();}}},120);
  window.__NR30HUD={mode:function(){return mode;},chooseMode:chooseMode};
 })();

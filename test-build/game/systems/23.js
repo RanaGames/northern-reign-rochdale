@@ -67,19 +67,22 @@ function parseGLB(b64){
   return out;
  }
  /* embedded images -> textures (plate) */
- var texByIndex=[];
+ var texByIndex=[],decoded=new Map();
  (g.textures||[]).forEach(function(t,ti){
   try{
    var img=g.images[t.source],bv=g.bufferViews[img.bufferView],off=(bv.byteOffset||0);
    var slice=bytes.subarray(bOff+8+off,bOff+8+off+bv.byteLength);
-   var url=URL.createObjectURL(new Blob([slice],{type:img.mimeType||'image/png'}));
    var tex=new THREE.Texture();tex.flipY=false;
    if(THREE.SRGBColorSpace!==undefined&&'colorSpace' in tex)tex.colorSpace=THREE.SRGBColorSpace;
    else if(THREE.sRGBEncoding!==undefined)tex.encoding=THREE.sRGBEncoding;
-   var im=new Image();
-   im.onload=function(){tex.image=im;tex.needsUpdate=true;ST.texLoaded++;};
-   im.onerror=function(){ST.err='plate texture failed to load';};
-   im.src=url;texByIndex[ti]=tex;
+   var entry=decoded.get(t.source);
+   if(!entry){
+    var im=new Image(),url=URL.createObjectURL(new Blob([slice],{type:img.mimeType||"image/png"}));
+    entry={image:im,waiting:[]};decoded.set(t.source,entry);
+    function finish(ok){im.onload=im.onerror=null;URL.revokeObjectURL(url);if(ok)entry.waiting.forEach(function(x){x.image=im;x.needsUpdate=true;ST.texLoaded++;});else ST.err="plate texture failed to load";entry.waiting.length=0;}
+    im.onload=function(){finish(true);};im.onerror=function(){finish(false);};im.src=url;
+   }
+   entry.waiting.push(tex);texByIndex[ti]=tex;
   }catch(e){texByIndex[ti]=null;}
  });
  function matOf(mdef){

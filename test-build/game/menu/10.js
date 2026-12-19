@@ -140,12 +140,18 @@ $('mainMenuBtn').addEventListener('click',function(){$('pauseScreen').classList.
 $('bootRetry').addEventListener('click',function(){location.reload();});
 syncMusic();
 
-window.__daleBoot.onReady(function(){
-  setTimeout(function(){
-    boot.classList.add('gone');showMenu();
-    try{musicStart();}catch(e){} /* v30.41: attempt the menu music the moment the game loads. Where autoplay is blocked the play() promise rejects, musicStart's own catch resets started=false, and the first-touch unlock (EDIT B) remains armed — so this costs nothing where it cannot work. */
-    if(freshStart)openIntro();
-    setTimeout(function(){boot.style.display='none';},500);
-  },250);
-});
+// Director 36: both the boot tracker and deferred loader must finish.
+var director36Shown=false;
+window.__NRDirector36ShowMenu=function(){
+  if(director36Shown || !window.__NRDirector36Ready || !window.__daleBoot.isReady())return;
+  director36Shown=true;
+  document.documentElement.classList.remove('nrba-booting');
+  document.documentElement.classList.add('nrba-menu-ready');
+  boot.classList.add('gone');boot.style.display='none';
+  if(document.body.classList.contains('in-game'))return;
+  showMenu();
+  try{musicStart();}catch(e){}
+  if(freshStart)openIntro();
+};
+window.__daleBoot.onReady(window.__NRDirector36ShowMenu);
 })();

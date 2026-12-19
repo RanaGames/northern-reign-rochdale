@@ -1,0 +1,1 @@
+Director 36: removed early interactive menu; deferred stages start automatically; final menu waits for both loader and boot tracker. Existing creator and save flows retained. Syntax checks only; device test pending.

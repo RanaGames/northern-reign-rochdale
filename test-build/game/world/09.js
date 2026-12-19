@@ -3317,6 +3317,7 @@ function nr85Render(raceState){
  if(delta>0&&delta<250){if(delta>42){q.slow++;q.fast=0;}else if(delta<29){q.fast++;q.slow=Math.max(0,q.slow-1);}else{q.slow=Math.max(0,q.slow-1);q.fast=0;}if(q.slow>=24){q.cool=now+15000;q.slow=0;}if(q.fast>=180&&now>=q.cool)q.cool=0;}
 
  nr95Tick(now,play,raceState);
+ if(window.nr29Panel)window.nr29Panel(renderer.info);
  nr92Tick(now,play,raceState);
  nr91Tick(now,play,raceState);
  if(q.disabled||NRHot.mobile||GFX16.tier===0||!play||now<q.cool||renderer.getRenderTarget()!==null){q.active=false;q.direct++;renderer.render(scene,camera);return;}
@@ -10193,7 +10194,14 @@ function nr20PhoneRefresh(){
     var rm=$('bigMain');if(rm.textContent!==recordText)rm.textContent=recordText;
   }
 }
-setInterval(nr20PhoneRefresh,600);
+window.nr25Poll=(function(){
+ const jobs=[];let timer=null;
+ function tick(){if(document.hidden)return;const now=performance.now();for(const j of jobs){if(now<j.next)continue;j.next+=j.ms;if(j.next<=now)j.next=now+j.ms;try{j.fn.call(window)}catch(e){console.error('NR25',j.fn.name,e)}}}
+ function reset(){clearInterval(timer);timer=null;if(document.hidden)return;const now=performance.now();jobs.forEach(j=>j.next=now+j.delay);timer=setInterval(tick,50)}
+ document.addEventListener('visibilitychange',reset);
+ return function(fn,ms){const delay=ms+(jobs.length%3)*50;jobs.push({fn,ms,delay,next:performance.now()+delay});if(timer===null&&!document.hidden)reset()};
+})();
+window.nr25Poll(nr20PhoneRefresh,600);
 
 /* ================= HUNTING PATROLS (your ends) ================= */
 var ENDS='deeplish';
@@ -11111,7 +11119,7 @@ function nr15PerfTick(ms,active){
  var avg=p.total/p.n;NRHot.avgFrame=avg;nr14Readout();p.total=0;p.n=0;
  var band=nrHotPerfBand(avg);if(band>0){p.slow++;p.fast=0;}else if(band<0){p.fast++;p.slow=0;}else{p.fast=0;p.slow=0;}
  var cap=balanced?p.cap:NR86.highCap,next=nr86Cap(GFX16.tier,cap,avg,p.slow,p.fast);if(p.slow>=2)p.slow=0;if(p.fast>=3)p.fast=0;
- if(next!==cap){if(balanced)p.cap=next;else NR86.highCap=next;var ratio=nrHotPixel(next);if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio);}
+ if(next!==cap){if(balanced)p.cap=next;else NR86.highCap=next;var ratio=nrHotPixel(next);if((next>cap?ratio>renderer.getPixelRatio()+0.01:ratio<renderer.getPixelRatio()-0.01))renderer.setPixelRatio(ratio);}
 }
 /* NR43: shared vehicle contacts. All shapes use the actual car footprint. */
 var NR43={state:new WeakMap(),parkMap:new WeakMap(),climb:null,contacts:0,impacts:0};
@@ -15984,7 +15992,7 @@ $('startBtn').onclick=function(){
  if(nr214Fresh&&nr215New){try{nr214StartDeeplish();}catch(e){console.warn('[NR21.4] Deeplish spawn fallback',e);}}
  if(nr215New){if(!nr215Start())nr216Begin();}else toast('Day '+S.day+' — the Line is live. Watch the Nokia.');
 };
-window.addEventListener('resize',function(){if(NRHot.lost)return;fitCamera();renderer.setPixelRatio(nrHotPixel(GFX16.tier===0?nr15Perf.cap:NR86.highCap));renderer.setSize(viewW(),viewH());});
+{let pending=false;window.addEventListener('resize',function(){if(pending||NRHot.lost)return;pending=true;requestAnimationFrame(function(){pending=false;if(NRHot.lost)return;fitCamera();const ratio=nrHotPixel(GFX16.tier===0?nr15Perf.cap:NR86.highCap);if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio);renderer.setSize(viewW(),viewH());});});}
 
 /* ================= S3 — ROB ANYONE'S CAR (steal parked / carjack traffic) ====
    A thin layer over the shipped machinery — no system below is edited:
@@ -17169,7 +17177,7 @@ window.__LEADERCAR={state:function(){return {mode:LC.mode,phase:S.leaderCar?S.le
    return !!LS.overlay;
   }
  };
- setInterval(lsTick,250); /* staggered decision tick — NOT a per-frame loop;
+ window.nr25Poll(lsTick,250); /* staggered decision tick — NOT a per-frame loop;
     the shipped walker still moves every ped inside update() */
 })();
 /* ================= v30.29 — PHASE 2 · STAGE 1: COMBAT RESPONSIVENESS & HIT DETECTION =================
@@ -17675,7 +17683,7 @@ var underworldFactionsEnabled=true; /* spec S3 feature flag (default ON) */
    if(!on&&F30.overlay){F30.overlay.remove();F30.overlay=null;}
    return !!F30.overlay;}
  };
- setInterval(f30Tick,700); /* staggered decision tick — NOT a per-frame loop;
+ window.nr25Poll(f30Tick,700); /* staggered decision tick — NOT a per-frame loop;
     LS + the shipped walker keep sole ownership of ped movement */
 })();
 /* ================= v30.31 — TRAM STOP DRESSING (Metrolink stop kit) =================
@@ -17843,7 +17851,7 @@ var underworldFactionsEnabled=true; /* spec S3 feature flag (default ON) */
     glowMat.opacity=n*0.55;
    }catch(e){}
   }
-  lampTick();setInterval(lampTick,700);
+  lampTick();window.nr25Poll(lampTick,700);
  }catch(e){if(window.console)console.log('[v30.31 tramstops] build failed: '+(e&&e.message));}
 })();
 /* ================= v30.32 — WEST / SW GROUND PATTERN + ACCESS LANE DRESSING =================
@@ -19147,7 +19155,7 @@ if(typeof SEATS!=='undefined'&&SEATS.panamera==null){SEATS.panamera=2;}
    return !!CV.overlay;
   }
  };
- setInterval(cvTick,CV_TICK_MS); /* staggered decision tick — NOT a per-frame
+ window.nr25Poll(cvTick,CV_TICK_MS); /* staggered decision tick — NOT a per-frame
     loop; LS + the shipped walker keep sole ownership of ped movement */
 })();
 
@@ -19792,7 +19800,7 @@ if(typeof SEATS!=='undefined'&&SEATS.panamera==null){SEATS.panamera=2;}
    return !!EN.overlay;
   }
  };
- setInterval(enTick,EN_TICK_MS); /* staggered decision tick — NOT a per-frame
+ window.nr25Poll(enTick,EN_TICK_MS); /* staggered decision tick — NOT a per-frame
     loop; LS + the shipped walker keep sole ownership of ped movement */
 })();
 
@@ -20292,7 +20300,7 @@ if(typeof SEATS!=='undefined'&&SEATS.panamera==null){SEATS.panamera=2;}
    return !!RP.overlay;
   }
  };
- setInterval(rpTick,RP_TICK_MS); /* staggered decision tick — NOT a per-frame
+ window.nr25Poll(rpTick,RP_TICK_MS); /* staggered decision tick — NOT a per-frame
     loop; the shipped walker keeps sole ownership of ped movement */
 })();
 
@@ -20987,7 +20995,7 @@ var npcMemoryEnabled=true; /* spec S3 feature flag (default ON) */
    return !!NM.overlay;
   }
  };
- setInterval(nmTick,NM_TICK_MS); /* 1 s housekeeping — NOT a per-frame loop;
+ window.nr25Poll(nmTick,NM_TICK_MS); /* 1 s housekeeping — NOT a per-frame loop;
     all records are created by event hooks, never by this tick */
 })();
 /* ================= v30.45 — LIVING STREETS · STAGE 6 (neighbourhood atmosphere, full integration & optimization) =================
@@ -21319,7 +21327,7 @@ var npcMemoryEnabled=true; /* spec S3 feature flag (default ON) */
    return !!A6.overlay;
   }
  };
- setInterval(ls6Tick,LS6_TICK_MS); /* staggered integration tick — NOT a
+ window.nr25Poll(ls6Tick,LS6_TICK_MS); /* staggered integration tick — NOT a
     per-frame loop; the shipped walker keeps sole ownership of movement */
 })();
 
@@ -21802,7 +21810,7 @@ var realCarEnabled=true;
   }catch(e){VP.err=String((e&&e.message)||e);return false;}
  }
  vpDress();
- setInterval(vpDress,400);
+ window.nr25Poll(vpDress,400);
  window.__VP42={version:'v30.42-polish',enabled:function(){return realCarVisualEnabled;},
   setEnabled:function(on){realCarVisualEnabled=!!on;VP.lastKey='';return vpDress();},
   dress:vpDress,
@@ -22636,7 +22644,7 @@ function c46Resolve(){return C46.orig.resolve();}
   picker.style.display=on?'block':'none';}
  buildPicker();
  try{var mo=new MutationObserver(function(){syncVis();});var ssEl=$('startScreen');if(ssEl)mo.observe(ssEl,{attributes:true,attributeFilter:['class']});}catch(e){}
- setInterval(syncVis,500);syncVis();
+ window.nr25Poll(syncVis,500);syncVis();
  /* reopen the intro after a pick reload */
  var reopen=false;try{reopen=sessionStorage.getItem(REOPEN_KEY)==='1';if(reopen)sessionStorage.removeItem(REOPEN_KEY);}catch(e){}
  if(reopen){var tries=0,rt=setInterval(function(){tries++;
@@ -48641,6 +48649,13 @@ function err(e){ST.errors++;ST.lastError=String(e&&e.message||e);}
 function mobile(){try{return !!(typeof NRHot!=='undefined'&&NRHot&&NRHot.mobile);}catch(e){return false;}}
 function playing(){try{return !!(typeof S!=='undefined'&&S&&S.playing&&!S.paused);}catch(e){return false;}}
 
+if(new URLSearchParams(location.search).get('perf')==='1'&&!window.nr29Panel){
+ const box=document.createElement('div');box.style.cssText='position:fixed;top:max(5px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147483647;background:#08131ee6;color:#afffe3;font:12px/16px monospace;padding:5px 9px;border-radius:6px;white-space:pre;pointer-events:none';document.body.appendChild(box);
+ let start=0,n=0,last=0,worst=0;
+ document.addEventListener('visibilitychange',()=>{start=0;box.textContent=''});
+ window.nr29Panel=function(info){if(!info||!info.memory||!info.render)return;const t=performance.now();if(!start){start=last=t;n=worst=0;box.textContent='Sampling…';return}n++;worst=Math.max(worst,t-last);last=t;if(t-start<1000)return;
+ box.textContent=Math.round(n*1000/(t-start))+' FPS · max gap '+Math.round(worst)+' ms\nLast pass: '+info.render.calls+' calls · '+info.render.triangles+' tris\n'+info.memory.textures+' textures · '+info.memory.geometries+' geometries';start=t;n=worst=0};
+}
 /* ---- profiler: wrap renderer.render ---- */
 var lastRenderAt=0,ring=[],ringIdx=0;
 try{
@@ -48680,7 +48695,7 @@ function setPixelCap(cap){
     if(typeof nr15Perf!=='undefined'&&nr15Perf)nr15Perf.cap=Math.min(nr15Perf.cap||cap,cap);
     if(typeof renderer!=='undefined'&&renderer){
       var want=(typeof nrHotPixel==='function')?nrHotPixel(cap):cap;
-      if(Math.abs(renderer.getPixelRatio()-want)>0.01)renderer.setPixelRatio(want);
+      if(renderer.getPixelRatio()>want+0.01)renderer.setPixelRatio(want);
     }
   }catch(e){err(e);}
 }
@@ -48693,6 +48708,7 @@ function scanCast(){
     if(typeof scene==='undefined'||!scene||!scene.traverse)return;
     var found=[];
     scene.traverse(function(o){if(o&&o.isSkinnedMesh)found.push(o);});
+    if(hiddenByUs.size){var live=new Set(found);hiddenByUs.forEach(function(m){if(!live.has(m)){m.visible=true;hiddenByUs.delete(m);}});}
     castPrims=found;ST.castPrimCount=found.length;
   }catch(e){err(e);}
 }
@@ -48704,17 +48720,17 @@ function cullCast(){
     castPrims.forEach(function(sm){
       var p=sm.getWorldPosition?sm.getWorldPosition(sm.userData.__nrGovV||
         (sm.userData.__nrGovV=new THREE.Vector3())):sm.position;
-      var d=Math.hypot(p.x-cx,p.z-cz);
-      if(d>radius&&sm.visible){sm.visible=false;hiddenByUs.add(sm);}
-      else if(d<radius*0.9&&hiddenByUs.has(sm)){sm.visible=true;hiddenByUs.delete(sm);}
+      var dx=p.x-cx,dz=p.z-cz,d=dx*dx+dz*dz;
+      if(d>radius*radius&&sm.visible){sm.visible=false;hiddenByUs.add(sm);}
+      else if(d<radius*radius*0.81&&hiddenByUs.has(sm)){sm.visible=true;hiddenByUs.delete(sm);}
       if(hiddenByUs.has(sm))hidden++;
     });
     ST.castHidden=hidden;
   }catch(e){err(e);}
 }
 scanCast();
-var castTimer=setInterval(function(){scanCast();cullCast();},2000);
-var cullTimer=setInterval(cullCast,250);
+var nextCastScan=performance.now()+2000;
+var castTimer=setInterval(function(){if(document.hidden)return;var now=performance.now();if(now>=nextCastScan){scanCast();nextCastScan=now+2000;}cullCast();},250);
 
 /* ---- shed ladder ---- */
 var slowEvals=0,fastEvals=0;
@@ -48770,7 +48786,7 @@ window.__NRPerfGov={
   },
   off:function(){
     ST.enabled=false;
-    clearInterval(evalTimer);clearInterval(castTimer);clearInterval(cullTimer);
+    clearInterval(evalTimer);clearInterval(castTimer);
     hiddenByUs.forEach(function(sm){sm.visible=true;});hiddenByUs.clear();
     if(ST.filterShed&&window.__NRGrade&&window.__NRGrade.setFilter)
       window.__NRGrade.setFilter(true);
@@ -49131,6 +49147,7 @@ window.__NRUI={version:VERSION,state:function(){return {version:VERSION,tasksCol
         }
         if (t.closest('#mbPlay')) {
           if (nropPlaying() || nropInGame()) return; /* shipped resume */
+          if (typeof nrsvHealth === 'function' && nrsvHealth().corrupt) return;
           if (nropCharacter() || nropHasSave()) {
             /* one click enters: bypass creator intercept + intro */
             nrop.playDirect++;
@@ -54436,15 +54453,20 @@ if(typeof scene!=='undefined'&&typeof camera!=='undefined'&&
       if (!foc || !fin(foc.x)) return;
       var visible = 0;
       Object.keys(cells).forEach(function (cellKey) {
-        var parts = cellKey.split(',');
-        var cx = Number(parts[0]) * CELL, cz = Number(parts[1]) * CELL;
+        var cell = cells[cellKey];
+        if (cell._nr26Key !== cellKey || cell._nr26Size !== CELL) {
+          var parts = cellKey.split(',');
+          cell._nr26X = Number(parts[0])*CELL;
+          cell._nr26Z = Number(parts[1])*CELL;
+          cell._nr26Size = CELL; cell._nr26Key = cellKey;
+        }
+        var cx=cell._nr26X, cz=cell._nr26Z;
         var dx = Math.max(cx - foc.x, 0, foc.x - (cx + CELL));
         var dz = Math.max(cz - foc.z, 0, foc.z - (cz + CELL));
         var dist = Math.hypot(dx, dz);
-        var cell = cells[cellKey];
         if (dist <= CULL_SHOW) cell.visible = true;
         else if (dist >= CULL_HIDE) cell.visible = false;
-        cell.group.visible = cell.visible;
+        if (cell.group.visible !== cell.visible) cell.group.visible = cell.visible;
         if (cell.visible) visible++;
       });
       stats.cellsVisible = visible;
@@ -72708,15 +72730,20 @@ install();
       if (!foc || !fin(foc.x)) return;
       var visible = 0;
       Object.keys(cells).forEach(function (cellKey) {
-        var parts = cellKey.split(',');
-        var cx = Number(parts[0]) * CELL, cz = Number(parts[1]) * CELL;
+        var cell = cells[cellKey];
+        if (cell._nr26Key !== cellKey || cell._nr26Size !== CELL) {
+          var parts = cellKey.split(',');
+          cell._nr26X = Number(parts[0])*CELL;
+          cell._nr26Z = Number(parts[1])*CELL;
+          cell._nr26Size = CELL; cell._nr26Key = cellKey;
+        }
+        var cx=cell._nr26X, cz=cell._nr26Z;
         var dx = Math.max(cx - foc.x, 0, foc.x - (cx + CELL));
         var dz = Math.max(cz - foc.z, 0, foc.z - (cz + CELL));
         var dist = Math.hypot(dx, dz);
-        var cell = cells[cellKey];
         if (dist <= CULL_SHOW) cell.visible = true;
         else if (dist >= CULL_HIDE) cell.visible = false;
-        cell.group.visible = cell.visible;
+        if (cell.group.visible !== cell.visible) cell.group.visible = cell.visible;
         if (cell.visible) visible++;
       });
       stats.cellsVisible = visible;
@@ -86597,15 +86624,20 @@ try { install(); } catch (e) { err(e); }
       if (!foc || !fin(foc.x)) return;
       var visible = 0;
       Object.keys(cells).forEach(function (cellKey) {
-        var parts = cellKey.split(',');
-        var cx = Number(parts[0]) * CELL, cz = Number(parts[1]) * CELL;
+        var cell = cells[cellKey];
+        if (cell._nr26Key !== cellKey || cell._nr26Size !== CELL) {
+          var parts = cellKey.split(',');
+          cell._nr26X = Number(parts[0])*CELL;
+          cell._nr26Z = Number(parts[1])*CELL;
+          cell._nr26Size = CELL; cell._nr26Key = cellKey;
+        }
+        var cx=cell._nr26X, cz=cell._nr26Z;
         var dx = Math.max(cx - foc.x, 0, foc.x - (cx + CELL));
         var dz = Math.max(cz - foc.z, 0, foc.z - (cz + CELL));
         var dist = Math.hypot(dx, dz);
-        var cell = cells[cellKey];
         if (dist <= CULL_SHOW) cell.visible = true;
         else if (dist >= CULL_HIDE) cell.visible = false;
-        cell.group.visible = cell.visible;
+        if (cell.group.visible !== cell.visible) cell.group.visible = cell.visible;
         if (cell.visible) visible++;
       });
       stats.cellsVisible = visible;
@@ -119985,8 +120017,7 @@ try{if(window.camPlace&&window.camPlace.__nrGameplay)camPlace=window.camPlace;if
     for (var i = 0; i < peds.length; i++) {
       var ped = peds[i];
       if (pedBusy(ped)) continue;
-      if (focus && Math.hypot(ped.x - focus.x, ped.z - focus.z) >
-          MD.cfg.npcNearDist) continue;
+      if (focus && ((ped.x-focus.x)**2 + (ped.z-focus.z)**2) > (MD.cfg.npcNearDist ** 2)) continue;
       /* 4. kerb look-both-ways (wave-3 hold marker) */
       if (ped.__md3KerbSince) {
         if (!fin(ped.__md4KerbBaseYaw) && ped.mesh.rotation)
@@ -120636,8 +120667,7 @@ try{if(window.camPlace&&window.camPlace.__nrGameplay)camPlace=window.camPlace;if
     for (var i = 0; i < peds.length; i++) {
       var ped = peds[i];
       if (pedBusy(ped)) continue;
-      if (focus && Math.hypot(ped.x - focus.x, ped.z - focus.z) >
-          MD.cfg.npcNearDist) continue;
+      if (focus && ((ped.x-focus.x)**2 + (ped.z-focus.z)**2) > (MD.cfg.npcNearDist ** 2)) continue;
       /* 4. kerb step-back from a fast close pass (wave-3 hold) */
       if (ped.__md3KerbSince) {
         if (!(ped.__md5StepBackUntil > t)) {
@@ -135668,8 +135698,7 @@ try { (function () {
     for (var i = 0; i < peds.length; i++) {
       var ped = peds[i];
       if (pedBusy(ped)) continue;
-      if (focus && Math.hypot(ped.x - focus.x, ped.z - focus.z) >
-          MD.cfg.npcNearDist) continue;
+      if (focus && ((ped.x-focus.x)**2 + (ped.z-focus.z)**2) > (MD.cfg.npcNearDist ** 2)) continue;
       if (ped.__md3KerbSince) { kerbPeds.push(ped); continue; }
       /* 5. reversing-car avoid (calm pavement peds only) */
       if (reverseCar && !ped.__md2Shop &&
@@ -147434,8 +147463,7 @@ try { (function () {
     for (var i = 0; i < peds.length; i++) {
       var ped = peds[i];
       if (pedBusy(ped)) continue;
-      if (focus && Math.hypot(ped.x - focus.x, ped.z - focus.z) >
-          MD.cfg.npcNearDist) continue;
+      if (focus && ((ped.x-focus.x)**2 + (ped.z-focus.z)**2) > (MD.cfg.npcNearDist ** 2)) continue;
       if (ped.__md3KerbSince || ped.__md2Shop) continue;
       /* 4. walk round a down ped, never through them */
       if (!(ped.__md7DownUntil > t)) {
@@ -160296,8 +160324,7 @@ try {
     for (var i = 0; i < peds.length; i++) {
       var ped = peds[i];
       if (pedBusy(ped)) continue;
-      if (focus && Math.hypot(ped.x - focus.x, ped.z - focus.z) >
-          MD.cfg.npcNearDist) continue;
+      if (focus && ((ped.x-focus.x)**2 + (ped.z-focus.z)**2) > (MD.cfg.npcNearDist ** 2)) continue;
       if (ped.__md3KerbSince || ped.__md2Shop) continue;
       /* 4. walk round the stopped player vehicle on the pavement */
       if (carStoppedOffRoad && !(ped.__md8ParkedUntil > t)) {
@@ -175186,8 +175213,7 @@ try {
     for (var i = 0; i < peds.length; i++) {
       var ped = peds[i];
       if (pedBusy(ped)) continue;
-      if (focus && Math.hypot(ped.x - focus.x, ped.z - focus.z) >
-          LIMITS.npcNearDist) continue;
+      if (focus && ((ped.x-focus.x)**2 + (ped.z-focus.z)**2) > (LIMITS.npcNearDist ** 2)) continue;
       if (ped.__md3KerbSince || ped.__md2Shop) continue;
       /* 6a. walk round a stopped traffic car on the pavement */
       if (!(ped.__md9CarUntil > t)) {
@@ -175197,8 +175223,8 @@ try {
           if (!car || car.turn || car.chaseT > 0 ||
               !fin(car.x) || !fin(car.z) || !fin(car.spd) ||
               car.spd > LIMITS.carSpdMax) continue;
-          if (Math.hypot(ped.x - car.x, ped.z - car.z) >=
-              LIMITS.carDist) continue;
+          if (((ped.x-car.x)**2 + (ped.z-car.z)**2) >=
+              LIMITS.carDist ** 2) continue;
           if (roadAt(car.x, car.z)) continue; /* on-road: shipped */
           var off = stoppedCarOffset(ped, car);
           if (!off) continue;

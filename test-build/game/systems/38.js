@@ -679,7 +679,13 @@
   function start() {
     if (!enabled || timer !== null) return;
     if (typeof document === 'undefined') return;
-    timer = setInterval(function () { tick(); }, 250);
+    timer = (window.nr34InteriorClock || (window.nr34InteriorClock = (function(){
+      const jobs=new Set(); let id=null;
+      function run(){if(!document.hidden) jobs.forEach(fn=>{try{fn()}catch(e){console.error(e)}})}
+      function sync(){if(id!==null)clearInterval(id);id=null;if(jobs.size&&!document.hidden)id=setInterval(run,250)}
+      document.addEventListener('visibilitychange',()=>{sync();run()});
+      return fn=>{jobs.add(fn);if(jobs.size===1)sync();return ()=>{jobs.delete(fn);if(!jobs.size)sync()}};
+    })()))(()=>tick());
   }
   function restoreTouched() {
     touched.forEach(function (t) {
@@ -697,7 +703,7 @@
     touched = [];
   }
   function stop() {
-    if (timer !== null) { clearInterval(timer); timer = null; }
+    if (timer !== null) { timer(); timer = null; }
     restoreTouched();
     if (depthEl && depthEl.parentNode &&
         depthEl.parentNode.removeChild)

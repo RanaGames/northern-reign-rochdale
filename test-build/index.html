@@ -2015,6 +2015,8 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
       return; /* intercept stays on: never replay into a broken world */
     }
     S.phase = 'ready';
+    root.__NRDirector36Ready = true;
+    if (typeof root.__NRDirector36ShowMenu === 'function') root.__NRDirector36ShowMenu();
     if (interceptOn) {
       doc.removeEventListener('click', onCaptureClick, true);
       interceptOn = false;
@@ -2092,21 +2094,9 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
     } else if (S.killed) {
       S.phase = 'killed'; /* no shell; flush at parse */
     } else {
-      if (!showMenuFirst()) {
-        /* Head splice: menu DOM not parsed yet. Watch for it;
-           DOMContentLoaded is the guaranteed fallback. */
-        var mo = null;
-        try {
-          mo = new MutationObserver(function () {
-            if (el('menuScreen')) {
-              if (mo) mo.disconnect();
-              showMenuFirst();
-            }
-          });
-          mo.observe(doc.documentElement,
-            { childList: true, subtree: true });
-        } catch (e) {}
-      }
+      // Director 36: load the world before exposing the actual menu.
+      S.phase = 'downloading';
+      wantStart = true;
     }
     if (doc && S.armed) {
       if (doc.readyState === 'loading') {
