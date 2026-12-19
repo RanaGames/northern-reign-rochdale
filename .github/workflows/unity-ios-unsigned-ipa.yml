@@ -1,4 +1,4 @@
-# Northern Reign Unity U2.0 — UNSIGNED .ipa for free-Apple-ID sideloading
+# Northern Reign Unity U3.0 — UNSIGNED .ipa for free-Apple-ID sideloading
 # (SideStore / AltStore / AltLoad sign on-device; see ../../SIDELOAD-ROUTE.md).
 #
 # IMPORTANT: GitHub only runs workflows from the REPO ROOT .github/workflows/.
@@ -89,7 +89,7 @@ jobs:
           set -euo pipefail
           mkdir -p xcode-project
           cat unity/xcode-parts/part-* > /tmp/xcode-project.zip
-          echo "abb067ed3f1eee6768954b068bd0df9c  /tmp/xcode-project.zip" | md5sum -c -
+          echo "973bc5aaa36a8cd85255fd4c211e8ce4  /tmp/xcode-project.zip" | md5sum -c -
           unzip -q /tmp/xcode-project.zip -d xcode-project
       - name: Download Xcode project (run artifact, mode=unity-export)
         if: (inputs.mode || 'artifact') != 'artifact'
