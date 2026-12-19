@@ -1,1 +1,1 @@
-Split Unity U1.0 Xcode project zip (md5 378042ae2f00b463c9918435e328898f). CI reassembles part-* for unsigned IPA. Bundle com.ranagames.northernreign.
+Split Unity U2.0 Xcode project zip (md5 abb067ed3f1eee6768954b068bd0df9c). CI reassembles part-* for unsigned IPA. Bundle com.ranagames.northernreign.
