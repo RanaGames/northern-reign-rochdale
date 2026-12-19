@@ -89,7 +89,7 @@ jobs:
           set -euo pipefail
           mkdir -p xcode-project
           cat unity/xcode-parts/part-* > /tmp/xcode-project.zip
-          echo "ee87315937576c0daccd58ddaf1dfef  /tmp/xcode-project.zip" | md5sum -c -
+          echo "04c34595064f47e5f171e1a444868839  /tmp/xcode-project.zip" | md5sum -c -
           unzip -q /tmp/xcode-project.zip -d xcode-project
       - name: Download Xcode project (run artifact, mode=unity-export)
         if: (inputs.mode || 'artifact') != 'artifact'
