@@ -1,0 +1,1 @@
+Debt reward: settle before clearing rival; per-rival duplicate guard. Objective countdowns clamped to zero. Gameplay testing pending.

@@ -1,0 +1,1 @@
+Vehicle transition: reject duplicate animation starts, bound finite animation time steps, slightly shorten entry and exit. Changed functions syntax checked; gameplay not tested.

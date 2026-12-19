@@ -1,0 +1,1 @@
+Shop purchases: invalid position and inactive-state guards; missing menu item guard; feedback for full health and insufficient cash. Prices unchanged. Modified functions syntax checked; runtime testing pending.

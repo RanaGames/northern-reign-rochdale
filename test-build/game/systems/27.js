@@ -1,0 +1,1 @@
+window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"20.0",stage:"Map, objective navigation, phone and interaction HUD"});

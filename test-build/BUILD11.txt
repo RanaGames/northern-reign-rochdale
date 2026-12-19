@@ -1,0 +1,1 @@
+Softer foot acceleration; faster running turns; reset chase camera after pause or frame gap >250ms. Animation clips unchanged. Syntax checked; runtime untested.

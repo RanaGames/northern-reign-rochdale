@@ -1,0 +1,1 @@
+window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:'22.0',stage:'Three-action street combat'});

@@ -1,0 +1,1 @@
+Opposing digital steering inputs cancel. Wet/low-grip high-speed steering lock reduced slightly outside drift. Forward throttle brakes reverse motion before accelerating. 82 inline scripts syntax checked. Runtime not tested.

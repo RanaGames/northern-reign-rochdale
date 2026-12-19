@@ -1,0 +1,1 @@
+if("serviceWorker" in navigator&&window.isSecureContext&&(window.NR_PWA||navigator.serviceWorker.controller)){window.addEventListener("load",function(){navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"}).then(function(reg){return reg.update();}).catch(function(e){console.warn("Offline cache unavailable",e);});});}

@@ -1,0 +1,1 @@
+Removed identical late boot gate; guarded world/menu initialization, duplicate frame timestamps and stage execution/settlement. Diagnostics: window.__NRDirectorBoot22. Static syntax checks: 83. No runtime FPS or duplicate-world confirmation. All assets retained.

@@ -1,0 +1,1 @@
+window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"126.3",stage:"Movement and Combat Polish"});

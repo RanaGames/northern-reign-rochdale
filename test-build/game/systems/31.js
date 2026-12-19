@@ -1,0 +1,1 @@
+window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"80.0",stage:"Street Detail, Physical Reactions and Cinematic Refinement"});

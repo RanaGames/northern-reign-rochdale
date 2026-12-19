@@ -1,0 +1,485 @@
+[
+  {
+    "path": "game/engine/00.js",
+    "bytes": 1153971,
+    "head": "",
+    "originalSrc": true,
+    "sha256": "9ff3d7a095dfd46012bbb01c48589fa0158e264d16c5a9ae262819def898df1b"
+  },
+  {
+    "path": "game/systems/01.js",
+    "bytes": 53,
+    "head": "if(window.__daleBoot)window.__daleBoot.step('three');",
+    "originalSrc": false,
+    "sha256": "dd727e887ef83b39d509fc7fb6ac2c020acaab7be78ab2b4cb9b3c7ed3321a48"
+  },
+  {
+    "path": "game/models/02.js",
+    "bytes": 197281,
+    "head": "var TS_GLB_B64={charcoal:\"Z2xURgIAAACcwAAA0CIAAEpTT057ImFzc2V0IjogeyJ2ZXJzaW9uIjogIjIuMCJ9LCAic2NlbmUiOiAwLCAic2NlbmVzIjogW3sibm9kZXMiOiBbMF19XSwgIm5vZGVzIjogW3",
+    "originalSrc": false,
+    "sha256": "c98ec9c1fee2e565e847ff748e4f28bc8b57f62250f48b814306707d5d000195"
+  },
+  {
+    "path": "game/models/03.js",
+    "bytes": 456088,
+    "head": "var CM_GLB_B64={male:\"Z2xURgIAAABgeAAAXCEAAEpTT057ImFzc2V0Ijp7InZlcnNpb24iOiIyLjAifSwic2NlbmUiOjAsInNjZW5lcyI6W3sibm9kZXMiOlswXX1dLCJub2RlcyI6W3sibmFtZSI6IlBlbH",
+    "originalSrc": false,
+    "sha256": "7011a406043cab3ed856d61ea8a04967600e26913bd94496cd34fdc79536a7c4"
+  },
+  {
+    "path": "game/models/04.js",
+    "bytes": 453260,
+    "head": "/*HM80-PAYLOAD*/var HM80_GLB_B64=\"Z2xURgIAAADMLwUAEDIAAEpTT057ImFzc2V0IjogeyJ2ZXJzaW9uIjogIjIuMCIsICJnZW5lcmF0b3IiOiAiZGFsZS10cmlwby1jb252ZXJ0ICh2MzAuODIpIn0sIC",
+    "originalSrc": false,
+    "sha256": "0f0905382b2a852f4f588142d95d280508e7878a9166387592fb175c3269309b"
+  },
+  {
+    "path": "game/models/05.js",
+    "bytes": 621379,
+    "head": "/*HM80-V2-ADAM*/var HM80_GLB_B64_V1=HM80_GLB_B64;HM80_GLB_B64=\"Z2xURgIAAAAwHAcAjDMAAEpTT057ImFzc2V0Ijp7InZlcnNpb24iOiIyLjAiLCJnZW5lcmF0b3IiOiJuci12MiBidWlsZF9oZ",
+    "originalSrc": false,
+    "sha256": "9b37ebab3606b55f05f08f78e2c110d21079ef33e7a199d3fa73f4dd881f714a"
+  },
+  {
+    "path": "game/models/06.js",
+    "bytes": 714228,
+    "head": "/*RM87-PAYLOAD*/var RM87_GLB_B64=\"Z2xURgIAAABcLAgA+DkAAEpTT057ImFzc2V0IjogeyJ2ZXJzaW9uIjogIjIuMCIsICJnZW5lcmF0b3IiOiAiZGFsZS1tZXNoeS1jb252ZXJ0IHYzIChnZW5lcmljIH",
+    "originalSrc": false,
+    "sha256": "5b36394d8c74635a221a4839edd41030d50d2f736bd39639d9693d257345bd79"
+  },
+  {
+    "path": "game/models/07.js",
+    "bytes": 1179488,
+    "head": "/*RC40-PAYLOAD*/var RC40_GLB_B64=\"Z2xURgIAAABsfw0ASJQAAEpTT057ImFjY2Vzc29ycyI6W3siYnVmZmVyVmlldyI6MCwiYnl0ZU9mZnNldCI6MCwiY29tcG9uZW50VHlwZSI6NTEyNiwibm9ybWFsaX",
+    "originalSrc": false,
+    "sha256": "82bbd291e0e40307262e3d27dc863828b75f7f5d2dc881dc2b3dffe566e8bdad"
+  },
+  {
+    "path": "game/models/08.js",
+    "bytes": 56619,
+    "head": "/*RS43-PAYLOAD*/var RS43_SND_B64={idle:\"SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYyLjEyLjEwMgAAAAAAAAAAAAAA//tYwAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAAuAAA04AAKChAQFRUb",
+    "originalSrc": false,
+    "sha256": "87b7d700a45a3bfca896cae83917391b856c1928772ed8d47fc3bc9c91eddc52"
+  },
+  {
+    "path": "game/world/09.js",
+    "bytes": 19546775,
+    "head": "\n(function(){\n'use strict';\nif(window.__NRDirectorBoot22.worldStarts){window.__NRDirectorBoot22.duplicateWorldAttempts++;return;}\nwindow.__NRDirectorBoot22.worl",
+    "originalSrc": false,
+    "sha256": "88368335c1e3ee912b643d6c067e1621a13d02944d5c295ce9d25e41250401f7"
+  },
+  {
+    "path": "game/menu/10.js",
+    "bytes": 598756,
+    "head": "\n/* ================= CINEMATIC MENU LAYER + STARTUP THEME ================= */\n(function(){\n'use strict';\nif(window.__NRDirectorBoot22.menuStarts){window.__NRD",
+    "originalSrc": false,
+    "sha256": "836e3dcccd70ff280d316cadc67d22ecdcf3713d48762df66bf7ea679cced3e4"
+  },
+  {
+    "path": "game/systems/11.js",
+    "bytes": 16271,
+    "head": "\n/* ================= v30.24 \u2014 HUD REDESIGN WIRING (all eight stages) =================\n   Display + wiring layer only. Reads live game state (S, player, combat",
+    "originalSrc": false,
+    "sha256": "9f59125ca5f224ed0473e1534f06c5eeb66b88c5c2ac020d69cc8064da3e66ea"
+  },
+  {
+    "path": "game/systems/12.js",
+    "bytes": 58,
+    "head": "window.__V3094={version:'v30.94',polish:'final-map-pass'};",
+    "originalSrc": false,
+    "sha256": "8fc5037197bb0b0f15aacef6a959d39dd7a4250cddb1f04bf87c8f4bd8d90341"
+  },
+  {
+    "path": "game/systems/13.js",
+    "bytes": 2131,
+    "head": "\n/* v30.41 FIX 3 \u2014 feed collapse tab + idle auto-fade (presentation only;\n   the shipped feed, its timers and the h24 alert capture are untouched) */\n(function(",
+    "originalSrc": false,
+    "sha256": "36907873756b6590155f2c9db62d74b0e11e551faa0c5b7752e390bd9a3b18bb"
+  },
+  {
+    "path": "game/systems/14.js",
+    "bytes": 534,
+    "head": "\n/* v30.41 FIX 4 \u2014 relocate #chip_steal into the action cluster (same node,\n   same handler, same show/hide conditions \u2014 presentation only) */\n(function(){try{\n",
+    "originalSrc": false,
+    "sha256": "0e4c9b01d55a7ee7050b53c5c1104c70737b042975c736e8d7ecfa0a0c91d443"
+  },
+  {
+    "path": "game/systems/15.js",
+    "bytes": 783,
+    "head": "\n/* v30.42 \u2014 menu-glyph parity: hud24's one-time relabel turns the pause\n   button into a second hamburger (\u2630), duplicating the stash drawer's \u2261.\n   The button'",
+    "originalSrc": false,
+    "sha256": "4b7a73ffbea176998e2a28f5eae546cf61d9367e5c02b5c36c397561b5550ad0"
+  },
+  {
+    "path": "game/systems/16.js",
+    "bytes": 132,
+    "head": "window.__NORTHERN_REIGN={version:\"4.9\",base:\"Northern Reign 1.5 Complete Polish\",stage:\"Reliability, navigation and racing polish\"};",
+    "originalSrc": false,
+    "sha256": "96114f9d350edb26603c76654fc0e1c120e6f7bee00583eb26ada62fff3ad527"
+  },
+  {
+    "path": "game/systems/17.js",
+    "bytes": 331,
+    "head": "if(\"serviceWorker\" in navigator&&window.isSecureContext&&(window.NR_PWA||navigator.serviceWorker.controller)){window.addEventListener(\"load\",function(){navigato",
+    "originalSrc": false,
+    "sha256": "71910394228cad5e07b56909a430c76f0f9293df768017269df708554f96d319"
+  },
+  {
+    "path": "game/systems/18.js",
+    "bytes": 2834,
+    "head": "\n(function(){\n try{\n  window.__NORTHERN_REIGN={version:\"4.9\",base:\"Northern Reign v1.8 - Visual Upgrade\",stage:\"World Art\"};\n  document.documentElement.classLis",
+    "originalSrc": false,
+    "sha256": "11f17ab4d56c7d44ea225b8714b2b583e2b633655e3ec2104852d98e3593da00"
+  },
+  {
+    "path": "game/systems/19.js",
+    "bytes": 197,
+    "head": "window.__NORTHERN_REIGN={version:\"4.9\",base:\"Northern Reign v4.8\",stage:\"Pre-optimized custom models under 25MB\",mapping:\"schematic base map; offline calibrated",
+    "originalSrc": false,
+    "sha256": "3a2e89de8cdaa2feb03ab6fae20bba5a35589001cdc65cdfeaa7a088a59f633b"
+  },
+  {
+    "path": "game/systems/20.js",
+    "bytes": 5172,
+    "head": "\n(function(){\n 'use strict';\n var root=document.getElementById('root'),body=document.body,modeBtn=document.getElementById('nr30ModeBtn');\n if(!root||!modeBtn)re",
+    "originalSrc": false,
+    "sha256": "4573ad18deb8827292bbcbd2de6d90f15a609fbe8350497ee91a38a014abc606"
+  },
+  {
+    "path": "game/systems/21.js",
+    "bytes": 648,
+    "head": "\n/* NR MENU ART - injects the cover-art backdrop element into the main menu.\n   Runs once; the art and styling live in the nr-menuart-css block above. */\n(funct",
+    "originalSrc": false,
+    "sha256": "0bc6ab90f23cb29768e509ddc7290885cb5ea30d4157d53523118e16af46010b"
+  },
+  {
+    "path": "game/models/22.js",
+    "bytes": 465204,
+    "head": "/*NR-CHARGER-PAYLOAD*/var NR_CHARGER_GLB_B64=\"Z2xURgIAAADDUgUAxBkAAEpTT057ImFzc2V0Ijp7InZlcnNpb24iOiIyLjAiLCJnZW5lcmF0b3IiOiJuci1jaGFyZ2VyLWNvbnZlcnQgKGZsYXQtbW",
+    "originalSrc": false,
+    "sha256": "b0ea2ee61126ac506ba05b9fecefaba88a8867072f043643de82867d7b80bc76"
+  },
+  {
+    "path": "game/systems/23.js",
+    "bytes": 11683,
+    "head": "\n/* ================= NR-CHARGER-1 \u2014 CHIKO'S CHARGER (TRIPO CONVERSION) =================\n   Chiko's whip (the CT59 stealable spare, userData.nr48Whip) wears th",
+    "originalSrc": false,
+    "sha256": "8696ea1cc2f8b3fb7998e82bd79329b4182c500cef468de673e0969b6fe026d2"
+  },
+  {
+    "path": "game/systems/24.js",
+    "bytes": 8912,
+    "head": "\n/* ================= NR-ILY-1 \u2014 ILY'S M5: FAREED'S SIDE WALL + BABY BLUE =================\n   The user's directions (2026-11-24): \"move ily m5 next to him by\n ",
+    "originalSrc": false,
+    "sha256": "f0ada5e841b637e9e8516aa5533f41a2fde24a92f9296cdc0461017478878536"
+  },
+  {
+    "path": "game/systems/25.js",
+    "bytes": 7786,
+    "head": "\n(function(){'use strict';const A=window.NR65,$=id=>document.getElementById(id),button=document.createElement('button');button.id='nr65Open';button.className='m",
+    "originalSrc": false,
+    "sha256": "172924340c30b91aae52d97b315861cca21b48dc23bc75b3d04b9af711148c68"
+  },
+  {
+    "path": "game/systems/26.js",
+    "bytes": 175,
+    "head": "window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:\"19.0\",stage:\"Combat targeting, coordinated police, original chapter campaign and exte",
+    "originalSrc": false,
+    "sha256": "872a8f9fb16c6bcaa7fab56e8fff3876c23dd00439b6807c2b6b41685e51c596"
+  },
+  {
+    "path": "game/systems/27.js",
+    "bytes": 144,
+    "head": "window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:\"20.0\",stage:\"Map, objective navigation, phone and interaction HUD\"});",
+    "originalSrc": false,
+    "sha256": "66149ccffffa2893566c119fd2da61614fb8eddef432261ce2c5670d76fc7e95"
+  },
+  {
+    "path": "game/systems/28.js",
+    "bytes": 12266,
+    "head": "\n(function(){'use strict';\n const A=window.NR65,$=id=>document.getElementById(id);if(!A||!$('mbPlay')||!$('confirmFresh'))return;\n const options={model:[['origi",
+    "originalSrc": false,
+    "sha256": "6ab7321ad5a6918fd9ae9070a5daab9781c40dfc3a26c4d14c4b98b67918588f"
+  },
+  {
+    "path": "game/systems/29.js",
+    "bytes": 118,
+    "head": "window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:'22.0',stage:'Three-action street combat'});",
+    "originalSrc": false,
+    "sha256": "473bec8e8c03a8bbe1ac262b555b13faf3930c42908a0ef4ba4d367f2216c805"
+  },
+  {
+    "path": "game/systems/30.js",
+    "bytes": 152,
+    "head": "window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:\"44.0\",stage:\"Living Infrastructure: service fleet and collision stability\"});",
+    "originalSrc": false,
+    "sha256": "4b2456768f0ecf3cfa1e7c95495951548f1d358fdcb220520b2c6a3d0f1f0bec"
+  },
+  {
+    "path": "game/systems/31.js",
+    "bytes": 150,
+    "head": "window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:\"80.0\",stage:\"Street Detail, Physical Reactions and Cinematic Refinement\"});",
+    "originalSrc": false,
+    "sha256": "113823287f28af6f20a308ead5b8b60d43436119cb0ab4e001a7e37d2820a1c3"
+  },
+  {
+    "path": "game/systems/32.js",
+    "bytes": 108,
+    "head": "window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:\"120.0\",stage:\"Borough Stories\"});",
+    "originalSrc": false,
+    "sha256": "00487be04d6586101b0bcbcf112ab028a8ad129b9884e6c70664a3e4e10d21ad"
+  },
+  {
+    "path": "game/systems/33.js",
+    "bytes": 116,
+    "head": "window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:\"122.2\",stage:\"Group Fight Reliability\"});",
+    "originalSrc": false,
+    "sha256": "bfb26468e63b1fb66b6a4ebef2bb4a483b03dc1c3ca8c77059c60428b35526e6"
+  },
+  {
+    "path": "game/systems/34.js",
+    "bytes": 119,
+    "head": "window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:\"126.3\",stage:\"Movement and Combat Polish\"});",
+    "originalSrc": false,
+    "sha256": "e11febf2455450c8e80d260ff36d5a7b8d83dda64d9071cd5811f4a36fe54a69"
+  },
+  {
+    "path": "game/systems/35.js",
+    "bytes": 114,
+    "head": "window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:\"127.2\",stage:\"Camera & Vault Polish\"});",
+    "originalSrc": false,
+    "sha256": "9ae22884be89cba12deeb8c01f60c424175ee0f4df51e3e1ba677d64743e0f3f"
+  },
+  {
+    "path": "game/systems/36.js",
+    "bytes": 7288,
+    "head": "\n/* Wave 0 UI U0 */\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n(function () {\n  'use strict';\n\n\n  function nrU0MergeHudPrefs(existingStr, newStr) {\n    var nrU0Existing, nrU0Next",
+    "originalSrc": false,
+    "sha256": "3b2d4c0d697598f170fa73e2a72d9e1a986be0bce933c7b395c01b90e180778f"
+  },
+  {
+    "path": "game/systems/37.js",
+    "bytes": 16822,
+    "head": "\n/* =====================================================================\n   NR CONTRACTS \u2014 Wave 0 contracts registry (additive, no behaviour change)\n   -------",
+    "originalSrc": false,
+    "sha256": "de6c443f543ac2ff66446776059f5bd7ff687a46f7d36a96c2ac3892263e6718"
+  },
+  {
+    "path": "game/systems/38.js",
+    "bytes": 36479,
+    "head": "/*NR-MD2-interiors*/\n/* ============================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 2 / INTERIORS-BUSINESS lane",
+    "originalSrc": false,
+    "sha256": "e3ed44a6358dd28705b284283e5745c21c09e42db0e14485edd8c276ac073db0"
+  },
+  {
+    "path": "game/systems/39.js",
+    "bytes": 29379,
+    "head": "/*NR-MD2-cast*/\n/* ============================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 2: CAST closeup framing + animat",
+    "originalSrc": false,
+    "sha256": "5264bb12237a976eb420628b09c9fe3d0a641c84f8c6f8541e468d5554411fdb"
+  },
+  {
+    "path": "game/systems/40.js",
+    "bytes": 41847,
+    "head": "/*NR-MD3-cast*/\n/* ============================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 3: CAST closeup truth + pose sec",
+    "originalSrc": false,
+    "sha256": "ebb75c612f3b22708277e3e6142317157a0d3992e7ede8f11b0379f006652b0c"
+  },
+  {
+    "path": "game/systems/41.js",
+    "bytes": 38241,
+    "head": "/*NR-MD4-cast*/\n/* ============================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 4: CAST closeup/label/pose polis",
+    "originalSrc": false,
+    "sha256": "47f28d7bcf3e4a1ebaae6e8bc29eb27921bbc9013d9c220b112ccd025c29ae51"
+  },
+  {
+    "path": "game/systems/42.js",
+    "bytes": 41864,
+    "head": "/*NR-MD2-missions*/\n/* =====================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 2 / FIRST-WEEK-MISSIONS\n   master-w",
+    "originalSrc": false,
+    "sha256": "922ced88bcfd3a940e7cf4a22203a8b95408167d1550d98e0cc8bcd371d30995"
+  },
+  {
+    "path": "game/systems/43.js",
+    "bytes": 30004,
+    "head": "/*NR-MD2-perf*/\n/* ============================================================================\n   NR MASTER WAVE 2 \u2014 PERF-SOAK (additive, test-build only)\n   -",
+    "originalSrc": false,
+    "sha256": "664670ab24f80defacd7dd39c3d1d8b423e4d53bc7daad1e6deb873e6da62b5a"
+  },
+  {
+    "path": "game/systems/44.js",
+    "bytes": 25127,
+    "head": "/*NR-MD2-coop*/\n/* ============================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 2, LANE COOP-SIM (test-build onl",
+    "originalSrc": false,
+    "sha256": "09e33b989f6a8bb5b4a74bfdfa4c9f5a84692e827ba07691af90fdb15d24ec2f"
+  },
+  {
+    "path": "game/systems/45.js",
+    "bytes": 40311,
+    "head": "/*NR-MD2-ui*/\n/* =====================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 2 / UI-AUDIO-ACCESS depth layer\n   (maste",
+    "originalSrc": false,
+    "sha256": "ec7c28489b2bba647e2583a4d0820c426d0a331b8908ad233a47389bcfae943e"
+  },
+  {
+    "path": "game/systems/46.js",
+    "bytes": 42299,
+    "head": "/*NR-MD4-ui-audio*/\n/* =====================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 4 / UI-AUDIO-ACCESSIBILITY depth la",
+    "originalSrc": false,
+    "sha256": "520a2f3d6b746642b612e6f147f467b20d8560d4c852d62f324bf62a4da3b501"
+  },
+  {
+    "path": "game/systems/47.js",
+    "bytes": 47823,
+    "head": "/*NR-MD2-edithud*/\n/* ============================================================================\n   NR MASTER WAVE 2 \u2014 EDIT-HUD-CONTROLS (additive, test-build",
+    "originalSrc": false,
+    "sha256": "9348bb05b5d9d3ce47319e77db1f09856d97eb751d246ac70729652c3d649b26"
+  },
+  {
+    "path": "game/systems/48.js",
+    "bytes": 39712,
+    "head": "\n/* NR CONTRACTS registry (header restored by MD2 integrator: the\n   edithud splice had eaten this script opening, leaving the whole\n   contracts block as dead ",
+    "originalSrc": false,
+    "sha256": "a11dc11580bb59701eaf6ac2f3a90716a63f9391fdd87f46e339e7962913ac71"
+  },
+  {
+    "path": "game/systems/49.js",
+    "bytes": 29986,
+    "head": "\n/* Race + combat fix 2 (owner director 2026-12-16).\n   Race screen was a static image on phone: the main loop caught a\n   throw and returned before race frame/",
+    "originalSrc": false,
+    "sha256": "9a86b0291f9ca627a87e430168a31d8423d5852732415f4574796cd143d5558e"
+  },
+  {
+    "path": "game/systems/50.js",
+    "bytes": 31530,
+    "head": "\n/* ---- master-directive/perf/module.js (tail, after perf-stage) ---- */\n/* ============================================================================\n   NR ",
+    "originalSrc": false,
+    "sha256": "e1cd9b3c8b8971fe4c2937cd7ad52672ea2868f29ec0860a8d1bdcdb07c8df49"
+  },
+  {
+    "path": "game/systems/51.js",
+    "bytes": 32158,
+    "head": "/*NR-MD3-interiors*/\n/* ============================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 3 / INTERIORS-BUSINESS lane",
+    "originalSrc": false,
+    "sha256": "bf0282197496a20873141ddb24535b5d58fd7fdb5bb975eab68df431f9883cda"
+  },
+  {
+    "path": "game/systems/52.js",
+    "bytes": 50459,
+    "head": "/*NR-MD3-missions-coop*/\n/* =====================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 3 / FIRSTWEEK-MISSIONS + COOP\n",
+    "originalSrc": false,
+    "sha256": "d10c4e9a6c399ffe26579f99856794ef1e45013f0b9fb93c3aa6b2610ce6bcb1"
+  },
+  {
+    "path": "game/systems/53.js",
+    "bytes": 60026,
+    "head": "/*NR-MD3-edithud*/\n/* ============================================================================\n   NR MASTER WAVE 3 \u2014 EDIT-HUD-CONTROLS (additive, test-build",
+    "originalSrc": false,
+    "sha256": "233269e8c5f8e40975e04db5be1b08eaa31f55b3ae78d4c927f9599230a9287b"
+  },
+  {
+    "path": "game/systems/54.js",
+    "bytes": 40847,
+    "head": "/*NR-MD4-interiors*/\n/* ============================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 4 / INTERIORS-BUSINESS lane",
+    "originalSrc": false,
+    "sha256": "6d5257f288101d1d88952da23d5e9aa6e919c8e8b905c72e114c128e699d1b06"
+  },
+  {
+    "path": "game/systems/55.js",
+    "bytes": 57662,
+    "head": "/*NR-MD4-missions-coop*/\n/* =====================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 4 / MISSIONS-FIRSTWEEK + CO-OP",
+    "originalSrc": false,
+    "sha256": "c80b8e455486f6c8bbe3a0de71eb756fc48bb9a6479c217bea5f420b02813b27"
+  },
+  {
+    "path": "game/systems/56.js",
+    "bytes": 71988,
+    "head": "/*NR-MD4-edithud*/\n/* ============================================================================\n   NR MASTER WAVE 4 \u2014 EDIT HUD + CONTROLS (additive, test-bui",
+    "originalSrc": false,
+    "sha256": "89c412813f60a09aa4417eb409275644143189312e4bf250c05c5dfe697208a3"
+  },
+  {
+    "path": "game/systems/57.js",
+    "bytes": 32878,
+    "head": "/*NR-MD4-perf*/\n/* =====================================================================\n   NR MASTER WAVE 4 \u2014 PERF SOAK + FAST CENSUS SEAM (test-build only)\n  ",
+    "originalSrc": false,
+    "sha256": "967d6354ca31b115fa14c0b896841d9a67771c94776e1cd9dd8b8cefd58fa4fd"
+  },
+  {
+    "path": "game/systems/58.js",
+    "bytes": 43431,
+    "head": "/*NR-MD5-cast*/\n/* ============================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 5: CAST closeup/label/pose polis",
+    "originalSrc": false,
+    "sha256": "172fb1b124641e069b92d5e072ebf176e2a747eca2d1310f1b208ae50b9cd9d8"
+  },
+  {
+    "path": "game/systems/59.js",
+    "bytes": 31633,
+    "head": "/*NR-MD5-ui-audio*/\n/* =====================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 5 / UI-AUDIO-ACCESS + QA AUDIT lane",
+    "originalSrc": false,
+    "sha256": "cfcaad909991e4d6d0334083e5edaa32cac6885876388f86022a96c8976d5f3d"
+  },
+  {
+    "path": "game/systems/60.js",
+    "bytes": 52215,
+    "head": "/*NR-MD5-interiors*/\n/* ============================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 5 / INTERIORS-BUSINESS lane",
+    "originalSrc": false,
+    "sha256": "8a8abae9177dde7f356784a1bc81ea127cbb9698a6f3a84f462ea98c577729f5"
+  },
+  {
+    "path": "game/systems/61.js",
+    "bytes": 68037,
+    "head": "/*NR-MD5-missions-coop*/\n/* =====================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 5 / MISSIONS-FIRSTWEEK + CO-OP",
+    "originalSrc": false,
+    "sha256": "e6e2bc15636f096e9fd8cfda5af3da3562a72b3c014829742f78ecdc121c12f5"
+  },
+  {
+    "path": "game/systems/62.js",
+    "bytes": 77422,
+    "head": "/*NR-MD5-edithud*/\n/* ============================================================================\n   NR MASTER WAVE 5 \u2014 EDIT HUD + CONTROLS (additive, test-bui",
+    "originalSrc": false,
+    "sha256": "9f0a947c56d75fabb91bd4bf0f1c52b97428eaed622f5ac6b996d57c9eb31fd1"
+  },
+  {
+    "path": "game/systems/63.js",
+    "bytes": 38579,
+    "head": "/*NR-MD5-perf*/\n/* =====================================================================\n   NR MASTER WAVE 5 \u2014 PERF SOAK + DRAW-SPIKE SHEDDING ADVISORY\n   (test",
+    "originalSrc": false,
+    "sha256": "d759664f032270ffda1c743a25e7fec9151cc9fde543b34a9ea517dadb817cc4"
+  },
+  {
+    "path": "game/systems/64.js",
+    "bytes": 37510,
+    "head": "/*NR-MD5-hud-layout*/\n/* ============================================================================\n   NR master wave5 \u2014 HUD DEFAULT LAYOUT (clean zones, succ",
+    "originalSrc": false,
+    "sha256": "24bfa7469ac26dec75a1569bd24edec5d47611d4d99a07230f81a65b068f4471"
+  },
+  {
+    "path": "game/systems/65.js",
+    "bytes": 35799,
+    "head": "/*NR-MD5-buttons*/\n/* ============================================================================\n   NR MASTER WAVE 5 \u2014 BUTTONS CONSOLIDATE (additive, test-bui",
+    "originalSrc": false,
+    "sha256": "e9d65ea7d86be1d0890847b67d361b4f8219ef5df058af2685ccbb4cba5ede3d"
+  },
+  {
+    "path": "game/systems/66.js",
+    "bytes": 33145,
+    "head": "/*NR-MD5-pinch*/\n/* ============================================================================\n   NR MASTER WAVE 5 \u2014 PINCH ZOOM EVERY VIEW (additive, test-bui",
+    "originalSrc": false,
+    "sha256": "e304e35e60f382361ab5a8c768bf0e23a9fb0b3332371afefef266046e8e140a"
+  },
+  {
+    "path": "game/systems/67.js",
+    "bytes": 15334,
+    "head": "/*NR-MD5-race-delete*/\n/* =====================================================================\n   NR MASTER WAVE 5 \u2014 RACE DELETE ENTIRELY (owner order, test-on",
+    "originalSrc": false,
+    "sha256": "76897cfde6666ad7ac74719c4bfe0ff4a6e1f5b0afae53053afb1c20db9b2a20"
+  },
+  {
+    "path": "game/systems/68.js",
+    "bytes": 25146,
+    "head": "/*NR-MD5-photo-removal*/\n/*NR-MD5-photo-removal*/\n/* =====================================================================\n   NORTHERN REIGN \u2014 MASTER WAVE 5 / P",
+    "originalSrc": false,
+    "sha256": "d9777d71d172e3912c5adbd2ec5c9121315a89f78fda2812bfa06d4983d65e92"
+  }
+]

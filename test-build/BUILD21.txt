@@ -1,0 +1,1 @@
+Director 21: clear waypoint button disabled on arrival; larger minimap mission markers and labels; street strip text constrained; steady offscreen objective arrow. No map geometry or route algorithm changes. Syntax checks: 14. Runtime not tested.

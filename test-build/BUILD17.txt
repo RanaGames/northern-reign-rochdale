@@ -1,0 +1,1 @@
+Race AI: reject off-road fallback positions and clear velocity when blocked. Legacy opponent path sampling reuses cached route array. Closed circuit already excludes parked obstacles for both sides; unchanged. Runtime testing pending.

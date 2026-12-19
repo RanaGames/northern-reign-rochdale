@@ -1,0 +1,1 @@
+Director 12: sharper-turn police speed reduction; clear residual speed at pursuit standoff; heat and arrest rules unchanged. Syntax checks: 14. Runtime untested.

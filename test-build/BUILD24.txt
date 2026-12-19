@@ -1,0 +1,1 @@
+Build 24: targeted audit. HUD tick skips hidden documents; feed layout CSS writes only on change; interior camera tick skips hidden documents. No global timer or RAF interception changes. No measured FPS or runtime validation. Serve over HTTP(S).

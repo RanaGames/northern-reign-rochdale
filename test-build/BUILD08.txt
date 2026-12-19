@@ -1,0 +1,1 @@
+Director 08: baked residential joinery, thresholds, window sills, utility boxes and shop glazing mullions/reflections. No new textures or geometry. Syntax checks: 82. Visual playtest pending.

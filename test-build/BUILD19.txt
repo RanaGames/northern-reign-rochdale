@@ -1,0 +1,1 @@
+Expanded street greetings by personality and relationship. Prevents immediate repeat per NPC. No changes to rewards, cooldowns, saves or story. Changed function syntax checked; gameplay untested.

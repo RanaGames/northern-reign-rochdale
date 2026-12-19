@@ -1,0 +1,1 @@
+Director 05 — extract entire ZIP and serve directory over HTTP (for example python -m http.server 8000). Open index.html via server. Includes 11 supplied GLB assets. Desktop uses reduced cast LODs as well as mobile. Existing procedural fallback retained. Kobe and Master Self assets not supplied. Browser gameplay not verified. Live site unchanged.

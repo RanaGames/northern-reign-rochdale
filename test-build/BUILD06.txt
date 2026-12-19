@@ -1,0 +1,1 @@
+Build 06: earlier wet-weather following clearance; pedestrian acceleration and deceleration smoothing; distance-based arrival braking. Existing assets retained. Static syntax checks only; browser/device playtesting outstanding.

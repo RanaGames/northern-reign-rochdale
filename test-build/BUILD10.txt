@@ -1,0 +1,1 @@
+Director 10: earlier startup combo buffering (25% instead of 50%); minimum buffer 420ms instead of 340ms; end-of-phase grace 140ms instead of 80ms. No damage or movement changes. Syntax checked; gameplay untested.

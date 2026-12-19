@@ -1,0 +1,1 @@
+Adjusted existing road material: softer wet highlights, less wet darkening, lighter dry asphalt, stronger seamless aggregate. No new textures or geometry. 82 scripts syntax checked. Runtime untested.

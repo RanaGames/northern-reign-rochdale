@@ -1,0 +1,1 @@
+window.__NORTHERN_REIGN={version:"4.9",base:"Northern Reign 1.5 Complete Polish",stage:"Reliability, navigation and racing polish"};

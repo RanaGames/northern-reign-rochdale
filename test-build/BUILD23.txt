@@ -1,0 +1,1 @@
+Phase 1: external classic scripts, original staged execution order and classification preserved. Serve entire directory via HTTP(S). Example: python -m http.server 8000. Open http://localhost:8000/. No ES module conversion, map streaming or FPS claims. Build 22 is rollback. Browser playtest required.

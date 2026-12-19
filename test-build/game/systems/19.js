@@ -1,0 +1,1 @@
+window.__NORTHERN_REIGN={version:"4.9",base:"Northern Reign v4.8",stage:"Pre-optimized custom models under 25MB",mapping:"schematic base map; offline calibrated OSM import ready",figureScale:0.56};

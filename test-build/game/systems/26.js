@@ -1,0 +1,1 @@
+window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"19.0",stage:"Combat targeting, coordinated police, original chapter campaign and exterior detail"});

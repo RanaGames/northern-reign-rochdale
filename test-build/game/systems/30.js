@@ -1,0 +1,1 @@
+window.__NORTHERN_REIGN=Object.assign({},window.__NORTHERN_REIGN,{version:"44.0",stage:"Living Infrastructure: service fleet and collision stability"});

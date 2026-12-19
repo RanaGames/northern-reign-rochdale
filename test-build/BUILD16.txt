@@ -1,0 +1,1 @@
+Director 16: lower tire slip, legacy ambient bed and recorded engine mix levels; smoother gain transitions. No radio or settings changes. Runtime audio testing pending.
