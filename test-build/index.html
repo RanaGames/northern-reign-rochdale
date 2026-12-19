@@ -1170,8 +1170,8 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
   <button class="btn ghost" data-close>Cancel</button>
 </div></div>
 
-<script id="nr-md8boot" data-nr-md8boot="1">
-/* =====================================================================
+<script id="nr-director-boot22">window.__NRDirectorBoot22={worldStarts:0,duplicateWorldAttempts:0,menuStarts:0,duplicateMenuAttempts:0,duplicateFrames:0,duplicateStages:0};</script>
+<script id="nr-md8boot" data-nr-md8boot="1">/* =====================================================================
    NR MASTER WAVE 8 PERF-DRASTIC lane 5 — BOOT SPLIT, MENU FIRST
    (test-build only; this lane does NOT edit or publish index.html)
 
@@ -1881,6 +1881,7 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
 
   function executeStage(stage) {
     return new Promise(function (resolve) {
+      if(stage.startAt !== null){window.__NRDirectorBoot22.duplicateStages++;resolve(stage);return;}
       stage.startAt = nowMs();
       if (stamps.firstStageAt === null) stamps.firstStageAt = stage.startAt;
       S.currentLabel = stage.label;
@@ -1891,7 +1892,9 @@ html.dale-rot #root #incidentBox{font-size:12px!important;top:calc(44px + var(--
           errMsg = String(ev.message).slice(0, 200);
       }
       try { root.addEventListener('error', onErr); } catch (e) {}
+      var settled22=false;
       function done(ok) {
+        if(settled22)return;settled22=true;
         try { root.removeEventListener('error', onErr); } catch (e) {}
         stage.endAt = nowMs();
         stage.durMs = stage.endAt - stage.startAt;
@@ -4361,6 +4364,8 @@ window.__daleBoot=(function(){
 <script type="text/nr-deferred">
 (function(){
 'use strict';
+if(window.__NRDirectorBoot22.worldStarts){window.__NRDirectorBoot22.duplicateWorldAttempts++;return;}
+window.__NRDirectorBoot22.worldStarts++;
 var errBox=document.getElementById('errBox');
 /* v30.20: readable error formatting — the shipped handlers stringified the
    raw value, so a non-Error throw / rejection reason (a plain object has
@@ -15652,7 +15657,10 @@ window.__NR43={climb:nr43StartClimb,canClimb:function(){return !!nr43ClimbPlan()
 
 var NR70XBubbleV=null,NR70XRivalV=null;
 var nrDirectorSuspended=false;
+var nrDirectorLastFrame22=null;
 function loop(ms){
+ if(nrDirectorLastFrame22===ms){window.__NRDirectorBoot22.duplicateFrames++;return;}
+ nrDirectorLastFrame22=ms;
  requestAnimationFrame(loop);
  if(NRHot.lost||renderer.getContext().isContextLost()){lastMs=0;NRHot.nextFrame=0;return;}
  if(document.hidden||window.__NR212CreatorOpen){lastMs=0;NRHot.nextFrame=0;if(!nrDirectorSuspended){nr62Quiet();nr15PerfReset();nr60Tick(0,null);nr61Tick(0,null);nr60Stop();nrDirectorSuspended=true;}return;}
@@ -45421,37 +45429,7 @@ window.__NRPeoplePolish={version:'1.0',state:function(){return {roughness:(typeo
 /* ============================ SECTION 0 ====================================
    EARLY BOOT GATE — splice in <head> before </head>.
    ========================================================================== */
-(function () {
-  'use strict';
-  try {
-    if (typeof document === 'undefined') return;
-    document.documentElement.classList.add('nrba-booting');
-    var st = document.createElement('style');
-    st.id = 'nrba-boot-gate';
-    st.textContent =
-      /* opaque neutral loader from first paint: no old art, no old logo */
-      'html.nrba-booting #bootScreen{background:#07090d!important;opacity:1!important;transition:none!important;}' +
-      'html.nrba-booting #bootScreen .cineLogo,html.nrba-booting #menuScreen .cineLogo{display:none!important;}' +
-      /* nothing menu-shaped is visible until SECTION 1 releases the gate */
-      'html.nrba-booting #cineBg,html.nrba-booting #menuScreen{visibility:hidden!important;}' +
-      'html.nrba-booting #startScreen{display:none!important;}' +
-      /* atomic swap: no boot fade overlapping the menu */
-      'html.nrba-menu-ready #bootScreen{display:none!important;transition:none!important;}' +
-      'html:not(.nr-world-live) #game,html:not(.nr-world-live) #hud,html:not(.nr-world-live) #interactBar{visibility:hidden!important;}';
-    (document.head || document.documentElement).appendChild(st);
-    /* Failsafe: never trap the player behind the gate. If SECTION 1 never
-       runs (splice error, boot failure), release after 12 s so the boot
-       retry / menu are reachable exactly as shipped. */
-    setTimeout(function () {
-      try {
-        if (!document.documentElement.classList.contains('nrba-menu-ready')) {
-          document.documentElement.classList.remove('nrba-booting');
-          document.documentElement.classList.add('nr-world-live');
-        }
-      } catch (e) {}
-    }, 12000);
-  } catch (e) { /* never break boot for a gate */ }
-})();
+/* Director 22: early boot gate already installed; do not re-arm. */
 
 /* ============================ SECTION 1 ====================================
    MAIN MODULE — inside the main closure, before the gameReady anchor.
@@ -184262,6 +184240,8 @@ if(window.__daleBoot)window.__daleBoot.gameReady();
 /* ================= CINEMATIC MENU LAYER + STARTUP THEME ================= */
 (function(){
 'use strict';
+if(window.__NRDirectorBoot22.menuStarts){window.__NRDirectorBoot22.duplicateMenuAttempts++;return;}
+window.__NRDirectorBoot22.menuStarts++;
 var $=function(id){return document.getElementById(id);};
 var boot=$('bootScreen'),menu=$('menuScreen');
 var freshStart=(location.hash==='#fresh');
