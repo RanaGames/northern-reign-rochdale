@@ -1,94 +1,56 @@
 #!/usr/bin/env bash
-# Copy the current Northern Reign test-build game into www/ for Capacitor.
-#
-# Runtime asset layout (verified against centre-fix 39df3f05 source):
-#   Page at www/index.html -> Capacitor serves it at /index.html, so
-#   location.pathname has no "test-build" segment and the game resolves:
-#     cast base  = "cast-preview/"        (you/chiko/sunny/roadman -lod.glb)
-#     cast place = "cast-preview/" + "../test-build/models/<id>-lod.glb"
-#                  -> /test-build/models/ (ily/zara/salina/tinder/local-woman)
-#     car base   = "test-build/models/"   (micra-reduced/focus-police-reduced)
-#   www/index.html                              verbatim game HTML
-#   www/cast-preview/{you,chiko,sunny,roadman}-lod.glb
-#   www/test-build/models/{ily,zara,salina,tinder,local-woman}-lod.glb
-#   www/test-build/models/{micra,focus-police}-reduced.glb
-#   www/build-info.json                         source paths, sizes, md5s
-# Kobe/Master Self are permanently removed: kobe.glb is deliberately NOT copied.
-#
-# Usage:
-#   bash scripts/sync-game.sh [--dry-run] [--source PATH] [--cast-dir PATH]
-#                             [--models-dir PATH] [--www PATH]
-# Env overrides: NR_GAME_HTML, NR_CAST_DIR, NR_MODELS_DIR, NR_WWW_DIR
+# Copy the current Northern Reign Director 36 SPLIT test build into www/.
+# Source layout (repo test-build/ or local director36-split/):
+#   index.html  game/{engine,world,menu,models,systems}/*.js  game/manifest.json
+#   cast-preview/{you,chiko,sunny,roadman}-lod.glb
+#   test-build/models/{ily,zara,salina,tinder,local-woman}-lod.glb + cars
+# www/ mirrors that layout exactly, so every relative path resolves as on
+# GitHub Pages: game/... , cast-preview/... , test-build/models/... and
+# ../test-build/models/... (from /index.html -> /test-build/models/).
+# Kobe/Master Self permanently removed: kobe.glb deliberately NOT copied.
 set -euo pipefail
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-DRY_RUN=0
-SOURCE="${NR_GAME_HTML:-$APP_DIR/../test-build/index.html}"
-CAST_DIR="${NR_CAST_DIR:-$APP_DIR/../cast-preview}"
-MODELS_DIR="${NR_MODELS_DIR:-$APP_DIR/../test-build/models}"
 WWW="${NR_WWW_DIR:-$APP_DIR/www}"
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --dry-run) DRY_RUN=1; shift ;;
-    --source) SOURCE="$2"; shift 2 ;;
-    --cast-dir) CAST_DIR="$2"; shift 2 ;;
-    --models-dir) MODELS_DIR="$2"; shift 2 ;;
-    --www) WWW="$2"; shift 2 ;;
-    *) echo "unknown arg: $1" >&2; exit 2 ;;
-  esac
+SRC="${NR_SOURCE_DIR:-}"
+if [ -z "$SRC" ]; then
+  if [ -f "$APP_DIR/../test-build/index.html" ]; then SRC="$APP_DIR/../test-build";
+  elif [ -f "$APP_DIR/../director36-split/index.html" ]; then SRC="$APP_DIR/../director36-split";
+  else echo "ERROR: split source not found" >&2; exit 1; fi
+fi
+[ "${1:-}" = "--source-dir" ] && SRC="$2"
+for p in index.html game/manifest.json game/engine/00.js game/world/09.js game/menu/10.js \
+  cast-preview/you-lod.glb cast-preview/chiko-lod.glb cast-preview/sunny-lod.glb cast-preview/roadman-lod.glb \
+  test-build/models/zara-lod.glb test-build/models/salina-lod.glb test-build/models/tinder-lod.glb \
+  test-build/models/local-woman-lod.glb test-build/models/micra-reduced.glb test-build/models/focus-police-reduced.glb; do
+  [ -f "$SRC/$p" ] || { echo "ERROR: missing $SRC/$p" >&2; exit 1; }
 done
-
-[ -f "$SOURCE" ] || { echo "ERROR: game HTML not found: $SOURCE" >&2; exit 1; }
-[ -d "$CAST_DIR" ] || { echo "ERROR: cast dir not found: $CAST_DIR" >&2; exit 1; }
-[ -d "$MODELS_DIR" ] || { echo "ERROR: models dir not found: $MODELS_DIR" >&2; exit 1; }
-grep -q "Northern Reign" "$SOURCE" || { echo "ERROR: $SOURCE is not Northern Reign" >&2; exit 1; }
-
-CAST_FILES="you-lod.glb chiko-lod.glb sunny-lod.glb roadman-lod.glb"
-MODEL_FILES="ily-lod.glb zara-lod.glb salina-lod.glb tinder-lod.glb micra-reduced.glb focus-police-reduced.glb"
-# local-woman lives in cast-preview/ in the repo, test-build/models/ locally.
-LOCAL_WOMAN="${NR_LOCAL_WOMAN:-}"
-for cand in "$MODELS_DIR/local-woman-lod.glb" "$CAST_DIR/local-woman-lod.glb" "$CAST_DIR/local-woman-lod2-q.glb"; do
-  [ -f "$cand" ] && { LOCAL_WOMAN="$cand"; break; }
-done
-[ -n "$LOCAL_WOMAN" ] && [ -f "$LOCAL_WOMAN" ] || { echo "ERROR: local-woman-lod.glb not found" >&2; exit 1; }
-for f in $CAST_FILES; do [ -f "$CAST_DIR/$f" ] || { echo "ERROR: missing $CAST_DIR/$f" >&2; exit 1; }; done
-for f in $MODEL_FILES; do [ -f "$MODELS_DIR/$f" ] || { echo "ERROR: missing $MODELS_DIR/$f" >&2; exit 1; }; done
-
+grep -q "Northern Reign" "$SRC/index.html" || { echo "ERROR: not Northern Reign" >&2; exit 1; }
 md5_of() { if command -v md5sum >/dev/null 2>&1; then md5sum "$1" | cut -d' ' -f1; else md5 -q "$1"; fi; }
-size_of() { wc -c < "$1" | tr -d ' '; }
-
-echo "source : $SOURCE ($(size_of "$SOURCE") bytes, md5 $(md5_of "$SOURCE"))"
-echo "cast   : $CAST_DIR"
-echo "models : $MODELS_DIR"
-echo "www    : $WWW"
-if [ "$DRY_RUN" = "1" ]; then echo "DRY RUN — nothing written."; exit 0; fi
-
-rm -rf "$WWW/cast-preview" "$WWW/test-build"
-mkdir -p "$WWW/cast-preview" "$WWW/test-build/models"
-cp "$SOURCE" "$WWW/index.html"
-for f in $CAST_FILES; do cp "$CAST_DIR/$f" "$WWW/cast-preview/$f"; done
-for f in $MODEL_FILES; do cp "$MODELS_DIR/$f" "$WWW/test-build/models/$f"; done
-cp "$LOCAL_WOMAN" "$WWW/test-build/models/local-woman-lod.glb"
-
-{
-  echo "{"
-  echo "  \"syncedAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
-  echo "  \"source\": \"$SOURCE\","
-  echo "  \"indexBytes\": $(size_of "$WWW/index.html"),"
-  echo "  \"indexMd5\": \"$(md5_of "$WWW/index.html")\","
-  echo "  \"assets\": ["
-  first=1
-  for g in "$WWW"/cast-preview/*.glb "$WWW"/test-build/models/*.glb; do
-    [ "$first" = "1" ] || echo ","
-    first=0
-    rel="${g#$WWW/}"
-    printf '    {"path": "%s", "bytes": %s, "md5": "%s"}' "$rel" "$(size_of "$g")" "$(md5_of "$g")"
-  done
-  echo ""
-  echo "  ]"
-  echo "}"
-} > "$WWW/build-info.json"
-cat "$WWW/build-info.json"
-echo "OK: www synced. Next: npx cap sync ios"
+echo "source: $SRC index md5 $(md5_of "$SRC/index.html")"
+rm -rf "$WWW/game" "$WWW/cast-preview" "$WWW/test-build"
+mkdir -p "$WWW"
+cp "$SRC/index.html" "$WWW/index.html"
+cp -R "$SRC/game" "$WWW/game"
+cp -R "$SRC/cast-preview" "$WWW/cast-preview"
+mkdir -p "$WWW/test-build"
+cp -R "$SRC/test-build/models" "$WWW/test-build/models"
+rm -f "$WWW/cast-preview/kobe.glb" "$WWW/test-build/models/kobe.glb"
+# build-info: every bundled file with bytes+md5
+python3 - "$WWW" "$SRC" <<'PY'
+import os,sys,hashlib,json,datetime
+www,src=sys.argv[1],sys.argv[2]
+files=[]
+for d,_,fs in os.walk(www):
+    for f in sorted(fs):
+        p=os.path.join(d,f); rel=os.path.relpath(p,www)
+        if rel=="build-info.json": continue
+        data=open(p,'rb').read()
+        files.append({"path":rel,"bytes":len(data),"md5":hashlib.md5(data).hexdigest()})
+info={"syncedAt":datetime.datetime.utcnow().isoformat()+"Z","build":"Director 36 split",
+ "source":src,"indexMd5":hashlib.md5(open(os.path.join(www,'index.html'),'rb').read()).hexdigest(),
+ "fileCount":len(files),"totalBytes":sum(f["bytes"] for f in files),"files":files}
+open(os.path.join(www,"build-info.json"),"w").write(json.dumps(info,indent=1))
+print("www files",len(files),"bytes",info["totalBytes"],"indexMd5",info["indexMd5"])
+PY
+echo "OK: www synced (split Director 36). Next: npx cap sync ios"

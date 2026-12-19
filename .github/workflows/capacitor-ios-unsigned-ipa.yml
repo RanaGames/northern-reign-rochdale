@@ -32,8 +32,8 @@ jobs:
       run:
         working-directory: ios-app
     env:
-      # Centre-fix build this IPA must contain. Update when packaging newer.
-      EXPECTED_GAME_MD5: "39df3f05c4fa3fd1f1de5267be7d870c"
+      # Director 36 split build index this IPA must contain.
+      EXPECTED_GAME_MD5: "1030ffd5daabe8577b257bb584e97aba"
     steps:
       - uses: actions/checkout@v4
       - name: Select newest Xcode
@@ -61,7 +61,7 @@ jobs:
           npm ci
           bash scripts/sync-game.sh
           npx cap sync ios
-          ls -lh www/index.html www/cast-preview www/test-build/models
+          ls -lh www/index.html www/cast-preview www/test-build/models; echo modules $(find www/game -name "*.js" | wc -l); test $(find www/game -name "*.js" | wc -l) -eq 69
           md5 www/index.html ios/App/App/public/index.html
       - name: Build unsigned .app (device arm64)
         run: |
@@ -90,7 +90,7 @@ jobs:
           file "$APP/App"
           md5 "$APP/public/index.html"
           test "$(md5 -q "$APP/public/index.html")" = "$EXPECTED_GAME_MD5"
-          ls -lh "$APP/public/cast-preview" "$APP/public/test-build/models"
+          ls -lh "$APP/public/cast-preview" "$APP/public/test-build/models"; echo app-modules $(find "$APP/public/game" -name "*.js" | wc -l); test $(find "$APP/public/game" -name "*.js" | wc -l) -eq 69; md5 "$APP/public/game/world/09.js" "$APP/public/game/manifest.json"
           rm -rf Payload NorthernReignWeb-unsigned.ipa
           mkdir Payload
           cp -R "$APP" Payload/
